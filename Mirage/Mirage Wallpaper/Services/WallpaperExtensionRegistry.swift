@@ -65,19 +65,41 @@ struct WallpaperExtensionRecord: Equatable {
     let elected: Bool
 
     static func parse(_ output: String, identifier: String) -> [Self] {
-        output.split(whereSeparator: \.isNewline).compactMap { line in
+        parseOutput(output, identifier: identifier).records
+    }
+
+    static func parseOutput(_ output: String, identifier: String) -> (records: [Self], unparsedLines: [String]) {
+        var records: [Self] = []
+        var unparsedLines: [String] = []
+        var summary: (count: Int, text: String)?
+        for line in output.split(whereSeparator: \.isNewline) {
+            let text = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty { continue }
+            if text.range(of: #"^\(\d+ plug-ins?\)$"#, options: .regularExpression) != nil,
+               let count = Int(text.dropFirst().prefix(while: \.isNumber)) {
+                summary = (count, text)
+                continue
+            }
             let columns = line.split(separator: "\t", omittingEmptySubsequences: true)
             guard columns.count >= 4,
                   let path = columns.last?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  path.hasPrefix("/"), path.hasSuffix(".appex") else { return nil }
+                  path.hasPrefix("/"), path.hasSuffix(".appex") else {
+                unparsedLines.append(text)
+                continue
+            }
             let header = columns[0].trimmingCharacters(in: .whitespacesAndNewlines)
             let tokens = header.split(whereSeparator: \.isWhitespace)
             guard let bundle = tokens.last,
-                  bundle.split(separator: "(", maxSplits: 1).first == Substring(identifier) else { return nil }
-            return Self(identifier: identifier,
-                        path: MirageLockBridge.normalizedPath(URL(fileURLWithPath: path)),
-                        elected: tokens.count > 1 && tokens.first == "+")
+                  bundle.split(separator: "(", maxSplits: 1).first == Substring(identifier) else {
+                unparsedLines.append(text)
+                continue
+            }
+            records.append(Self(identifier: identifier,
+                                path: MirageLockBridge.normalizedPath(URL(fileURLWithPath: path)),
+                                elected: tokens.count > 1 && tokens.first == "+"))
         }
+        if let summary, summary.count != records.count { unparsedLines.append(summary.text) }
+        return (records, unparsedLines)
     }
 }
 

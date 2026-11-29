@@ -9,6 +9,23 @@ import Darwin
 import Foundation
 
 enum WallpaperExtensionController {
+    struct Failure: LocalizedError {
+        enum Reason {
+            case installationRequired, notFound, unreadableResponse, conflictingCopies
+            case notEnabled, unexpectedResults, commandFailed, connectionFailed
+        }
+
+        let reason: Reason
+        let diagnostics: String
+        var conflictingPaths: [String] = []
+
+        var errorDescription: String? { diagnostics }
+
+        static func wrapping(_ error: Error) -> Self {
+            error as? Self ?? Self(reason: .connectionFailed, diagnostics: error.localizedDescription)
+        }
+    }
+
     enum SelectionState: String {
         case selected, notSelected, unknown
     }
@@ -17,7 +34,7 @@ enum WallpaperExtensionController {
         enum Outcome {
             case awaitingSystemSettings
             case acknowledged(MirageLockReport)
-            case failed(String)
+            case failed(Failure)
         }
 
         let fingerprint: String
@@ -31,7 +48,7 @@ enum WallpaperExtensionController {
         }
 
         var errorMessage: String? {
-            if case .failed(let message) = outcome { return message }
+            if case .failed(let failure) = outcome { return failure.diagnostics }
             return nil
         }
     }
@@ -45,6 +62,7 @@ enum WallpaperExtensionController {
         var notify: () -> Void
         var now: () -> TimeInterval
         var sleep: (TimeInterval) -> Void
+        var log: (String) -> Void = { NSLog("[MirageLock] %@", $0) }
 
         static var live: Self {
             Self(run: { runTool($0, arguments: $1) }, restart: restartServices,
@@ -55,22 +73,46 @@ enum WallpaperExtensionController {
         }
     }
 
+    static func validateInstallation(at appURL: URL) throws {
+        let url = appURL.standardizedFileURL.resolvingSymlinksInPath()
+        let readOnly = try? url.resourceValues(forKeys: [.volumeIsReadOnlyKey]).volumeIsReadOnly
+        let components = url.pathComponents
+        let translocated = components.indices.contains {
+            components[$0] == "AppTranslocation" && $0 + 2 < components.count
+                && UUID(uuidString: components[$0 + 1]) != nil && components[$0 + 2] == "d"
+        }
+        if translocated || readOnly == true {
+            throw Failure(reason: .installationRequired,
+                          diagnostics: "A stable installation is required: app=\(url.path); readOnlyVolume=\(readOnly.map(String.init) ?? "unknown")")
+        }
+    }
+
     static func register(appURL: URL, extensionURL: URL, container: URL,
                          previousFingerprint: String?, forceRestart: Bool,
                          forceRegistration: Bool = false, requireAcknowledgement: Bool = false,
                          system: System = .live,
                          isCurrent: () -> Bool) throws -> Registration {
         try check(isCurrent)
+        system.log("registration app=\(appURL.path) target=\(extensionURL.path) macOS=\(ProcessInfo.processInfo.operatingSystemVersionString) forceRegistration=\(forceRegistration) forceRestart=\(forceRestart)")
+        try validateInstallation(at: appURL)
         let fingerprint = try MirageLockBridge.fingerprint(at: extensionURL)
         guard let identifier = Bundle(url: extensionURL)?.bundleIdentifier else {
             throw MirageLockBridge.failure("Wallpaper extension identifier is missing")
         }
         let targetPath = MirageLockBridge.normalizedPath(extensionURL)
+        let appBundle = Bundle(url: appURL)
+        let extensionBundle = Bundle(url: extensionURL)
+        system.log("registration identifier=\(identifier) appVersion=\(appBundle?.object(forInfoDictionaryKey: "CFBundleShortVersionString") ?? "unknown") appBuild=\(appBundle?.object(forInfoDictionaryKey: "CFBundleVersion") ?? "unknown") extensionVersion=\(extensionBundle?.object(forInfoDictionaryKey: "CFBundleShortVersionString") ?? "unknown") extensionBuild=\(extensionBundle?.object(forInfoDictionaryKey: "CFBundleVersion") ?? "unknown") fingerprint=\(fingerprint)")
         let versionChanged = previousFingerprint != fingerprint
         let registrationNeeded = try withServiceLock(isCurrent: isCurrent) {
-            let previous = try records(identifier: identifier, all: true, run: system.run)
-            let needed = forceRegistration || versionChanged || previous.contains { $0.path != targetPath }
-                || !previous.contains(where: { $0.path == targetPath && $0.elected })
+            let previous = try records(identifier: identifier, all: true, run: system.run, log: system.log)
+            try check(isCurrent)
+            let current = previous.contains { $0.path != targetPath }
+                ? try records(identifier: identifier, all: false, run: system.run, log: system.log) : previous
+            let hasMissingCopies = previous.contains {
+                $0.path != targetPath && isMissing($0.path)
+            }
+            let needed = forceRegistration || versionChanged || hasMissingCopies || !isTarget(current, path: targetPath)
             if needed {
                 try updateRegistration(appURL: appURL, extensionURL: extensionURL, identifier: identifier,
                                        previous: previous, system: system, isCurrent: isCurrent)
@@ -131,7 +173,7 @@ enum WallpaperExtensionController {
                 try check(isCurrent)
                 if let reportedError {
                     return Registration(fingerprint: fingerprint, probe: probe, selection: selection,
-                                        outcome: .failed(reportedError))
+                                        outcome: .failed(Failure(reason: .connectionFailed, diagnostics: reportedError)))
                 }
                 if !needsAcknowledgement {
                     if recovery == 0, !recovered {
@@ -157,7 +199,7 @@ enum WallpaperExtensionController {
                 NSLog("[MirageLock] settings acknowledgement timed out; repairing registration: %@ selection %@; %@",
                       targetPath, selection.rawValue, lastReportSummary)
                 try withServiceLock(isCurrent: isCurrent) {
-                    let current = try records(identifier: identifier, all: true, run: system.run)
+                    let current = try records(identifier: identifier, all: true, run: system.run, log: system.log)
                     try updateRegistration(appURL: appURL, extensionURL: extensionURL, identifier: identifier,
                                            previous: current, system: system, isCurrent: isCurrent)
                     try check(isCurrent)
@@ -172,10 +214,10 @@ enum WallpaperExtensionController {
             throw CancellationError()
         } catch {
             return Registration(fingerprint: fingerprint, probe: probe, selection: selection,
-                                outcome: .failed(error.localizedDescription))
+                                outcome: .failed(Failure.wrapping(error)))
         }
         return Registration(fingerprint: fingerprint, probe: probe, selection: selection,
-                            outcome: .failed("Wallpaper settings were not acknowledged after recovery: \(targetPath); selection=\(selection.rawValue); \(lastReportSummary)"))
+                            outcome: .failed(Failure(reason: .connectionFailed, diagnostics: "Wallpaper settings were not acknowledged after recovery: \(targetPath); selection=\(selection.rawValue); \(lastReportSummary)")))
     }
 
     static func connectionHealth(reports: [MirageLockReport], configurationDigest: String?)
@@ -191,28 +233,53 @@ enum WallpaperExtensionController {
                                            previous: [WallpaperExtensionRecord], system: System,
                                            isCurrent: () -> Bool) throws {
         let targetPath = MirageLockBridge.normalizedPath(extensionURL)
-        for record in previous where record.path != targetPath {
+        try validateInstallation(at: appURL)
+        for record in previous where record.path != targetPath && isMissing(record.path) {
             try check(isCurrent)
-            NSLog("[MirageLock] removing duplicate registration: %@", record.path)
+            system.log("removing missing extension registration: \(record.path)")
             try runRequired("/usr/bin/pluginkit", ["-r", record.path], run: system.run)
         }
         try check(isCurrent)
         try runRequired("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister",
                         ["-f", appURL.path], run: system.run)
-        for attempt in 0..<3 {
-            if attempt > 0 { system.sleep(0.3) }
+        try check(isCurrent)
+        try runRequired("/usr/bin/pluginkit", ["-a", extensionURL.path], run: system.run)
+        try check(isCurrent)
+        try runRequired("/usr/bin/pluginkit", ["-e", "use", "-i", identifier], run: system.run)
+        let deadline = system.now() + 5
+        var current: [WallpaperExtensionRecord] = []
+        repeat {
             try check(isCurrent)
-            try runRequired("/usr/bin/pluginkit", ["-a", extensionURL.path], run: system.run)
+            current = try records(identifier: identifier, all: false, run: system.run, log: system.log)
             try check(isCurrent)
-            try runRequired("/usr/bin/pluginkit", ["-e", "use", "-i", identifier], run: system.run)
-            try check(isCurrent)
-            let current = try records(identifier: identifier, all: false, run: system.run)
-            if current.count == 1, current[0].path == targetPath, current[0].elected {
-                NSLog("[MirageLock] registration verified: %@", targetPath)
+            if isTarget(current, path: targetPath) {
+                system.log("registration verified: \(targetPath)")
                 return
             }
+            if system.now() >= deadline { break }
+            system.sleep(0.25)
+        } while system.now() < deadline
+        try check(isCurrent)
+        let all = try records(identifier: identifier, all: true, run: system.run, log: system.log)
+        try check(isCurrent)
+        let detail = "Registration verification failed: target=\(targetPath); current=\(current); all=\(all)"
+        if current.isEmpty { throw Failure(reason: .notFound, diagnostics: detail) }
+        let otherPaths = Array(Set(current.map(\.path).filter { $0 != targetPath })).sorted()
+        if !otherPaths.isEmpty {
+            throw Failure(reason: .conflictingCopies, diagnostics: detail, conflictingPaths: otherPaths)
         }
-        throw MirageLockBridge.failure("The system selected a different copy of the wallpaper extension")
+        if current.count != 1 { throw Failure(reason: .unexpectedResults, diagnostics: detail) }
+        throw Failure(reason: .notEnabled, diagnostics: detail)
+    }
+
+    private static func isTarget(_ records: [WallpaperExtensionRecord], path: String) -> Bool {
+        records.count == 1 && records[0].path == path && records[0].elected
+    }
+
+    private static func isMissing(_ path: String) -> Bool {
+        var info = stat()
+        guard lstat(path, &info) != 0 else { return false }
+        return errno == ENOENT || errno == ENOTDIR
     }
 
     static func liveReports(probe: MirageLockProbe, extensionURL: URL,
@@ -225,13 +292,23 @@ enum WallpaperExtensionController {
     }
 
     static func records(identifier: String, all: Bool,
-                        run: (String, [String]) -> (success: Bool, output: String) = { runTool($0, arguments: $1) }) throws -> [WallpaperExtensionRecord] {
-        let result = run("/usr/bin/pluginkit", [all ? "-mADv" : "-mv", "-i", identifier])
-        guard result.success else { throw MirageLockBridge.failure(result.output) }
-        return WallpaperExtensionRecord.parse(result.output, identifier: identifier)
+                        run: (String, [String]) -> (success: Bool, output: String) = { runTool($0, arguments: $1) },
+                        log: (String) -> Void = { NSLog("[MirageLock] %@", $0) }) throws -> [WallpaperExtensionRecord] {
+        let arguments = [all ? "-mADv" : "-mv", "-i", identifier]
+        let result = run("/usr/bin/pluginkit", arguments)
+        let detail = "pluginkit \(arguments.joined(separator: " ")) success=\(result.success)\n\(result.output)"
+        log(detail)
+        guard result.success else { throw Failure(reason: .commandFailed, diagnostics: detail) }
+        let parsed = WallpaperExtensionRecord.parseOutput(result.output, identifier: identifier)
+        guard parsed.unparsedLines.isEmpty else {
+            throw Failure(reason: .unreadableResponse, diagnostics: detail)
+        }
+        log("parsed records: \(parsed.records)")
+        return parsed.records
     }
 
-    static func runTool(_ executable: String, arguments: [String], timeout: TimeInterval = 10)
+    static func runTool(_ executable: String, arguments: [String], timeout: TimeInterval = 10,
+                        log: (String) -> Void = { NSLog("[MirageLock] %@", $0) })
         -> (success: Bool, output: String) {
         let process = Process()
         let outputURL = FileManager.default.temporaryDirectory.appendingPathComponent("mirage-extension-\(UUID().uuidString).log")
@@ -255,10 +332,13 @@ enum WallpaperExtensionController {
                     _ = completion.wait(timeout: .now() + 1)
                 }
             }
-            let output = String(data: try Data(contentsOf: outputURL), encoding: .utf8) ?? ""
+            let output = String(decoding: try Data(contentsOf: outputURL), as: UTF8.self)
+            let status = process.isRunning ? "running" : String(process.terminationStatus)
+            log("command=\(executable) arguments=\(arguments) status=\(status) timedOut=\(timedOut)\n\(output)")
             if timedOut { return (false, "\(executable) timed out\n\(output)") }
             return (!process.isRunning && process.terminationStatus == 0, output)
         } catch {
+            log("command=\(executable) arguments=\(arguments) launchOrIOError=\(error.localizedDescription)")
             return (false, error.localizedDescription)
         }
     }
@@ -267,7 +347,8 @@ enum WallpaperExtensionController {
                                     run: (String, [String]) -> (success: Bool, output: String)) throws {
         let result = run(executable, arguments)
         guard result.success else {
-            throw MirageLockBridge.failure("\(URL(fileURLWithPath: executable).lastPathComponent): \(result.output)")
+            throw Failure(reason: .commandFailed,
+                          diagnostics: "\(executable) \(arguments): \(result.output)")
         }
     }
 
