@@ -46,14 +46,17 @@ enum MirageLockBridge {
         url.standardizedFileURL.resolvingSymlinksInPath().path
     }
 
+    static let fingerprintFilePaths = [
+        "Contents/Info.plist", "Contents/MacOS/MirageWallpaperExtension",
+        "Contents/Frameworks/libMirageSceneSaver.dylib",
+        "Contents/Resources/vulkan/icd.d/MoltenVK_icd.json",
+        "Contents/Resources/MoltenVK/manifest.json", "Contents/Resources/scene-runtime.json"
+    ]
+
     static func fingerprint(at extensionURL: URL) throws -> String {
         let fm = FileManager.default
-        let paths = [
-            "Contents/Info.plist",
-            "Contents/MacOS/MirageWallpaperExtension"
-        ]
         var hasher = SHA256()
-        for path in paths {
+        for path in fingerprintFilePaths.prefix(2) {
             hasher.update(data: Data(path.utf8))
             hasher.update(data: try Data(contentsOf: extensionURL.appendingPathComponent(path), options: .mappedIfSafe))
         }
@@ -63,10 +66,9 @@ enum MirageLockBridge {
                             isDirectory: &directory), directory.boolValue else {
             throw failure("Wallpaper extension scene resources are missing")
         }
-        for path in ["Frameworks/libMirageSceneSaver.dylib", "Resources/vulkan/icd.d/MoltenVK_icd.json",
-                     "Resources/MoltenVK/manifest.json", "Resources/scene-runtime.json"] {
-            hasher.update(data: Data(path.utf8))
-            hasher.update(data: try Data(contentsOf: contents.appendingPathComponent(path), options: .mappedIfSafe))
+        for path in fingerprintFilePaths.dropFirst(2) {
+            hasher.update(data: Data(path.dropFirst("Contents/".count).utf8))
+            hasher.update(data: try Data(contentsOf: extensionURL.appendingPathComponent(path), options: .mappedIfSafe))
         }
         let signature = extensionURL.appendingPathComponent("Contents/_CodeSignature/CodeResources")
         if fm.fileExists(atPath: signature.path) {

@@ -1462,8 +1462,6 @@
 
 "刘海屏优化" = "Notch Optimization";
 "将 Mirage 生成的静态桌面图片顶部刘海区域设为黑色，不改变动态壁纸的布局。仅对带刘海的显示器生效。" = "Make the notch area at the top of Mirage’s static desktop image black without changing the dynamic wallpaper layout. Only affects displays with a notch.";
-"请先安装 Mirage，再启用动态锁屏方案 A" = "Install Mirage before enabling Dynamic Lock Screen Method A.";
-"Mirage 当前从临时位置或只读磁盘运行。请退出 Mirage，在 Finder 中将它拖入“应用程序”文件夹，再从该文件夹重新打开并启用动态锁屏方案 A。已有锁屏配置会保留。" = "Mirage is running from a temporary location or a read-only disk. Quit Mirage, drag it into Applications using Finder, then reopen it from Applications and enable Dynamic Lock Screen Method A. Your existing lock screen configuration will be preserved.";
 "系统尚未发现动态锁屏扩展，请稍后重试；详细原因已写入日志" = "The system has not discovered the dynamic lock screen extension yet. Try again shortly; details have been saved to the log.";
 "无法读取系统返回的动态锁屏扩展信息；详细原因已写入日志" = "Could not read the dynamic lock screen extension information returned by the system. Details have been saved to the log.";
 "系统返回了其他位置的 Mirage 扩展。请退出其他副本，移除不再使用的 Mirage 副本后重试。扩展位置：%@" = "The system returned a Mirage extension from another location. Quit other copies and remove any Mirage copies you no longer use, then try again. Extension location: %@";

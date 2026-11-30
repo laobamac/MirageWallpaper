@@ -38,6 +38,13 @@ struct WallpaperExtensionProcess {
         return Self.path(processID) == executablePath
     }
 
+    static func matches(processID: Int32, extensionURL: URL) -> Bool {
+        guard processID > 0, processInfo(processID) != nil,
+              let executable = path(processID) else { return false }
+        return MirageLockBridge.normalizedPath(URL(fileURLWithPath: executable))
+            == MirageLockBridge.normalizedPath(extensionURL.appendingPathComponent("Contents/MacOS/MirageWallpaperExtension"))
+    }
+
     @discardableResult
     func terminate(force: Bool = false) -> Bool {
         guard isRunning else { return false }
@@ -56,6 +63,73 @@ struct WallpaperExtensionProcess {
         var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
         guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
         return String(cString: buffer)
+    }
+}
+
+final class WallpaperExtensionIdentity: @unchecked Sendable {
+    let extensionURL: URL
+    let identifier: String
+    let appIdentifier: String?
+    let fingerprint: String
+    private let lock = NSLock()
+    private var verified: [String: [String]] = [:]
+    private let log: (String) -> Void
+
+    init(extensionURL: URL, log: @escaping (String) -> Void = { NSLog("[MirageLock] %@", $0) }) throws {
+        self.extensionURL = URL(fileURLWithPath: MirageLockBridge.normalizedPath(extensionURL))
+        guard let identifier = Bundle(url: extensionURL)?.bundleIdentifier else {
+            throw MirageLockBridge.failure("Wallpaper extension identifier is missing")
+        }
+        self.identifier = identifier
+        self.appIdentifier = Self.appURL(for: extensionURL).flatMap { Bundle(url: $0)?.bundleIdentifier }
+        self.fingerprint = try MirageLockBridge.fingerprint(at: extensionURL)
+        self.log = log
+    }
+
+    static func appURL(for extensionURL: URL) -> URL? {
+        let directory = extensionURL.deletingLastPathComponent()
+        let contents = directory.deletingLastPathComponent()
+        let app = contents.deletingLastPathComponent()
+        guard extensionURL.pathExtension == "appex", directory.lastPathComponent == "Extensions",
+              contents.lastPathComponent == "Contents", app.pathExtension == "app" else { return nil }
+        return app
+    }
+
+    func matches(_ candidate: URL) -> Bool {
+        let candidate = URL(fileURLWithPath: MirageLockBridge.normalizedPath(candidate))
+        if candidate == extensionURL { return true }
+        guard let appIdentifier, let app = Self.appURL(for: candidate),
+              Bundle(url: app)?.bundleIdentifier == appIdentifier,
+              Bundle(url: candidate)?.bundleIdentifier == identifier,
+              let state = fileState(at: candidate) else { return false }
+        lock.lock()
+        let cached = verified[candidate.path] == state
+        lock.unlock()
+        if cached { return true }
+        guard (try? MirageLockBridge.fingerprint(at: candidate)) == fingerprint,
+              fileState(at: candidate) == state else { return false }
+        lock.lock()
+        verified[candidate.path] = state
+        lock.unlock()
+        log("verified equivalent extension: source=\(extensionURL.path) candidate=\(candidate.path) fingerprint=\(fingerprint)")
+        return true
+    }
+
+    private func fileState(at url: URL) -> [String]? {
+        var values: [String] = []
+        for path in MirageLockBridge.fingerprintFilePaths + ["Contents/Resources/assets", "Contents/_CodeSignature/CodeResources"] {
+            let file = url.appendingPathComponent(path).resolvingSymlinksInPath()
+            var info = stat()
+            guard lstat(file.path, &info) == 0 else {
+                if path == "Contents/_CodeSignature/CodeResources", errno == ENOENT {
+                    values.append("unsigned")
+                    continue
+                }
+                return nil
+            }
+            values.append("\(file.path):\(info.st_dev):\(info.st_ino):\(info.st_size):\(info.st_mtimespec.tv_sec):\(info.st_mtimespec.tv_nsec):\(info.st_ctimespec.tv_sec):\(info.st_ctimespec.tv_nsec)")
+        }
+        return values
     }
 }
 

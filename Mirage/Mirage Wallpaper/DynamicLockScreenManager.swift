@@ -128,7 +128,7 @@ final class DynamicLockScreenManager: ObservableObject {
     @Published private(set) var connectionState = ConnectionState.disabled
 
     enum ConnectionState {
-        case disabled, installationRequired, needsWallpaper, preparing, awaitingSystemSettings, awaitingSelection, connected, ready, failed
+        case disabled, needsWallpaper, preparing, awaitingSystemSettings, awaitingSelection, connected, ready, failed
     }
 
     private let enabledKey = "Mirage.DynamicLockScreen.Enabled"
@@ -141,7 +141,7 @@ final class DynamicLockScreenManager: ObservableObject {
     private let registrationQueue = DispatchQueue(label: "cn.laobamac.Mirage.dynamicLockScreen.registration", qos: .utility)
     private let extensionRequests = WallpaperExtensionRequest()
     private var requiresSettingsAcknowledgement = false
-    private var activeProbe: (probe: MirageLockProbe, url: URL, fingerprint: String, container: URL)?
+    private var activeProbe: (probe: MirageLockProbe, identity: WallpaperExtensionIdentity, container: URL)?
     private let configurationUpdates = CoalescingWorkQueue(label: "cn.laobamac.Mirage.dynamicLockScreen.configuration")
     private let statusUpdates = CoalescingWorkQueue(label: "cn.laobamac.Mirage.dynamicLockScreen.status")
     private let configurationLock = NSRecursiveLock()
@@ -187,7 +187,6 @@ final class DynamicLockScreenManager: ObservableObject {
     var connectionStatusMessage: String {
         switch connectionState {
         case .disabled: return L("动态锁屏已关闭")
-        case .installationRequired: return L("请先安装 Mirage，再启用动态锁屏方案 A")
         case .needsWallpaper: return L("已启用，请设置锁屏壁纸")
         case .preparing: return L("正在连接动态锁屏")
         case .awaitingSystemSettings: return L("请打开系统墙纸设置以载入动态锁屏")
@@ -276,7 +275,6 @@ final class DynamicLockScreenManager: ObservableObject {
             return
         }
         guard isAvailable else { return }
-        guard checkInstallation() else { return }
         ScreenSaverDynamicLockScreenManager.shared.disableForModeSwitch()
         DynamicLockScreenModeStore.activate(.extensionMode)
         isEnabled = true
@@ -294,7 +292,6 @@ final class DynamicLockScreenManager: ObservableObject {
                                    properties: [String: WEProjectProperty],
                                    fps: Int,
                                    displayIDs: [UInt32], sourceDisplay: DisplayKey? = nil) async throws {
-        guard checkInstallation() else { throw DynamicLockScreenError.installationRequired }
         guard canUse else { throw DynamicLockScreenError.notEnabled }
         guard wallpaper.isValid else { throw DynamicLockScreenError.noWallpaper }
         guard wallpaper.kind == .video || wallpaper.kind == .scene else {
@@ -836,7 +833,6 @@ final class DynamicLockScreenManager: ObservableObject {
     }
 
     func openSystemSettings() {
-        guard checkInstallation() else { return }
         if canUse, isConfigured {
             restoreConfigurationAndRegister(requireAcknowledgement: true)
         }
@@ -1062,7 +1058,6 @@ final class DynamicLockScreenManager: ObservableObject {
 
     private func registerExtension(forceRestart: Bool = false, forceRegistration: Bool = false,
                                    requireAcknowledgement: Bool = false) {
-        guard checkInstallation() else { return }
         guard canUse, let container = sharedContainerURL else { return }
         let appURL = Bundle.main.bundleURL
         let extensionURL = appURL.appendingPathComponent("Contents/Extensions/MirageWallpaperExtension.appex")
@@ -1093,7 +1088,7 @@ final class DynamicLockScreenManager: ObservableObject {
                 self.requiresSettingsAcknowledgement = false
                 switch result {
                 case .success(let registration):
-                    self.activeProbe = (registration.probe, extensionURL, registration.fingerprint, container)
+                    self.activeProbe = (registration.probe, registration.identity, container)
                     switch registration.outcome {
                     case .awaitingSystemSettings:
                         UserDefaults.standard.set(registration.fingerprint, forKey: self.registeredExtensionFingerprintKey)
@@ -1112,24 +1107,10 @@ final class DynamicLockScreenManager: ObservableObject {
         }
     }
 
-    private func checkInstallation() -> Bool {
-        do {
-            try WallpaperExtensionController.validateInstallation(at: Bundle.main.bundleURL)
-            return true
-        } catch {
-            extensionRequests.cancel()
-            requiresSettingsAcknowledgement = false
-            applyRegistrationFailure(.wrapping(error))
-            return false
-        }
-    }
-
     private func applyRegistrationFailure(_ failure: WallpaperExtensionController.Failure) {
         if failure.reason != .connectionFailed { activeProbe = nil }
-        connectionState = failure.reason == .installationRequired ? .installationRequired : .failed
+        connectionState = .failed
         switch failure.reason {
-        case .installationRequired:
-            registrationErrorMessage = DynamicLockScreenError.installationRequired.errorDescription
         case .notFound:
             registrationErrorMessage = L("系统尚未发现动态锁屏扩展，请稍后重试；详细原因已写入日志")
         case .unreadableResponse:
@@ -1153,7 +1134,7 @@ final class DynamicLockScreenManager: ObservableObject {
     func retryConnection() {
         if isEnabled {
             restoreConfigurationAndRegister(forceRestart: true, forceRegistration: true, requireAcknowledgement: true)
-            if connectionState != .installationRequired { showSystemSettings() }
+            showSystemSettings()
         } else {
             clearConfiguration()
         }
@@ -1173,10 +1154,9 @@ final class DynamicLockScreenManager: ObservableObject {
         guard canUse, let active = activeProbe else { return }
         statusUpdates.submit(key: "status") { [weak self] in
             let reports = WallpaperExtensionController.liveReports(
-                probe: active.probe, extensionURL: active.url,
-                fingerprint: active.fingerprint, container: active.container)
+                probe: active.probe, identity: active.identity, container: active.container)
             let selection = WallpaperExtensionController.selectionState(
-                identifier: Bundle(url: active.url)?.bundleIdentifier ?? "cn.laobamac.Mirage.WallpaperExtension")
+                identifier: active.identity.identifier)
             let health: (report: MirageLockReport?, errorMessage: String?)
             do {
                 let data = try Data(contentsOf: active.container.appendingPathComponent(MirageLockBridge.configurationName))
@@ -1196,7 +1176,7 @@ final class DynamicLockScreenManager: ObservableObject {
                         if self.registrationErrorMessage == nil { self.connectionState = .awaitingSystemSettings }
                         return
                     }
-                    UserDefaults.standard.set(active.fingerprint, forKey: self.registeredExtensionFingerprintKey)
+                    UserDefaults.standard.set(active.identity.fingerprint, forKey: self.registeredExtensionFingerprintKey)
                     self.applyConnectionReport(report, selection: selection)
                 }
             }
@@ -1208,7 +1188,6 @@ final class DynamicLockScreenManager: ObservableObject {
         extensionRequests.cancel()
         activeProbe = nil
         registrationErrorMessage = nil
-        guard checkInstallation() else { return }
         do {
             if try activateStoredConfiguration() {
                 registerExtension(forceRestart: forceRestart, forceRegistration: forceRegistration,
@@ -1288,7 +1267,6 @@ final class DynamicLockScreenManager: ObservableObject {
 }
 
 enum DynamicLockScreenError: LocalizedError {
-    case installationRequired
     case notEnabled
     case noWallpaper
     case unsupportedWallpaper
@@ -1297,8 +1275,6 @@ enum DynamicLockScreenError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .installationRequired:
-            return L("Mirage 当前从临时位置或只读磁盘运行。请退出 Mirage，在 Finder 中将它拖入“应用程序”文件夹，再从该文件夹重新打开并启用动态锁屏方案 A。已有锁屏配置会保留。")
         case .notEnabled: return L("请先开启动态锁屏并完成确认")
         case .noWallpaper: return L("请先播放一张壁纸")
         case .unsupportedWallpaper: return L("当前壁纸不能用作动态锁屏")
