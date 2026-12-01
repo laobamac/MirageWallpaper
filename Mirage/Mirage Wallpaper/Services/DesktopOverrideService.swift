@@ -66,6 +66,13 @@ final class DesktopOverrideService {
         let id: UUID
         let wallpaperID: String?
         let geometry: CaptureGeometry
+        let space: String?
+    }
+
+    private struct RestoreTarget {
+        let key: String
+        let space: String?
+        let backup: DesktopWallpaperBackup
     }
 
     /// Not `.cachesDirectory`: the system may purge caches at any time, and a
@@ -80,7 +87,7 @@ final class DesktopOverrideService {
     private var notchRefreshDisplays: Set<CGDirectDisplayID> = []
     private var captureGeometries: [CGDirectDisplayID: CaptureGeometry] = [:]
     private var screenParametersObserver: NSObjectProtocol?
-    private var installedByScreen: [CGDirectDisplayID: URL] = [:]
+    private var activeSpaceObserver: NSObjectProtocol?
     private static let captureRetryDelays: [TimeInterval] = [1.0, 2.0, 4.0, 6.0, 8.0, 10.0]
     private var pendingTargets: Set<URL> = [] {
         didSet {
@@ -99,6 +106,7 @@ final class DesktopOverrideService {
     private var isTerminating = false
     private var isRestoring = false
     private var restoreGeneration = UUID()
+    private var recoveryDisplayKeys: Set<String> = []
     private var shouldPruneLegacy = true
 
     private init() {
@@ -109,11 +117,17 @@ final class DesktopOverrideService {
         screenParametersObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.screenParametersDidChange() }
+        activeSpaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.resumeStaticOverride() }
     }
 
     deinit {
         if let screenParametersObserver {
             NotificationCenter.default.removeObserver(screenParametersObserver)
+        }
+        if let activeSpaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(activeSpaceObserver)
         }
     }
 
@@ -136,16 +150,31 @@ final class DesktopOverrideService {
         AppDelegate.shared.globalSettingsViewModel.settings.shouldOverrideWallpaper
     }
 
-    private var preserveForDynamicLockScreen: Bool {
-        guard UserDefaults.standard.bool(forKey: "Mirage.DynamicLockScreen.Enabled"),
-              let container = FileManager.default.containerURL(
-                forSecurityApplicationGroupIdentifier: "group.cn.laobamac.Mirage"),
+    private var capturesSuspended: Bool {
+        defaults.bool(forKey: "Mirage.DynamicLockScreen.Locked")
+            || ScreenSaverDynamicLockScreenManager.ownsDesktopSlots
+    }
+
+    private var dynamicLockScreenConfiguration: DynamicLockScreenConfiguration? {
+        guard let container = FileManager.default.containerURL(
+                forSecurityApplicationGroupIdentifier: MirageLockBridge.groupID),
               let data = try? Data(contentsOf: container.appendingPathComponent(
-                "dynamic-lock-screen.json")),
-              let configuration = try? JSONDecoder().decode(
-                DynamicLockScreenConfiguration.self, from: data)
-        else { return false }
+                "dynamic-lock-screen.json")) else { return nil }
+        return try? JSONDecoder().decode(DynamicLockScreenConfiguration.self, from: data)
+    }
+
+    private var preserveForDynamicLockScreen: Bool {
+        guard defaults.bool(forKey: DynamicLockScreenManager.enabledKey),
+              let configuration = dynamicLockScreenConfiguration else { return false }
         return configuration.enabled != false && !configuration.displays.isEmpty
+    }
+
+    private var disabledExtensionConfiguration: DynamicLockScreenConfiguration? {
+        guard !defaults.bool(forKey: DynamicLockScreenManager.enabledKey),
+              DynamicLockScreenModeStore.active != .extensionMode,
+              let configuration = dynamicLockScreenConfiguration,
+              configuration.enabled == false else { return nil }
+        return configuration
     }
 
     // MARK: - Launch recovery
@@ -155,9 +184,14 @@ final class DesktopOverrideService {
     func recoverAtLaunch() {
         registerExistingOverrideHashes()
         reconcileInstalledOverrides()
-        repairDanglingDesktopPointer()
         if mode == .transient && !preserveForDynamicLockScreen {
-            restore()
+            recoveryDisplayKeys = storedOverrideDisplayKeys()
+        }
+        if !capturesSuspended {
+            repairDanglingDesktopPointer()
+        }
+        if !recoveryDisplayKeys.isEmpty && !capturesSuspended {
+            restore(keys: recoveryDisplayKeys)
         } else {
             pruneAllExcept([])
             cleanSystemCacheIfEnabled()
@@ -166,11 +200,11 @@ final class DesktopOverrideService {
     }
 
     private func repairDanglingDesktopPointer() {
-        guard let store = DesktopWallpaperStore.read() else { return }
+        guard !preserveForDynamicLockScreen, let store = DesktopWallpaperStore.read() else { return }
         for screen in NSScreen.screens {
             guard let displayID = displayID(for: screen),
                   let uuid = displayUUID(for: displayID),
-                  let current = store.picture(for: uuid)?.url,
+                  let current = store.picture(for: uuid, in: activeSpace(for: displayID))?.url,
                   isMirageGenerated(current),
                   !FileManager.default.fileExists(atPath: current.path) else { continue }
             let key = backupKey(for: displayID)
@@ -196,7 +230,7 @@ final class DesktopOverrideService {
     }
 
     func scheduleCapture(forDisplay displayID: CGDirectDisplayID, wallpaper: WEWallpaper) {
-        if isTerminating || isRestoring || UserDefaults.standard.bool(forKey: "Mirage.DynamicLockScreen.Locked") { return }
+        if isTerminating || isRestoring || capturesSuspended { return }
         guard wallpaper.isValid, wallpaper.kind != .unsupported,
               let screen = screen(for: displayID) else { return }
         let geometry = captureGeometry(for: screen)
@@ -211,7 +245,8 @@ final class DesktopOverrideService {
             }
             return
         }
-        let request = CaptureRequest(id: UUID(), wallpaperID: wallpaper.id, geometry: geometry)
+        let request = CaptureRequest(id: UUID(), wallpaperID: wallpaper.id, geometry: geometry,
+                                     space: activeSpace(for: displayID))
         captureRequests[displayID] = request
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.captureRequests[displayID] == request else { return }
@@ -224,11 +259,22 @@ final class DesktopOverrideService {
 
     /// Re-takes the still for every screen that currently has a wallpaper.
     func scheduleCaptureForAllScreens() {
-        if isTerminating || isRestoring || UserDefaults.standard.bool(forKey: "Mirage.DynamicLockScreen.Locked") { return }
+        if isTerminating || isRestoring || capturesSuspended { return }
         let viewModel = AppDelegate.shared.wallpaperViewModel
         for displayID in viewModel.renderer.activeDisplayIDs {
             guard let wallpaper = viewModel.renderer.currentWallpaper(onDisplay: displayID) else { continue }
             scheduleCapture(forDisplay: displayID, wallpaper: wallpaper)
+        }
+    }
+
+    func resumeStaticOverride() {
+        guard !isTerminating, !isRestoring, !capturesSuspended, !preserveForDynamicLockScreen else { return }
+        let activeKeys = Set(NSScreen.screens.compactMap { displayID(for: $0) }.map { backupKey(for: $0) })
+        let recoverable = recoveryDisplayKeys.intersection(activeKeys)
+        if !recoverable.isEmpty {
+            restore(keys: recoverable)
+        } else {
+            scheduleCaptureForAllScreens()
         }
     }
 
@@ -279,18 +325,17 @@ final class DesktopOverrideService {
     }
 
     private func isCurrentCapture(_ request: CaptureRequest, forDisplay displayID: CGDirectDisplayID) -> Bool {
-        guard captureRequests[displayID] == request, !isTerminating, !isRestoring,
-              !UserDefaults.standard.bool(forKey: "Mirage.DynamicLockScreen.Locked"),
+        guard captureRequests[displayID] == request, !isTerminating, !isRestoring, !capturesSuspended,
               !preserveForDynamicLockScreen || isEnabled,
+              request.space == activeSpace(for: displayID),
               let screen = screen(for: displayID), captureGeometry(for: screen) == request.geometry else { return false }
         return AppDelegate.shared.wallpaperViewModel.renderer
             .currentWallpaper(onDisplay: displayID)?.id == request.wallpaperID
     }
 
     private func capture(forDisplay displayID: CGDirectDisplayID, wallpaper: WEWallpaper,
-                         request: CaptureRequest, attempt: Int = 0) {
-        guard captureRequests[displayID] == request, !isTerminating, !isRestoring,
-              !UserDefaults.standard.bool(forKey: "Mirage.DynamicLockScreen.Locked") else { return }
+                         request: CaptureRequest, attempt: Int = 0, fallbackAttempt: Int = 0) {
+        guard captureRequests[displayID] == request, !isTerminating, !isRestoring, !capturesSuspended else { return }
         guard AppDelegate.shared.wallpaperViewModel.renderer.currentWallpaper(onDisplay: displayID)?.id == wallpaper.id else {
             captureRequests[displayID] = nil
             return
@@ -299,7 +344,7 @@ final class DesktopOverrideService {
             captureRequests[displayID] = nil
             return
         }
-        guard request.geometry == captureGeometry(for: screen) else {
+        guard request.space == activeSpace(for: displayID), request.geometry == captureGeometry(for: screen) else {
             scheduleCapture(forDisplay: displayID, wallpaper: wallpaper)
             return
         }
@@ -310,8 +355,18 @@ final class DesktopOverrideService {
                 verifyDesktopImage(pending, forDisplay: displayID)
                 return
             }
-            guard backUpUserPictureIfNeeded(on: screen, displayID: displayID) else {
-                captureRequests[displayID] = nil
+            guard backUpUserPictureIfNeeded(on: screen, displayID: displayID, space: request.space) else {
+                let delays: [TimeInterval] = [0.2, 0.5, 1.0, 2.0]
+                if fallbackAttempt < delays.count, disabledExtensionConfiguration != nil,
+                   let uuid = displayUUID(for: displayID),
+                   DesktopWallpaperStore.read()?.usesMirageExtension(for: uuid, in: request.space) == true {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delays[fallbackAttempt]) { [weak self] in
+                        self?.capture(forDisplay: displayID, wallpaper: wallpaper, request: request,
+                                      attempt: attempt, fallbackAttempt: fallbackAttempt + 1)
+                    }
+                } else {
+                    captureRequests[displayID] = nil
+                }
                 return
             }
         }
@@ -468,7 +523,7 @@ final class DesktopOverrideService {
         }
         if installedURL(for: displayID)?.resolvingSymlinksInPath() == canonical.resolvingSymlinksInPath(),
            let uuid = displayUUID(for: displayID),
-           DesktopWallpaperStore.read()?.matches(canonical, for: uuid) == true {
+           DesktopWallpaperStore.read()?.matches(canonical, for: uuid, in: request.space) == true {
             pendingTargets.remove(canonical)
             captureRequests[displayID] = nil
             schedulePrune()
@@ -535,15 +590,16 @@ final class DesktopOverrideService {
             return
         }
         guard let screen = screen(for: displayID),
-              storedPendingOverrides()[backupKey(for: displayID)] == nil,
-              backUpUserPictureIfNeeded(on: screen, displayID: displayID) else {
+              storedPendingOverrides()[backupKey(for: displayID, space: request.space)] == nil,
+              backUpUserPictureIfNeeded(on: screen, displayID: displayID, space: request.space),
+              request.space == activeSpace(for: displayID) else {
             pendingTargets.remove(url)
             removeCaptureArtifacts(for: url)
             captureRequests[displayID] = nil
             return
         }
         mode = isEnabled ? .persistent : .transient
-        let key = backupKey(for: displayID)
+        let key = backupKey(for: displayID, space: request.space)
         var displayKeys = storedOverrideDisplayKeys()
         displayKeys.insert(key)
         saveOverrideDisplayKeys(displayKeys)
@@ -553,7 +609,7 @@ final class DesktopOverrideService {
         setDesktopImage(url, for: screen)
         pendingTargets.remove(url)
         captureRequests[displayID] = nil
-        verifyDesktopImage(url, forDisplay: displayID)
+        verifyDesktopImage(url, forDisplay: displayID, space: request.space, key: key)
     }
 
     private func displayID(for screen: NSScreen) -> CGDirectDisplayID? {
@@ -563,6 +619,10 @@ final class DesktopOverrideService {
     private func displayUUID(for displayID: CGDirectDisplayID) -> String? {
         guard let uuid = CGDisplayCreateUUIDFromDisplayID(displayID)?.takeRetainedValue() else { return nil }
         return CFUUIDCreateString(nil, uuid) as String
+    }
+
+    private func activeSpace(for displayID: CGDirectDisplayID) -> String? {
+        displayUUID(for: displayID).flatMap(DesktopWallpaperStore.activeSpace)
     }
 
     private func isUsablePicture(_ url: URL) -> Bool {
@@ -575,31 +635,61 @@ final class DesktopOverrideService {
 
     @discardableResult
     private func backUpUserPictureIfNeeded(on screen: NSScreen,
-                                           displayID: CGDirectDisplayID) -> Bool {
+                                           displayID: CGDirectDisplayID, space: String?) -> Bool {
         guard let uuid = displayUUID(for: displayID),
-              let store = DesktopWallpaperStore.read(), store.referencedURLs != nil,
-              let picture = store.picture(for: uuid) else { return false }
-        let key = backupKey(for: displayID)
-        if isMirageGenerated(picture.url) {
+              let store = DesktopWallpaperStore.read() else { return false }
+        let key = backupKey(for: displayID, space: space)
+        let picture = store.picture(for: uuid, in: space)
+        let currentURL = NSWorkspace.shared.desktopImageURL(for: screen)?.resolvingSymlinksInPath()
+        if let picture, isMirageGenerated(picture.url) {
+            adoptLegacyOverride(for: displayID, key: key, current: picture.url)
             return storedOverrideDisplayKeys().contains(key)
                 && storedBackupRecords()[key].map { isUsablePicture($0.url) } == true
         }
-        guard isUsablePicture(picture.url) else { return false }
-        let options: DesktopWallpaperOptions?
-        if let storedOptions = picture.options {
-            options = storedOptions
-        } else if NSWorkspace.shared.desktopImageURL(for: screen)?.resolvingSymlinksInPath() == picture.url,
-           let workspaceOptions = NSWorkspace.shared.desktopImageOptions(for: screen) {
-            options = DesktopWallpaperOptions(workspaceOptions)
+        let backup: DesktopWallpaperBackup
+        if let picture, (currentURL == nil || currentURL == picture.url), isUsablePicture(picture.url) {
+            guard let options = picture.options ?? (currentURL == picture.url
+                ? NSWorkspace.shared.desktopImageOptions(for: screen).map(DesktopWallpaperOptions.init) : nil)
+            else { return false }
+            backup = DesktopWallpaperBackup(url: picture.url, options: options,
+                                            encodedOptions: picture.encodedOptions)
+        } else if picture == nil, let currentURL, store.usesMirageExtension(for: uuid, in: space),
+                  let fallback = disabledExtensionBackup(for: displayID, on: screen, currentURL: currentURL) {
+            backup = fallback
         } else {
-            options = nil
+            return false
         }
-        guard let options else { return false }
         var records = storedBackupRecords()
-        records[key] = DesktopWallpaperBackup(url: picture.url, options: options,
-                                              encodedOptions: picture.encodedOptions)
+        records[key] = backup
         saveBackupRecords(records)
         return true
+    }
+
+    private func disabledExtensionBackup(for displayID: CGDirectDisplayID, on screen: NSScreen,
+                                         currentURL: URL) -> DesktopWallpaperBackup? {
+        guard let configuration = disabledExtensionConfiguration,
+              !isMirageGenerated(currentURL), isUsablePicture(currentURL) else { return nil }
+        let displayKey = baseBackupKey(for: displayID)
+        let record = configuration.displays.values.first { $0.displayKey == displayKey }
+            ?? configuration.displays["display-\(displayID)"].flatMap { $0.displayKey == nil ? $0 : nil }
+        guard let fallback = record?.systemFallbackPath,
+              FileManager.default.contentsEqual(atPath: currentURL.path, andPath: fallback),
+              let options = NSWorkspace.shared.desktopImageOptions(for: screen) else { return nil }
+        return DesktopWallpaperBackup(url: currentURL, options: DesktopWallpaperOptions(options), encodedOptions: nil)
+    }
+
+    private func adoptLegacyOverride(for displayID: CGDirectDisplayID, key: String, current: URL) {
+        let legacyKey = baseBackupKey(for: displayID)
+        var backups = storedBackupRecords()
+        guard key != legacyKey, backups[key] == nil, let backup = backups[legacyKey],
+              storedInstalledOverrides()[legacyKey] == current || storedPendingOverrides()[legacyKey] == current
+        else { return }
+        backups[key] = backup
+        saveBackupRecords(backups)
+        var keys = storedOverrideDisplayKeys()
+        keys.insert(key)
+        saveOverrideDisplayKeys(keys)
+        if recoveryDisplayKeys.contains(legacyKey) { recoveryDisplayKeys.insert(key) }
     }
 
     func prepareForApplicationTermination(completion: @escaping () -> Void) {
@@ -609,7 +699,7 @@ final class DesktopOverrideService {
     }
 
     func restoreIfTransient(completion: (() -> Void)? = nil) {
-        guard !preserveForDynamicLockScreen, !isEnabled, mode != .none else {
+        guard !capturesSuspended, !preserveForDynamicLockScreen, !isEnabled, mode != .none else {
             if isEnabled && mode == .transient { mode = .persistent }
             if let completion { DispatchQueue.main.async(execute: completion) }
             return
@@ -627,14 +717,14 @@ final class DesktopOverrideService {
         notchRefreshDisplays.removeAll()
     }
 
-    private func restore(completion: (() -> Void)? = nil) {
+    private func restore(keys: Set<String>? = nil, completion: (() -> Void)? = nil) {
         cancelCaptures()
         isRestoring = true
         let generation = UUID()
         restoreGeneration = generation
         let initialStore = DesktopWallpaperStore.read()
         let records = storedBackupRecords()
-        var targets: [CGDirectDisplayID: DesktopWallpaperBackup] = [:]
+        var targets: [CGDirectDisplayID: RestoreTarget] = [:]
         var outstanding = storedOverrideDisplayKeys()
         outstanding.formUnion(storedInstalledOverrides().keys)
         outstanding.formUnion(storedPendingOverrides().keys)
@@ -642,47 +732,58 @@ final class DesktopOverrideService {
         for screen in NSScreen.screens {
             guard let displayID = displayID(for: screen),
                   let uuid = displayUUID(for: displayID) else { continue }
-            let key = backupKey(for: displayID)
-            guard outstanding.contains(key),
-                  let current = initialStore?.picture(for: uuid) else { continue }
+            let space = activeSpace(for: displayID)
+            let key = backupKey(for: displayID, space: space)
+            guard outstanding.contains(key), keys?.contains(key) != false,
+                  let current = initialStore?.picture(for: uuid, in: space) else { continue }
             let pending = storedPendingOverrides()[key]
             if !isMirageGenerated(current.url), pending == nil {
-                finishRestoring(key: key, displayID: displayID)
+                finishRestoring(key: key)
                 continue
             }
             guard let backup = records[key], isUsablePicture(backup.url) else { continue }
             if !isMirageGenerated(current.url), current.url != backup.url.resolvingSymlinksInPath() {
                 continue
             }
-            targets[displayID] = backup
+            guard space == activeSpace(for: displayID) else { continue }
+            targets[displayID] = RestoreTarget(key: key, space: space, backup: backup)
             setDesktopImage(backup.url, for: screen, options: backup.options.workspaceOptions)
         }
-        verifyRestoration(targets, initialStore: initialStore, generation: generation,
+        verifyRestoration(targets, generation: generation,
                           deadline: Date().addingTimeInterval(2), completion: completion)
     }
 
-    private func verifyRestoration(_ targets: [CGDirectDisplayID: DesktopWallpaperBackup],
-                                   initialStore: DesktopWallpaperStore?, generation: UUID,
+    private func verifyRestoration(_ targets: [CGDirectDisplayID: RestoreTarget], generation: UUID,
                                    deadline: Date, completion: (() -> Void)?) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
             guard let self, self.restoreGeneration == generation else { return }
             var remaining = targets
-            if let store = DesktopWallpaperStore.read(), let initialStore {
-                for (displayID, backup) in targets {
+            if let store = DesktopWallpaperStore.read() {
+                for (displayID, target) in targets {
+                    let backup = target.backup
                     guard let uuid = self.displayUUID(for: displayID),
-                          store.matches(backup, for: uuid),
-                          !store.hasSameDesktop(as: initialStore, for: uuid) else { continue }
-                    self.finishRestoring(key: self.backupKey(for: displayID), displayID: displayID)
+                          target.space == self.activeSpace(for: displayID),
+                          store.matches(backup.url, for: uuid, in: target.space) else { continue }
+                    if backup.encodedOptions == nil || !store.matches(backup, for: uuid, in: target.space) {
+                        guard let screen = self.screen(for: displayID),
+                              NSWorkspace.shared.desktopImageURL(for: screen)?.resolvingSymlinksInPath()
+                                == backup.url.resolvingSymlinksInPath(),
+                              let options = NSWorkspace.shared.desktopImageOptions(for: screen),
+                              backup.options.matches(options) else { continue }
+                    }
+                    self.finishRestoring(key: target.key)
                     remaining.removeValue(forKey: displayID)
                 }
             }
             if !remaining.isEmpty && Date() < deadline {
-                self.verifyRestoration(remaining, initialStore: initialStore, generation: generation,
+                self.verifyRestoration(remaining, generation: generation,
                                        deadline: deadline, completion: completion)
                 return
             }
             self.isRestoring = false
-            self.mode = self.storedOverrideDisplayKeys().isEmpty ? .none : .transient
+            let outstanding = self.storedOverrideDisplayKeys()
+            self.mode = outstanding.isEmpty ? .none
+                : self.isEnabled && self.recoveryDisplayKeys.isEmpty ? .persistent : .transient
             self.pruneAllExcept([], synchronously: self.isTerminating)
             self.cleanSystemCacheIfEnabled(synchronously: self.isTerminating)
             if let completion { completion() }
@@ -690,7 +791,7 @@ final class DesktopOverrideService {
         }
     }
 
-    private func finishRestoring(key: String, displayID: CGDirectDisplayID) {
+    private func finishRestoring(key: String) {
         fileLifecycleLock.lock()
         defer { fileLifecycleLock.unlock() }
         var installed = storedInstalledOverrides()
@@ -702,7 +803,7 @@ final class DesktopOverrideService {
         var outstanding = storedOverrideDisplayKeys()
         outstanding.remove(key)
         saveOverrideDisplayKeys(outstanding)
-        installedByScreen.removeValue(forKey: displayID)
+        recoveryDisplayKeys.remove(key)
         var originals = storedOriginalSnapshots()
         originals.removeValue(forKey: key)
         saveOriginalSnapshots(originals)
@@ -736,11 +837,24 @@ final class DesktopOverrideService {
     private func saveBackupRecords(_ records: [String: DesktopWallpaperBackup]) {
         guard let data = try? JSONEncoder().encode(records) else { return }
         defaults.set(data, forKey: Key.verifiedBackups)
-        saveBackups(records.mapValues(\.url))
+        let legacy = defaults.data(forKey: Key.backups).flatMap {
+            try? JSONDecoder().decode([String: URL].self, from: $0)
+        } ?? [:]
+        saveBackups(legacy.merging(records.mapValues(\.url)) { _, verified in verified })
+    }
+
+    private func baseBackupKey(for displayID: CGDirectDisplayID) -> String {
+        DisplayRegistry.shared.key(forDisplay: displayID)?.rawValue ?? "display:\(displayID)"
+    }
+
+    private func backupKey(for displayID: CGDirectDisplayID, space: String?) -> String {
+        let base = baseBackupKey(for: displayID)
+        if let space, !space.isEmpty { return "\(base)|space:\(space)" }
+        return base
     }
 
     private func backupKey(for displayID: CGDirectDisplayID) -> String {
-        DisplayRegistry.shared.key(forDisplay: displayID)?.rawValue ?? "display:\(displayID)"
+        backupKey(for: displayID, space: activeSpace(for: displayID))
     }
 
     private func storedBackups() -> [String: URL] {
@@ -780,7 +894,7 @@ final class DesktopOverrideService {
     }
 
     private func installedURL(for displayID: CGDirectDisplayID) -> URL? {
-        installedByScreen[displayID] ?? storedInstalledOverrides()[backupKey(for: displayID)]
+        storedInstalledOverrides()[backupKey(for: displayID)]
     }
 
     private func storedPendingOverrides() -> [String: URL] {
@@ -806,10 +920,11 @@ final class DesktopOverrideService {
         for screen in NSScreen.screens {
             guard let displayID = displayID(for: screen),
                   let uuid = displayUUID(for: displayID),
-                  let current = store.picture(for: uuid)?.url,
+                  let current = store.picture(for: uuid, in: activeSpace(for: displayID))?.url,
                   isGeneratedOverride(current), isUsablePicture(current) else { continue }
-            values[backupKey(for: displayID)] = current
-            installedByScreen[displayID] = current
+            let key = backupKey(for: displayID)
+            adoptLegacyOverride(for: displayID, key: key, current: current)
+            values[key] = current
         }
         saveInstalledOverrides(values)
         var keys = storedOverrideDisplayKeys()
@@ -820,7 +935,7 @@ final class DesktopOverrideService {
 
     func dynamicLockScreenFallbackURL(forDisplay displayID: CGDirectDisplayID) -> URL? {
         if isEnabled,
-           let installed = installedByScreen[displayID],
+           let installed = installedURL(for: displayID),
            FileManager.default.fileExists(atPath: installed.path) {
             return installed
         }
@@ -981,7 +1096,6 @@ final class DesktopOverrideService {
         var protected = references
         protected.formUnion(storedInstalledOverrides().values.map { $0.resolvingSymlinksInPath() })
         protected.formUnion(storedPendingOverrides().values.map { $0.resolvingSymlinksInPath() })
-        protected.formUnion(installedByScreen.values.map { $0.resolvingSymlinksInPath() })
         protected.formUnion(storedOriginalSnapshots().values.map { $0.url.resolvingSymlinksInPath() })
         protected.formUnion(NSScreen.screens.compactMap {
             NSWorkspace.shared.desktopImageURL(for: $0)?.resolvingSymlinksInPath()
@@ -1315,7 +1429,7 @@ final class DesktopOverrideService {
                                  options: [NSWorkspace.DesktopImageOptionKey: Any] = [:]) -> Bool {
         fileLifecycleLock.lock()
         defer { fileLifecycleLock.unlock() }
-        guard isUsablePicture(url) else { return false }
+        guard !capturesSuspended, !preserveForDynamicLockScreen, isUsablePicture(url) else { return false }
         unpublishedTargets.remove(url)
         registerOwnedCacheURL(url)
         do {
@@ -1327,37 +1441,46 @@ final class DesktopOverrideService {
         }
     }
 
+    private func verifyDesktopImage(_ url: URL, forDisplay displayID: CGDirectDisplayID) {
+        let space = activeSpace(for: displayID)
+        verifyDesktopImage(url, forDisplay: displayID, space: space, key: backupKey(for: displayID, space: space))
+    }
+
     private func verifyDesktopImage(_ url: URL, forDisplay displayID: CGDirectDisplayID,
-                                    attempt: Int = 0) {
+                                    space: String?, key: String, attempt: Int = 0) {
         let delays: [TimeInterval] = [0.15, 0.3, 0.6, 1.0, 2.0]
-        guard attempt < delays.count else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + delays[attempt]) { [weak self] in
             guard let self, !self.isTerminating, !self.isRestoring,
-                  self.storedPendingOverrides()[self.backupKey(for: displayID)] == url,
+                  !self.capturesSuspended, !self.preserveForDynamicLockScreen,
+                  self.storedPendingOverrides()[key] == url, self.activeSpace(for: displayID) == space,
                   let uuid = self.displayUUID(for: displayID) else { return }
-            if DesktopWallpaperStore.read()?.matches(url, for: uuid) == true {
-                self.fileLifecycleLock.lock()
+            let confirmed = DesktopWallpaperStore.read()?.matches(url, for: uuid, in: space) == true
+            if !confirmed, attempt + 1 < delays.count {
+                self.verifyDesktopImage(url, forDisplay: displayID, space: space, key: key, attempt: attempt + 1)
+                return
+            }
+            self.fileLifecycleLock.lock()
+            if confirmed {
                 var installed = self.storedInstalledOverrides()
-                installed[self.backupKey(for: displayID)] = url
+                installed[key] = url
                 self.saveInstalledOverrides(installed)
-                self.installedByScreen[displayID] = url
-                var pending = self.storedPendingOverrides()
-                pending.removeValue(forKey: self.backupKey(for: displayID))
-                self.savePendingOverrides(pending)
-                self.fileLifecycleLock.unlock()
-                self.schedulePrune()
-                self.cleanSystemCacheIfEnabled()
-                if let wallpaper = self.deferredCaptures.removeValue(forKey: displayID) {
-                    self.scheduleCapture(forDisplay: displayID, wallpaper: wallpaper)
-                } else if self.notchRefreshDisplays.contains(displayID) {
-                    self.refreshNotchWallpaper(forDisplay: displayID)
-                }
+            }
+            var pending = self.storedPendingOverrides()
+            pending.removeValue(forKey: key)
+            self.savePendingOverrides(pending)
+            self.fileLifecycleLock.unlock()
+            self.schedulePrune()
+            self.cleanSystemCacheIfEnabled()
+            if let wallpaper = self.deferredCaptures.removeValue(forKey: displayID) {
+                self.scheduleCapture(forDisplay: displayID, wallpaper: wallpaper)
+            } else if self.notchRefreshDisplays.contains(displayID) {
+                self.refreshNotchWallpaper(forDisplay: displayID)
+            }
+            if confirmed {
                 Task { @MainActor in
                     DynamicLockScreenManager.shared.refreshDesktopFallback(forDisplay: displayID)
                 }
-                return
             }
-            self.verifyDesktopImage(url, forDisplay: displayID, attempt: attempt + 1)
         }
     }
 
@@ -1374,8 +1497,7 @@ final class DesktopOverrideService {
     }
 
     private func refreshNotchWallpaper(forDisplay displayID: CGDirectDisplayID) {
-        guard !isTerminating, !isRestoring,
-              !UserDefaults.standard.bool(forKey: "Mirage.DynamicLockScreen.Locked"),
+        guard !isTerminating, !isRestoring, !capturesSuspended,
               let screen = screen(for: displayID) else { return }
         notchRefreshDisplays.insert(displayID)
         if let wallpaper = AppDelegate.shared.wallpaperViewModel.renderer.currentWallpaper(onDisplay: displayID) {
@@ -1385,7 +1507,7 @@ final class DesktopOverrideService {
         guard mode == .persistent,
               let installed = installedURL(for: displayID),
               let uuid = displayUUID(for: displayID),
-              DesktopWallpaperStore.read()?.matches(installed, for: uuid) == true else { return }
+              DesktopWallpaperStore.read()?.matches(installed, for: uuid, in: activeSpace(for: displayID)) == true else { return }
         let geometry = captureGeometry(for: screen)
         let original = storedOriginalSnapshots()[backupKey(for: displayID)]
             ?? (installed.pathExtension == "heic" && isGeneratedOverride(installed)
@@ -1394,7 +1516,8 @@ final class DesktopOverrideService {
         guard original.geometry.frame == geometry.frame,
               original.geometry.backingScaleFactor == geometry.backingScaleFactor else { return }
         pendingCapture.removeValue(forKey: displayID)?.cancel()
-        let request = CaptureRequest(id: UUID(), wallpaperID: nil, geometry: geometry)
+        let request = CaptureRequest(id: UUID(), wallpaperID: nil, geometry: geometry,
+                                     space: activeSpace(for: displayID))
         captureRequests[displayID] = request
         captureGeometries[displayID] = geometry
         if let pending = storedPendingOverrides()[backupKey(for: displayID)] {

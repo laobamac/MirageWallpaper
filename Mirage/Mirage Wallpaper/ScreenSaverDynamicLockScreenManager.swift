@@ -43,7 +43,7 @@ final class ScreenSaverDynamicLockScreenManager: ObservableObject {
     private let enabledKey = "Mirage.ScreenSaverDynamicLockScreen.Enabled"
     private let confirmationKey = "Mirage.ScreenSaverDynamicLockScreen.Confirmed"
     private let backupURL: URL
-    private let stateURL: URL
+    private var stateURL: URL { Self.desktopSlotStateURL }
     private let storeURL: URL
     private let saverProvider = "com.apple.wallpaper.choice.screen-saver"
     private let lockedKey = "Mirage.ScreenSaverDynamicLockScreen.Locked"
@@ -51,11 +51,18 @@ final class ScreenSaverDynamicLockScreenManager: ObservableObject {
     private var configurationRequestID: UUID?
     private var recoveryTask: Task<Void, Never>?
 
+    private nonisolated static let desktopSlotStateURL = FileManager.default
+        .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appending(path: "Mirage/dynamic-lock-screen-screen-saver-state.plist")
+
+    nonisolated static var ownsDesktopSlots: Bool {
+        FileManager.default.fileExists(atPath: desktopSlotStateURL.path)
+    }
+
     private init() {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Mirage", isDirectory: true)
         backupURL = support.appendingPathComponent("dynamic-lock-screen-screen-saver-backup.plist")
-        stateURL = support.appendingPathComponent("dynamic-lock-screen-screen-saver-state.plist")
         storeURL = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/com.apple.wallpaper/Store/Index.plist")
         if DynamicLockScreenModeStore.active == nil,
@@ -302,6 +309,12 @@ final class ScreenSaverDynamicLockScreenManager: ObservableObject {
 
     private func deactivate() throws {
         let fm = FileManager.default
+        let ownedSlots = Self.ownsDesktopSlots
+        defer {
+            if ownedSlots, !Self.ownsDesktopSlots {
+                DispatchQueue.main.async { DesktopOverrideService.shared.resumeStaticOverride() }
+            }
+        }
         guard fm.fileExists(atPath: backupURL.path) else {
             try? fm.removeItem(at: stateURL)
             return
@@ -495,6 +508,11 @@ final class ScreenSaverDynamicLockScreenManager: ObservableObject {
         guard FileManager.default.fileExists(atPath: stateURL.path) else {
             try? FileManager.default.removeItem(at: backupURL)
             return
+        }
+        defer {
+            if !Self.ownsDesktopSlots {
+                DispatchQueue.main.async { DesktopOverrideService.shared.resumeStaticOverride() }
+            }
         }
         guard isEnabled, DynamicLockScreenModeStore.active == .screenSaver else {
             if storeContainsMirageDesktopChoice() {

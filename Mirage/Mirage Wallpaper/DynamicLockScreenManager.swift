@@ -131,7 +131,7 @@ final class DynamicLockScreenManager: ObservableObject {
         case disabled, needsWallpaper, preparing, awaitingSystemSettings, awaitingSelection, connected, ready, failed
     }
 
-    private let enabledKey = "Mirage.DynamicLockScreen.Enabled"
+    nonisolated static let enabledKey = "Mirage.DynamicLockScreen.Enabled"
     private let confirmationKey = "Mirage.DynamicLockScreen.Confirmed"
     private let appGroupID = MirageLockBridge.groupID
     private let configurationName = "dynamic-lock-screen.json"
@@ -168,7 +168,7 @@ final class DynamicLockScreenManager: ObservableObject {
     }
 
     private init() {
-        let storedEnabled = UserDefaults.standard.bool(forKey: enabledKey)
+        let storedEnabled = UserDefaults.standard.bool(forKey: Self.enabledKey)
         isEnabled = storedEnabled
             && (DynamicLockScreenModeStore.active == nil
                 || DynamicLockScreenModeStore.active == .extensionMode)
@@ -259,8 +259,9 @@ final class DynamicLockScreenManager: ObservableObject {
 
     func setEnabled(_ enabled: Bool) {
         guard enabled else {
+            let wasEnabled = isEnabled
             isEnabled = false
-            UserDefaults.standard.set(false, forKey: enabledKey)
+            UserDefaults.standard.set(false, forKey: Self.enabledKey)
             DynamicLockScreenModeStore.deactivate(.extensionMode)
             extensionRequests.cancel()
             requiresSettingsAcknowledgement = false
@@ -268,6 +269,9 @@ final class DynamicLockScreenManager: ObservableObject {
             connectionState = .disabled
             registrationErrorMessage = nil
             clearConfiguration()
+            if wasEnabled {
+                DesktopOverrideService.shared.resumeStaticOverride()
+            }
             return
         }
         guard hasConfirmedWarning else {
@@ -278,7 +282,7 @@ final class DynamicLockScreenManager: ObservableObject {
         ScreenSaverDynamicLockScreenManager.shared.disableForModeSwitch()
         DynamicLockScreenModeStore.activate(.extensionMode)
         isEnabled = true
-        UserDefaults.standard.set(true, forKey: enabledKey)
+        UserDefaults.standard.set(true, forKey: Self.enabledKey)
         restoreConfigurationAndRegister()
     }
 

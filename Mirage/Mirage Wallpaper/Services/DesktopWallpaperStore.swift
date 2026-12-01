@@ -32,6 +32,12 @@ struct DesktopWallpaperOptions: Codable {
         }
         return result
     }
+
+    func matches(_ options: [NSWorkspace.DesktopImageOptionKey: Any]) -> Bool {
+        let current = DesktopWallpaperOptions(options)
+        guard scaling == current.scaling, allowClipping == current.allowClipping else { return false }
+        return workspaceOptions[.fillColor] as? NSColor == current.workspaceOptions[.fillColor] as? NSColor
+    }
 }
 
 struct DesktopWallpaperBackup: Codable {
@@ -41,6 +47,16 @@ struct DesktopWallpaperBackup: Codable {
 }
 
 struct DesktopWallpaperStore {
+    private static let managedDisplaySpaces: (() -> [[String: Any]]?)? = {
+        guard let process = dlopen(nil, RTLD_LAZY) else { return nil }
+        defer { dlclose(process) }
+        guard let connection = dlsym(process, "CGSMainConnectionID"),
+              let copySpaces = dlsym(process, "CGSCopyManagedDisplaySpaces") else { return nil }
+        let mainConnection = unsafeBitCast(connection, to: (@convention(c) () -> Int32).self)
+        let spaces = unsafeBitCast(copySpaces, to: (@convention(c) (Int32) -> Unmanaged<CFArray>?).self)
+        return { spaces(mainConnection())?.takeRetainedValue() as? [[String: Any]] }
+    }()
+
     struct Picture: Equatable {
         let url: URL
         let encodedOptions: Data?
@@ -106,24 +122,42 @@ struct DesktopWallpaperStore {
         return Self(data: data)
     }
 
-    func picture(for displayUUID: String) -> Picture? {
-        guard let desktops = desktops(for: displayUUID), !desktops.isEmpty else { return nil }
+    static func activeSpace(for displayUUID: String) -> String? {
+        guard let displays = managedDisplaySpaces?() else { return nil }
+        let display = displays.first {
+            ($0["Display Identifier"] as? String)?.caseInsensitiveCompare(displayUUID) == .orderedSame
+        } ?? displays.first { $0["Display Identifier"] as? String == "Main" }
+        return (display?["Current Space"] as? [String: Any])?["uuid"] as? String
+    }
+
+    func picture(for displayUUID: String, in space: String?) -> Picture? {
+        guard let desktops = desktops(for: displayUUID, in: space) else { return nil }
         let pictures = desktops.compactMap(Self.picture)
         guard pictures.count == desktops.count, let first = pictures.first,
               pictures.allSatisfy({ $0 == first }) else { return nil }
         return first
     }
 
-    func matches(_ url: URL, for displayUUID: String) -> Bool {
-        guard let desktops = desktops(for: displayUUID), !desktops.isEmpty else { return false }
+    func usesMirageExtension(for displayUUID: String, in space: String?) -> Bool {
+        guard let desktops = desktops(for: displayUUID, in: space) else { return false }
+        return desktops.allSatisfy { desktop in
+            guard let choice = Self.singleChoice(desktop),
+                  let provider = choice["Provider"] as? String else { return false }
+            return provider == "cn.laobamac.Mirage.WallpaperExtension"
+                || provider == "cn.laobamac.Mirage.Development.WallpaperExtension"
+        }
+    }
+
+    func matches(_ url: URL, for displayUUID: String, in space: String?) -> Bool {
+        guard let desktops = desktops(for: displayUUID, in: space) else { return false }
         return desktops.allSatisfy {
             Self.picture($0)?.url == url.resolvingSymlinksInPath()
         }
     }
 
-    func matches(_ backup: DesktopWallpaperBackup, for displayUUID: String) -> Bool {
-        guard matches(backup.url, for: displayUUID),
-              let desktops = desktops(for: displayUUID) else { return false }
+    func matches(_ backup: DesktopWallpaperBackup, for displayUUID: String, in space: String?) -> Bool {
+        guard matches(backup.url, for: displayUUID, in: space),
+              let desktops = desktops(for: displayUUID, in: space) else { return false }
         return desktops.allSatisfy {
             Self.equalOptions(Self.picture($0)?.encodedOptions, backup.encodedOptions)
         }
@@ -138,13 +172,17 @@ struct DesktopWallpaperStore {
         return left.isEqual(right)
     }
 
-    func hasSameDesktop(as other: Self, for displayUUID: String) -> Bool {
-        guard let lhs = desktops(for: displayUUID),
-              let rhs = other.desktops(for: displayUUID) else { return false }
-        return NSArray(array: lhs).isEqual(to: rhs)
-    }
-
-    private func desktops(for displayUUID: String) -> [[String: Any]]? {
+    private func desktops(for displayUUID: String, in spaceID: String?) -> [[String: Any]]? {
+        if let spaceID {
+            let space = (root["Spaces"] as? [String: [String: Any]])?[spaceID]
+            guard let slot = root["AllSpacesAndDisplays"] as? [String: Any]
+                ?? (space?["Displays"] as? [String: [String: Any]])?[displayUUID]
+                ?? space?["Default"] as? [String: Any]
+                ?? (root["Displays"] as? [String: [String: Any]])?[displayUUID]
+                ?? root["SystemDefault"] as? [String: Any],
+                let desktop = slot["Desktop"] as? [String: Any] else { return nil }
+            return [desktop]
+        }
         var slots: [[String: Any]] = []
         if let shared = root["AllSpacesAndDisplays"] as? [String: Any] {
             slots.append(shared)
@@ -174,11 +212,15 @@ struct DesktopWallpaperStore {
         return desktops
     }
 
-    private static func picture(_ desktop: [String: Any]) -> Picture? {
+    private static func singleChoice(_ desktop: [String: Any]) -> [String: Any]? {
         guard let content = desktop["Content"] as? [String: Any],
               content["Shuffle"] == nil || content["Shuffle"] as? String == "$null",
-              let choices = content["Choices"] as? [[String: Any]], choices.count == 1,
-              let choice = choices.first,
+              let choices = content["Choices"] as? [[String: Any]], choices.count == 1 else { return nil }
+        return choices.first
+    }
+
+    private static func picture(_ desktop: [String: Any]) -> Picture? {
+        guard let choice = singleChoice(desktop),
               choice["Provider"] as? String == "com.apple.wallpaper.choice.image",
               let data = choice["Configuration"] as? Data,
               let configuration = try? PropertyListSerialization.propertyList(
@@ -187,7 +229,8 @@ struct DesktopWallpaperStore {
               let location = configuration["url"] as? [String: Any],
               let relative = location["relative"] as? String,
               let url = fileURL(relative) else { return nil }
-        return Picture(url: url, encodedOptions: content["EncodedOptionValues"] as? Data)
+        let content = desktop["Content"] as? [String: Any]
+        return Picture(url: url, encodedOptions: content?["EncodedOptionValues"] as? Data)
     }
 
     private static func fileURL(_ value: String) -> URL? {
