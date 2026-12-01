@@ -7,6 +7,24 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         <title>Mirage</title>
         <item>
             <title>1.1.6</title>
+            <pubDate>Tue, 01 Dec 2026 15:10:06 +0000</pubDate>
+            <link>https://github.com/laobamac/MirageWallpaper</link>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>581</sparkle:version>
+            <sparkle:shortVersionString>1.1.6</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.2</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="plain-text"><![CDATA[Commit: ff35c5156a56c0387735406d43d7d927ad7a0431
+Channel: beta
+
+fix(wallpaper): support translocated dynamic lock screen extensions
+
+
+]]></description>
+            <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-581-ff35c5156a56-macOS-arm64.zip" length="110641545" type="application/octet-stream" sparkle:edSignature="i1mo3GRXVDtQBaJaWuaFJ655DQyc+ry8kk5y+njdAUEyjgVlxhf2qOQH5gy9h68VapSAxA7YmCvUE7/Xzxl4DQ=="/>
+        </item>
+        <item>
+            <title>1.1.6</title>
             <pubDate>Sun, 29 Nov 2026 09:43:47 +0000</pubDate>
             <link>https://github.com/laobamac/MirageWallpaper</link>
             <sparkle:channel>beta</sparkle:channel>
@@ -196,24 +214,6 @@ This release introduces Mirage Editor for editing Wallpaper Engine projects on m
 
 ]]></description>
             <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/v1.1.6/Mirage-573-1ae3fa8bd081-macOS-arm64.zip" length="110503745" type="application/octet-stream" sparkle:edSignature="Cpg/xH4xf8oY++i+eBzsakomYl7elIag+gUjUC34l3mKvqO6kCP5/Ni7VqWnjCfeTCwhPlEfuXQ5o2+e/jH8Ag=="/>
-        </item>
-        <item>
-            <title>1.1.5</title>
-            <pubDate>Sun, 08 Nov 2026 08:58:52 +0000</pubDate>
-            <link>https://github.com/laobamac/MirageWallpaper</link>
-            <sparkle:channel>beta</sparkle:channel>
-            <sparkle:version>572</sparkle:version>
-            <sparkle:shortVersionString>1.1.5</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.2</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="plain-text"><![CDATA[Commit: 3062d0f8ec0f190324b4645bbc45b1d59d6ffcae
-Channel: beta
-
-fix(ui): restore main window title bar controls
-
-
-]]></description>
-            <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-572-3062d0f8ec0f-macOS-arm64.zip" length="110503632" type="application/octet-stream" sparkle:edSignature="mCeVpL/JGKgUerdDqAgYXpTrgkDuMZaHl2S+PxVUA8MInUfC/yn1dERwKzm1HMPRPXkrmUnPAWE4yGH7RQPrCg=="/>
         </item>
         <item>
             <title>1.1.5</title>
@@ -626,6 +626,6 @@ Builds use ad-hoc signing; macOS may require “Open Anyway” under System Sett
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: MWTiptpHE0MKa8Oly4lwXkzG2oXwS3z6/UWTP8TKrXzth/2nDZ1UCwNwN9jfj8Z9i/4ndd6UWI5U7Ug3zuFKBQ==
-length: 49768
+edSignature: OEAC6brJTZBBdua990B3ZBYuSVihA0udsdw0NVhcWp9pg+b3sDJjYf2hoG9MJ8GD4aS97bjIlPU5gbfY+BIODg==
+length: 49788
 -->
