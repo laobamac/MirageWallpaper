@@ -410,6 +410,33 @@ void TestEtc2QualityAndDeterminism() {
         CHECK(std::abs(static_cast<int>(out_rgb[p][1]) - 40) <= 3);
         CHECK(std::abs(static_cast<int>(out_rgb[p][2]) - 30) <= 3);
     }
+
+    // 3. Dimension overflow & 512 MiB cap guards in ETC2 decode/encode.
+    uint8_t dummy_blk[16] = {};
+    auto expect_etc2_invalid = [](auto fn) {
+        bool caught = false;
+        try {
+            fn();
+        } catch (const ConvertError& e) {
+            caught = (e.status() == MIRAGE_MOBILE_INVALID_TEXTURE);
+        }
+        CHECK(caught);
+    };
+    expect_etc2_invalid([&]() {
+        (void)DecodeEtc2Rgba8(dummy_blk, sizeof(dummy_blk), 0x40000000ULL, 0x40000000ULL, "ovf");
+    });
+    expect_etc2_invalid([&]() {
+        (void)DecodeEtc2Rgb8(dummy_blk, sizeof(dummy_blk), 0x40000000ULL, 0x40000000ULL, "ovf");
+    });
+    expect_etc2_invalid([&]() {
+        (void)DecodeEtc2Rgba8(dummy_blk, sizeof(dummy_blk), 20000, 20000, "huge");
+    });
+    expect_etc2_invalid([&]() {
+        (void)EncodeEtc2Rgba8(nullptr, 4, 4, 1);
+    });
+    expect_etc2_invalid([&]() {
+        (void)EncodeEtc2Rgb8(dummy_blk, 0, 4, 1);
+    });
 }
 
 void TestTexTranscoder() {
@@ -520,6 +547,53 @@ void TestTexTranscoder() {
     auto reuse_dec = DecodeTexMip0Rgba(reuse_parsed, 0, false, "multi_out.tex");
     CHECK(reuse_dec.width == 128 && reuse_dec.height == 128);
     CHECK(reuse_dec.rgba[0] == 0 && reuse_dec.rgba[2] == 255); // reused mip1!
+
+    // 7. Zero header image_width/height with multi-mip shrink preserves valid dimensions.
+    auto zero_hdr_tex = MakeRawTex(
+        TexFormat::Rgba8888, 0, 256, 256, 0, 0, red256, std::nullopt, -1, std::nullopt, m1);
+    TexTranscodeOptions z_opts;
+    z_opts.force_etc2 = true;
+    z_opts.shrink = 2;
+    auto z_res = TranscodeTexBytesForMobile(
+        zero_hdr_tex.data(), zero_hdr_tex.size(), "zero_hdr.tex", z_opts);
+    CHECK(z_res.transcoded);
+    auto z_parsed = TexFile::FromBytes(z_res.bytes.data(), z_res.bytes.size(), "zero_hdr_out.tex");
+    CHECK(z_parsed.header.image_width == 256 && z_parsed.header.image_height == 256);
+    CHECK(z_parsed.header.texture_width == 256 && z_parsed.header.texture_height == 256);
+
+    // 8. Crafted PNG decompression bomb header (65536x65536) is rejected before decoding pixels.
+    std::vector<uint8_t> png_bomb = {
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D, 'I', 'H', 'D', 'R',
+        0x00, 0x01, 0x00, 0x00, // width = 65536
+        0x00, 0x01, 0x00, 0x00, // height = 65536
+        0x08, 0x06, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+    };
+    auto bomb_tex = MakeRawTex(
+        TexFormat::Rgba8888, 0, 16, 16, 16, 16, png_bomb, std::nullopt, 13);
+    bool png_bomb_rejected = false;
+    try {
+        (void)TranscodeTexBytesForMobile(bomb_tex.data(), bomb_tex.size(), "bomb.tex", hq_opts);
+    } catch (const ConvertError& e) {
+        png_bomb_rejected = (e.status() == MIRAGE_MOBILE_INVALID_TEXTURE);
+    }
+    CHECK(png_bomb_rejected);
+
+    // 9. Truncated TEXS claiming 1,000,000 frames in tiny buffer is rejected before reserve().
+    auto trunc_sp_tex = MakeRawTex(
+        TexFormat::Rgba8888, kTexFlagIsGif, 4, 4, 4, 4, MakeSolidRgba(4, 4));
+    AppendStamp9(trunc_sp_tex, "TEXS0003");
+    AppendU32LE(trunc_sp_tex, 1000000U);
+    AppendU32LE(trunc_sp_tex, 4U);
+    AppendU32LE(trunc_sp_tex, 4U);
+    bool texs_trunc_rejected = false;
+    try {
+        (void)TexFile::FromBytes(trunc_sp_tex.data(), trunc_sp_tex.size(), "trunc_texs.tex");
+    } catch (const ConvertError& e) {
+        texs_trunc_rejected = (e.status() == MIRAGE_MOBILE_INVALID_TEXTURE);
+    }
+    CHECK(texs_trunc_rejected);
 }
 
 void TestShaderRewriter() {
@@ -670,6 +744,23 @@ void main() {
     float neg = x * -2;
     float tv = (n != 0 ? 0.5 : 1.0) + 2;
     float eq = min(n, 2) == 0 ? 1.0 : 0.0;
+    float weights[4];
+    int wlen1 = weights.length() + 1;
+    int wlen2 = 1 + weights.length();
+    int wlen3 = min(weights.length(), 2);
+    float vlen = length(vec2(1, 2)) + 1;
+    vec4 v4 = vec4(1.0);
+    int vlen_i = v4.length() + 1;
+    mat4 m4 = mat4(1.0);
+    int mlen_i = m4[0].length() + 1;
+    float fval = 1.5;
+    int c1 = (fval, 2) + 1;
+    int c2 = 1 + (fval, 2);
+    int c3 = min((fval, 2), 3);
+    float cf1 = (n, 2.0) + 1;
+    float cf2 = 1 + (n, 2.0);
+    bool sh = x < float(1 << n);
+    int sv = (1 << 2) + 1;
     const int sampleCount = 4;
     float a[sampleCount];
     for (int i = 0; i < sampleCount; ++i) {
@@ -688,9 +779,89 @@ void main() {
     CHECK(is_out.find("float neg = x * -2.0;") != std::string::npos);
     CHECK(is_out.find("float tv = (n != 0 ? 0.5 : 1.0) + 2.0;") != std::string::npos);
     CHECK(is_out.find("float eq = min(n, 2) == 0 ? 1.0 : 0.0;") != std::string::npos);
+    CHECK(is_out.find("int wlen1 = weights.length() + 1;") != std::string::npos);
+    CHECK(is_out.find("int wlen2 = 1 + weights.length();") != std::string::npos);
+    CHECK(is_out.find("int wlen3 = min(weights.length(), 2);") != std::string::npos);
+    CHECK(is_out.find("float vlen = length(vec2(1.0, 2.0)) + 1.0;") != std::string::npos);
+    CHECK(is_out.find("int vlen_i = v4.length() + 1;") != std::string::npos);
+    CHECK(is_out.find("int mlen_i = m4[0].length() + 1;") != std::string::npos);
+    CHECK(is_out.find("int c1 = (fval, 2) + 1;") != std::string::npos);
+    CHECK(is_out.find("int c2 = 1 + (fval, 2);") != std::string::npos);
+    CHECK(is_out.find("int c3 = min((fval, 2), 3);") != std::string::npos);
+    CHECK(is_out.find("float cf1 = (n, 2.0) + 1.0;") != std::string::npos);
+    CHECK(is_out.find("float cf2 = 1.0 + (n, 2.0);") != std::string::npos);
+    CHECK(is_out.find("bool sh = x < float(1 << n);") != std::string::npos);
+    CHECK(is_out.find("int sv = (1 << 2) + 1;") != std::string::npos);
     CHECK(is_out.find("const int sampleCount = 4;") != std::string::npos);
     CHECK(is_out.find("float a[sampleCount];") != std::string::npos);
     CHECK(is_out.find("for (int i = 0; i < sampleCount; ++i)") != std::string::npos);
+
+    std::string struct_shadow_glsl = R"GLSL(
+struct Box { int x; };
+void helperBox() { float b = 1.0; float box = 1.0; float arr = 1.0; float ubo = 1.0; }
+int saturate(int v) { return clamp(v, 0, 1); }
+int frac() { return 2; }
+uniform UboBlock {
+    int x;
+    float y;
+} ubo;
+uniform Globals {
+    float g_Scale;
+};
+// float mod(float a, float b) comment must stay intact
+float mod(float a, float b) { return a; }
+void main() {
+    // #define BlendOpacity comment must not suppress real macro expansion
+    // BlendOpacity(a, b, BlendAdd, 0.5) comment stays intact
+    vec3 col = BlendOpacity(vec3(0.0), vec3(1.0), BlendAdd, 0.5);
+    Box b;
+    int bx = b.x + 1;
+    struct { int x; } box;
+    box.x = 3;
+    int abx = box.x + 1;
+    int[2] arr = int[2](1, 2);
+    int a0 = arr[0] + 1;
+    float[2] farr = float[2](1.0, 2.0);
+    farr[0] = 1;
+    int ux = ubo.x + 1;
+    float gs = g_Scale + 1;
+    int sv = saturate(2) + 1;
+    int fv = frac() + 1;
+    float x = 0.5;
+    float nx = x * -2;
+    bool eqf = (x == 0);
+    bool eqi = (bx == 0);
+    float tf1 = (eqi ? 1.0 : -1);
+    float tf2 = (eqi ? -1 : 1.0);
+    int ct = (eqi ? x, 2 : 3) + 4;
+    float ox = 1.0 + 010;
+}
+)GLSL";
+    auto [ss_out, _ss_ch] =
+        RewriteShaderForMobile("shaders/effects/structshadow.frag", struct_shadow_glsl, 0);
+    CHECK(ss_out.find("// float mod(float a, float b) comment must stay intact") !=
+          std::string::npos);
+    CHECK(ss_out.find("float _deprFn_0(float a, float b)") != std::string::npos);
+    CHECK(ss_out.find("// BlendOpacity(a, b, BlendAdd, 0.5) comment stays intact") !=
+          std::string::npos);
+    CHECK(ss_out.find("vec3 col = mix(vec3(0.0),BlendAdd(vec3(0.0),vec3(1.0)),0.5);") !=
+          std::string::npos);
+    CHECK(ss_out.find("int bx = b.x + 1;") != std::string::npos);
+    CHECK(ss_out.find("box.x = 3;") != std::string::npos);
+    CHECK(ss_out.find("int abx = box.x + 1;") != std::string::npos);
+    CHECK(ss_out.find("int a0 = arr[0] + 1;") != std::string::npos);
+    CHECK(ss_out.find("farr[0] = 1.0;") != std::string::npos);
+    CHECK(ss_out.find("int ux = ubo.x + 1;") != std::string::npos);
+    CHECK(ss_out.find("float gs = g_Scale + 1.0;") != std::string::npos);
+    CHECK(ss_out.find("int sv = saturate(2) + 1;") != std::string::npos);
+    CHECK(ss_out.find("int fv = frac() + 1;") != std::string::npos);
+    CHECK(ss_out.find("float nx = x * -2.0;") != std::string::npos);
+    CHECK(ss_out.find("bool eqf = (x == 0.0);") != std::string::npos);
+    CHECK(ss_out.find("bool eqi = (bx == 0);") != std::string::npos);
+    CHECK(ss_out.find("float tf1 = (eqi ? 1.0 : -1.0);") != std::string::npos);
+    CHECK(ss_out.find("float tf2 = (eqi ? -1.0 : 1.0);") != std::string::npos);
+    CHECK(ss_out.find("int ct = (eqi ? x, 2 : 3) + 4;") != std::string::npos);
+    CHECK(ss_out.find("float ox = 1.0 + 010;") != std::string::npos);
 
     // Narrowed shine_cast / godrays_cast explicit-cast patch preserves int loop & array safety.
     std::string cast_src = R"GLSL(
@@ -851,19 +1022,31 @@ void TestEndToEndPipelinesAndSecurity() {
         "objects": [{
             "image": "models/hero.json",
             "script": "engine.registerAsset(\"particles/spark-one.json\"); engine.registerAsset('particles/spark_two.json'); engine.registerAsset(\"particles/spark (3).json\"); engine.registerAsset(\"../outside-secret.json\");"
+        }, {
+            "model": "models/prop.json"
         }]
     })json");
+    auto tex64 = MakeRawTex(TexFormat::Rgba8888, 0, 64, 64, 64, 64, MakeSolidRgba(64, 64));
     WriteText(dir2 / "models/hero.json", R"({"material":"materials/hero.json"})");
+    WriteText(dir2 / "models/prop.json", R"({})");
+    std::vector<uint8_t> mdl_bytes = {'M', 'D', 'L', 'V', 0, 0};
+    std::string mdl_mat = "materials/coat (v2)+光影.json";
+    mdl_bytes.insert(mdl_bytes.end(), mdl_mat.begin(), mdl_mat.end());
+    mdl_bytes.push_back(0);
+    WriteBytes(dir2 / "models/prop.mdl", mdl_bytes);
+    WriteText(
+        dir2 / "materials/coat (v2)+光影.json",
+        R"json({"passes":[{"textures":["coat (v2)+光影"]}]})json");
+    WriteBytes(dir2 / "materials/coat (v2)+光影.tex", tex64);
     WriteText(
         dir2 / "materials/hero.json",
         R"({"passes":[{"shader":"custom","textures":["hero"]}]})");
-    auto tex64 = MakeRawTex(TexFormat::Rgba8888, 0, 64, 64, 64, 64, MakeSolidRgba(64, 64));
     WriteBytes(dir2 / "materials/hero.tex", tex64);
     WriteBytes(dir2 / "materials/hero.png", MakeMinimal1x1Png()); // editor source decoy
     WriteBytes(dir2 / "materials/unused.tex", tex64); // unreferenced decoy
     WriteText(
         dir2 / "shaders/custom.frag",
-        "#include \"inc/helper.h\"\nvoid main() { gl_FragColor = vec4(1, 0, 0, 1); }\n");
+        "#  include \"inc/helper.h\"\nvoid main() { gl_FragColor = vec4(1, 0, 0, 1); }\n");
     WriteText(dir2 / "shaders/inc/helper.h", "// helper\n");
     WriteText(dir2 / "shaders/blobsSM40/cache.dxs", "DXBC");
     WriteText(dir2 / "particles/spark-one.json", R"({"material":"materials/spark-one.json"})");
@@ -893,6 +1076,9 @@ void TestEndToEndPipelinesAndSecurity() {
 
     auto mpkg2 = PkgIndex::Open(out2);
     CHECK(mpkg2.FindEntry("materials/hero.tex") != nullptr);
+    CHECK(mpkg2.FindEntry("models/prop.mdl") != nullptr);
+    CHECK(mpkg2.FindEntry("materials/coat (v2)+光影.json") != nullptr);
+    CHECK(mpkg2.FindEntry("materials/coat (v2)+光影.tex") != nullptr);
     CHECK(mpkg2.FindEntry("particles/spark-one.json") != nullptr);
     CHECK(mpkg2.FindEntry("materials/spark-one.json") != nullptr);
     CHECK(mpkg2.FindEntry("materials/spark-one.tex") != nullptr);
@@ -1175,6 +1361,67 @@ void TestEndToEndPipelinesAndSecurity() {
           mpkg_col.ReadEntry(*mpkg_col.FindEntry(ent_c)) == png_c);
     CHECK(mpkg_col.FindEntry(ent_u) != nullptr &&
           mpkg_col.ReadEntry(*mpkg_col.FindEntry(ent_u)) == png_u);
+
+    // === Case 7: Nested overlay preview, unsafe mpkg_vfs:// rejection, malformed ortho JSON ===
+    auto mid_ov_dir = tmp.path() / "mid_overlay";
+    WriteBytes(mid_ov_dir / "sub/mid_preview.png", MakeMinimal1x1Png());
+    WriteText(mid_ov_dir / "project.json", R"({"title":"MidOverlay"})");
+    auto top_preset_dir = tmp.path() / "top_preset";
+    WriteText(
+        top_preset_dir / "project.json",
+        R"({"title":"TopPreset","preview":"sub\\mid_preview.png"})");
+    std::string mid_s = mid_ov_dir.string();
+    std::string top_s = top_preset_dir.string();
+    const char* nested_ovs[] = {top_s.c_str(), mid_s.c_str()};
+    auto out_nested = tmp.path() / "out_nested.mpkg";
+    std::string out_nested_s = out_nested.string();
+    MirageSceneMobileExportOptions opt_nested{};
+    opt_nested.wallpaper_dir = top_s.c_str();
+    opt_nested.render_dir = dir1_s.c_str();
+    opt_nested.overlay_dirs = nested_ovs;
+    opt_nested.overlay_dir_count = 2;
+    opt_nested.output_path = out_nested_s.c_str();
+    auto r_nested = MirageSceneMobileExport(&opt_nested);
+    CHECK(r_nested.status == MIRAGE_MOBILE_OK);
+    MirageSceneMobileFreeString(r_nested.error_detail);
+    auto mpkg_nested = PkgIndex::Open(out_nested);
+    CHECK(mpkg_nested.FindEntry("sub/mid_preview.png") != nullptr);
+    auto pj_nested = ParseJsonLenient(mpkg_nested.ReadEntry(*mpkg_nested.FindEntry("project.json")));
+    CHECK(pj_nested.has_value() && pj_nested.value()["preview"] == "sub/mid_preview.png");
+
+    // Untrusted preset mpkg_vfs:// traversal must be rejected.
+    auto bad_vfs_preset = tmp.path() / "bad_vfs_preset";
+    WriteText(
+        bad_vfs_preset / "project.json",
+        R"({"title":"BadVfs","preset":{"customtex":"MPKG_VFS://../../etc/passwd"}})");
+    std::string bad_vfs_s = bad_vfs_preset.string();
+    const char* bad_vfs_ov[] = {bad_vfs_s.c_str()};
+    MirageSceneMobileExportOptions opt_bad_vfs = opt_bad_abs;
+    opt_bad_vfs.wallpaper_dir = bad_vfs_s.c_str();
+    opt_bad_vfs.overlay_dirs = bad_vfs_ov;
+    auto r_bad_vfs = MirageSceneMobileExport(&opt_bad_vfs);
+    CHECK(r_bad_vfs.status == MIRAGE_MOBILE_UNSAFE_PROJECT_PATH);
+    MirageSceneMobileFreeString(r_bad_vfs.error_detail);
+
+    // Non-numeric / negative orthogonalprojection & overflowing resolution tags never throw.
+    auto weird_dir = tmp.path() / "weird_ortho_scene";
+    WriteRawPkg(weird_dir / "scene.pkg", "PKGV0022", {
+        {"scene.json", BytesFromText(
+            R"({"general":{"orthogonalprojection":{"width":null,"height":-5}}})")},
+    });
+    WriteText(
+        weird_dir / "project.json",
+        R"({"file":"scene.json","title":"Weird","type":"scene","tags":["4294967296 x 4294967296"]})");
+    auto out_weird = tmp.path() / "out_weird.mpkg";
+    std::string weird_s = weird_dir.string();
+    std::string out_weird_s = out_weird.string();
+    MirageSceneMobileExportOptions opt_weird{};
+    opt_weird.wallpaper_dir = weird_s.c_str();
+    opt_weird.render_dir = weird_s.c_str();
+    opt_weird.output_path = out_weird_s.c_str();
+    auto r_weird = MirageSceneMobileExport(&opt_weird);
+    CHECK(r_weird.status == MIRAGE_MOBILE_OK);
+    MirageSceneMobileFreeString(r_weird.error_detail);
 }
 
 } // namespace

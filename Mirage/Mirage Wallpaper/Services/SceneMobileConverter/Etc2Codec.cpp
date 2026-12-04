@@ -1078,6 +1078,45 @@ RgbBlock DecodePlanarMode(uint64_t word) noexcept {
     return out;
 }
 
+constexpr uint64_t kMaxEtc2RgbaBytes = 512ULL * 1024ULL * 1024ULL;
+
+struct CheckedEtc2Layout {
+    size_t pixels = 0;
+    size_t bw = 0;
+    size_t bh = 0;
+    size_t block_bytes = 0;
+};
+
+CheckedEtc2Layout ValidateEtc2Dimensions(
+    size_t width,
+    size_t height,
+    size_t bytes_per_block,
+    const std::string& label) {
+    if (width == 0 || height == 0 ||
+        width > std::numeric_limits<size_t>::max() - 3 ||
+        height > std::numeric_limits<size_t>::max() - 3) {
+        throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
+    }
+    uint64_t px = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
+    if (px / static_cast<uint64_t>(width) != static_cast<uint64_t>(height) ||
+        px > kMaxEtc2RgbaBytes / 4ULL) {
+        throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
+    }
+    uint64_t bw = (static_cast<uint64_t>(width) + 3ULL) / 4ULL;
+    uint64_t bh = (static_cast<uint64_t>(height) + 3ULL) / 4ULL;
+    uint64_t blocks = bw * bh;
+    if (bw == 0 || bh == 0 || blocks / bw != bh ||
+        blocks > kMaxEtc2RgbaBytes / static_cast<uint64_t>(bytes_per_block)) {
+        throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
+    }
+    return CheckedEtc2Layout{
+        static_cast<size_t>(px),
+        static_cast<size_t>(bw),
+        static_cast<size_t>(bh),
+        static_cast<size_t>(blocks * static_cast<uint64_t>(bytes_per_block)),
+    };
+}
+
 template <typename Fn>
 void ParallelBlockRows(
     size_t bh,
@@ -1102,6 +1141,14 @@ void ParallelBlockRows(
     std::atomic<bool> cancelled{false};
     std::vector<std::thread> workers;
     workers.reserve(worker_count);
+    struct JoinGuard {
+        std::vector<std::thread>& threads;
+        ~JoinGuard() {
+            for (auto& w : threads) {
+                if (w.joinable()) w.join();
+            }
+        }
+    } join_guard{workers};
     for (size_t t = 0; t < worker_count; ++t) {
         workers.emplace_back([&]() {
             while (true) {
@@ -1118,7 +1165,9 @@ void ParallelBlockRows(
             }
         });
     }
-    for (auto& w : workers) w.join();
+    for (auto& w : workers) {
+        if (w.joinable()) w.join();
+    }
     if (cancelled.load(std::memory_order_relaxed)) {
         throw ConvertError(MIRAGE_MOBILE_CANCELLED, "cancelled");
     }
@@ -1323,9 +1372,13 @@ std::vector<uint8_t> EncodeEtc2Rgb8(
     size_t height,
     size_t max_threads,
     const volatile int32_t* cancel_flag) {
-    size_t bw = (width + 3) / 4;
-    size_t bh = (height + 3) / 4;
-    std::vector<uint8_t> out(bw * bh * 8);
+    if (!rgba) {
+        throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, "etc2 rgb8 encode");
+    }
+    auto layout = ValidateEtc2Dimensions(width, height, 8, "etc2 rgb8 encode");
+    size_t bw = layout.bw;
+    size_t bh = layout.bh;
+    std::vector<uint8_t> out(layout.block_bytes);
 
     ParallelBlockRows(bh, bw, max_threads, cancel_flag, [&](size_t by) {
         for (size_t bx = 0; bx < bw; ++bx) {
@@ -1347,9 +1400,13 @@ std::vector<uint8_t> EncodeEtc2Rgba8(
     size_t height,
     size_t max_threads,
     const volatile int32_t* cancel_flag) {
-    size_t bw = (width + 3) / 4;
-    size_t bh = (height + 3) / 4;
-    std::vector<uint8_t> out(bw * bh * 16);
+    if (!rgba) {
+        throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, "etc2 rgba8 encode");
+    }
+    auto layout = ValidateEtc2Dimensions(width, height, 16, "etc2 rgba8 encode");
+    size_t bw = layout.bw;
+    size_t bh = layout.bh;
+    std::vector<uint8_t> out(layout.block_bytes);
 
     ParallelBlockRows(bh, bw, max_threads, cancel_flag, [&](size_t by) {
         for (size_t bx = 0; bx < bw; ++bx) {
@@ -1381,19 +1438,14 @@ std::vector<uint8_t> DecodeEtc2Rgb8(
     size_t width,
     size_t height,
     const std::string& label) {
-    if (width == 0 || height == 0) {
+    auto layout = ValidateEtc2Dimensions(width, height, 8, label);
+    if (!src || src_size < layout.block_bytes) {
         throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
     }
-    size_t bw = (width + 3) / 4;
-    size_t bh = (height + 3) / 4;
-    uint64_t needed = static_cast<uint64_t>(bw) * bh * 8ULL;
-    if (!src || src_size < needed) {
-        throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
-    }
-    std::vector<uint8_t> out(width * height * 4, 255);
+    std::vector<uint8_t> out(layout.pixels * 4, 255);
     const uint8_t* p = src;
-    for (size_t by = 0; by < bh; ++by) {
-        for (size_t bx = 0; bx < bw; ++bx) {
+    for (size_t by = 0; by < layout.bh; ++by) {
+        for (size_t bx = 0; bx < layout.bw; ++bx) {
             uint64_t word = ReadU64BE(p);
             p += 8;
             RgbBlock rgb = DecodeEtc2RgbBlock(word);
@@ -1413,19 +1465,14 @@ std::vector<uint8_t> DecodeEtc2Rgba8(
     size_t width,
     size_t height,
     const std::string& label) {
-    if (width == 0 || height == 0) {
+    auto layout = ValidateEtc2Dimensions(width, height, 16, label);
+    if (!src || src_size < layout.block_bytes) {
         throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
     }
-    size_t bw = (width + 3) / 4;
-    size_t bh = (height + 3) / 4;
-    uint64_t needed = static_cast<uint64_t>(bw) * bh * 16ULL;
-    if (!src || src_size < needed) {
-        throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
-    }
-    std::vector<uint8_t> out(width * height * 4, 0);
+    std::vector<uint8_t> out(layout.pixels * 4, 0);
     const uint8_t* p = src;
-    for (size_t by = 0; by < bh; ++by) {
-        for (size_t bx = 0; bx < bw; ++bx) {
+    for (size_t by = 0; by < layout.bh; ++by) {
+        for (size_t bx = 0; bx < layout.bw; ++bx) {
             uint64_t alpha_word = ReadU64BE(p);
             uint64_t rgb_word = ReadU64BE(p + 8);
             p += 16;

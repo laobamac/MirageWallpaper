@@ -298,16 +298,25 @@ std::vector<Token> TokenizeShader(std::string_view src) {
         }
 
         // Multi-character operators we care about (for clean binary-op checking).
+        if (i + 2 < n && ((c == '<' && src[i + 1] == '<') || (c == '>' && src[i + 1] == '>')) &&
+            src[i + 2] == '=') {
+            tokens.push_back(Token{TokKind::Symbol, i, 3});
+            i += 3;
+            continue;
+        }
         if (i + 1 < n) {
             char c2 = src[i + 1];
-            if ((c == '+' || c == '-' || c == '*' || c == '/' || c == '=' || c == '!' ||
-                 c == '<' || c == '>') && c2 == '=') {
+            if ((c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '=' ||
+                 c == '!' || c == '<' || c == '>' || c == '&' || c == '|' || c == '^') &&
+                c2 == '=') {
                 tokens.push_back(Token{TokKind::Symbol, i, 2});
                 i += 2;
                 continue;
             }
             if ((c == '&' && c2 == '&') || (c == '|' && c2 == '|') ||
-                (c == '+' && c2 == '+') || (c == '-' && c2 == '-')) {
+                (c == '^' && c2 == '^') || (c == '+' && c2 == '+') ||
+                (c == '-' && c2 == '-') || (c == '<' && c2 == '<') ||
+                (c == '>' && c2 == '>')) {
                 tokens.push_back(Token{TokKind::Symbol, i, 2});
                 i += 2;
                 continue;
@@ -357,119 +366,6 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
         }
     }
 
-    // Collect variable declarations and user-defined function signatures.
-    std::unordered_map<std::string_view, std::unordered_set<std::string_view>> declared_types;
-    std::unordered_map<std::string_view, std::unordered_set<std::string_view>> user_fn_return_types;
-    std::unordered_map<std::string_view, std::vector<bool>> user_fn_float_params;
-    static const std::unordered_set<std::string_view> kBuiltInFloatVars = {
-        "gl_FragColor", "gl_FragData", "gl_Position", "gl_FragCoord", "gl_PointCoord",
-        "M_PI", "g_Time", "g_Daytime", "g_Texture0Resolution", "g_Texture1Resolution",
-        "g_Texture2Resolution", "g_Texture3Resolution", "g_Screen", "g_PointerPosition",
-        "g_PointerPositionLast", "g_PointerState", "g_ParallaxPosition",
-        "g_EffectTextureProjectionMatrix", "g_EffectTextureProjectionMatrixInverse",
-        "g_ModelViewProjectionMatrix", "g_ModelViewProjectionMatrixInverse",
-        "g_TextureReductionScale",
-    };
-
-    auto is_float_swizzle = [](std::string_view sw) -> bool {
-        if (sw.empty() || sw.size() > 4) return false;
-        for (char c : sw) {
-            if (c != 'x' && c != 'y' && c != 'z' && c != 'w' &&
-                c != 'r' && c != 'g' && c != 'b' && c != 'a' &&
-                c != 's' && c != 't' && c != 'p' && c != 'q') {
-                return false;
-            }
-        }
-        return true;
-    };
-
-    for (size_t pos = 0; pos + 1 < code.size(); ++pos) {
-        std::string_view t = tok_sv(code[pos]);
-        bool is_value_type = kFloatingTypes.contains(t) || kIntTypes.contains(t);
-        if (!is_value_type && t != "void") continue;
-        if (tokens[code[pos + 1]].kind != TokKind::Ident) continue;
-        std::string_view ident = tok_sv(code[pos + 1]);
-
-        // Function definition/prototype: `<retType> <fnName> ( <params> )`
-        if (pos + 2 < code.size() && tok_sv(code[pos + 2]) == "(") {
-            user_fn_return_types[ident].insert(t);
-            int pdepth = 1;
-            size_t k = pos + 3;
-            std::vector<bool> param_is_float;
-            bool cur_float = false;
-            bool has_param_tokens = false;
-            while (k < code.size() && pdepth > 0) {
-                std::string_view kt = tok_sv(code[k]);
-                if (kt == "(") {
-                    ++pdepth;
-                } else if (kt == ")") {
-                    --pdepth;
-                    if (pdepth == 0) {
-                        if (has_param_tokens) param_is_float.push_back(cur_float);
-                        break;
-                    }
-                } else if (kt == "," && pdepth == 1) {
-                    param_is_float.push_back(cur_float);
-                    cur_float = false;
-                    has_param_tokens = false;
-                } else if (pdepth == 1) {
-                    has_param_tokens = true;
-                    if (kFloatingTypes.contains(kt)) cur_float = true;
-                    else if (kIntTypes.contains(kt)) cur_float = false;
-                }
-                ++k;
-            }
-            if (!param_is_float.empty()) {
-                auto ufn_ins = user_fn_float_params.find(ident);
-                if (ufn_ins == user_fn_float_params.end()) {
-                    user_fn_float_params[ident] = std::move(param_is_float);
-                } else if (ufn_ins->second.size() == param_is_float.size()) {
-                    for (size_t pi = 0; pi < param_is_float.size(); ++pi) {
-                        ufn_ins->second[pi] = ufn_ins->second[pi] && param_is_float[pi];
-                    }
-                }
-            }
-            continue;
-        }
-
-        if (!is_value_type) continue;
-
-        // Variable or parameter declaration (handles `float a, b = 1;` too).
-        declared_types[ident].insert(t);
-        size_t scan = pos + 2;
-        int pdepth = 0;
-        int bdepth = 0;
-        while (scan < code.size()) {
-            std::string_view st = tok_sv(code[scan]);
-            if (st == "(") {
-                ++pdepth;
-            } else if (st == ")") {
-                if (pdepth == 0) break; // end of parameter list
-                --pdepth;
-            } else if (st == "[") {
-                ++bdepth;
-            } else if (st == "]") {
-                if (bdepth > 0) --bdepth;
-            } else if (st == ";" || st == "{" || st == "}") {
-                break;
-            } else if (st == "," && pdepth == 0 && bdepth == 0) {
-                // Multi-variable declaration only if next token is a non-keyword identifier.
-                if (scan + 1 < code.size() && tokens[code[scan + 1]].kind == TokKind::Ident) {
-                    std::string_view next_id = tok_sv(code[scan + 1]);
-                    if (!kFloatingTypes.contains(next_id) && !kIntTypes.contains(next_id) &&
-                        next_id != "in" && next_id != "out" && next_id != "inout" &&
-                        next_id != "const" && next_id != "highp" &&
-                        next_id != "mediump" && next_id != "lowp") {
-                        declared_types[next_id].insert(t);
-                    } else {
-                        break;
-                    }
-                }
-            }
-            ++scan;
-        }
-    }
-
     // Precompute matching parenthesis and bracket indices for O(1) expression bounds lookup.
     std::vector<size_t> match_paren(code.size(), std::string::npos);
     std::vector<size_t> match_bracket(code.size(), std::string::npos);
@@ -496,17 +392,246 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
         }
     }
 
+    // Collect struct type names, variable declarations, and user-defined function signatures.
+    std::unordered_set<std::string_view> struct_types;
+    for (size_t pos = 0; pos + 1 < code.size(); ++pos) {
+        if (tok_sv(code[pos]) == "struct" && tokens[code[pos + 1]].kind == TokKind::Ident) {
+            struct_types.insert(tok_sv(code[pos + 1]));
+        }
+    }
+
+    std::unordered_map<std::string_view, std::unordered_set<std::string_view>> declared_types;
+    std::unordered_map<std::string_view, std::unordered_set<std::string_view>> user_fn_return_types;
+    std::unordered_map<std::string_view, std::unordered_map<size_t, std::vector<bool>>>
+        user_fn_float_params;
+    static const std::unordered_set<std::string_view> kBuiltInFloatVars = {
+        "gl_FragColor", "gl_FragData", "gl_Position", "gl_FragCoord", "gl_PointCoord",
+        "M_PI", "g_Time", "g_Daytime", "g_Texture0Resolution", "g_Texture1Resolution",
+        "g_Texture2Resolution", "g_Texture3Resolution", "g_Screen", "g_PointerPosition",
+        "g_PointerPositionLast", "g_PointerState", "g_ParallaxPosition",
+        "g_EffectTextureProjectionMatrix", "g_EffectTextureProjectionMatrixInverse",
+        "g_ModelViewProjectionMatrix", "g_ModelViewProjectionMatrixInverse",
+        "g_TextureReductionScale",
+    };
+
+    auto is_float_swizzle = [](std::string_view sw) -> bool {
+        if (sw.empty() || sw.size() > 4) return false;
+        for (char c : sw) {
+            if (c != 'x' && c != 'y' && c != 'z' && c != 'w' &&
+                c != 'r' && c != 'g' && c != 'b' && c != 'a' &&
+                c != 's' && c != 't' && c != 'p' && c != 'q') {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    auto is_decl_separator_keyword = [&](std::string_view id) -> bool {
+        return kFloatingTypes.contains(id) || kIntTypes.contains(id) || struct_types.contains(id) ||
+               id == "in" || id == "out" || id == "inout" || id == "const" || id == "uniform" ||
+               id == "highp" || id == "mediump" || id == "lowp" || id == "flat" ||
+               id == "smooth" || id == "noperspective" || id == "centroid" ||
+               id == "invariant" || id == "precise" || id == "layout" ||
+               id == "sampler2D" || id == "sampler3D" || id == "samplerCube" ||
+               id == "isampler2D" || id == "usampler2D" || id == "sampler2DShadow";
+    };
+
+    auto record_post_brace_declarators = [&](size_t start_pos, std::string_view type_tag) -> size_t {
+        size_t sscan = start_pos;
+        int pdepth = 0;
+        int bdepth = 0;
+        bool after_eq = false;
+        while (sscan < code.size() && tok_sv(code[sscan]) != ";") {
+            std::string_view sst = tok_sv(code[sscan]);
+            if (sst == "(") {
+                ++pdepth;
+            } else if (sst == ")") {
+                if (pdepth > 0) --pdepth;
+            } else if (sst == "[") {
+                ++bdepth;
+            } else if (sst == "]") {
+                if (bdepth > 0) --bdepth;
+            } else if (pdepth == 0 && bdepth == 0) {
+                if (sst == "=") {
+                    after_eq = true;
+                } else if (sst == ",") {
+                    after_eq = false;
+                } else if (!after_eq && tokens[code[sscan]].kind == TokKind::Ident) {
+                    declared_types[sst].insert(type_tag);
+                }
+            }
+            ++sscan;
+        }
+        return sscan;
+    };
+
+    for (size_t pos = 0; pos + 1 < code.size(); ++pos) {
+        std::string_view t = tok_sv(code[pos]);
+        if (t == "struct") {
+            // Skip struct member declarations so field names do not pollute local variable types.
+            size_t sscan = pos + 1;
+            std::string_view struct_name;
+            if (tokens[code[sscan]].kind == TokKind::Ident) {
+                struct_name = tok_sv(code[sscan]);
+                ++sscan;
+            }
+            if (sscan < code.size() && tok_sv(code[sscan]) == "{") {
+                int sdepth = 1;
+                ++sscan;
+                while (sscan < code.size() && sdepth > 0) {
+                    std::string_view sst = tok_sv(code[sscan]);
+                    if (sst == "{") ++sdepth;
+                    else if (sst == "}") --sdepth;
+                    ++sscan;
+                }
+                std::string_view tag = struct_name.empty() ? std::string_view("<struct>") : struct_name;
+                sscan = record_post_brace_declarators(sscan, tag);
+                pos = (sscan > 0) ? (sscan - 1) : pos;
+            }
+            continue;
+        }
+        // GLSL ES 3.00 Interface Blocks: `uniform BlockName { ... } instanceName;`
+        // When an instance name is present, skip the block body so member names do not pollute
+        // local variable types, and record the instance name as a non-float `<block>`.
+        // Anonymous blocks (`uniform BlockName { ... };`) expose their members in global scope.
+        if ((t == "uniform" || t == "in" || t == "out" || t == "buffer") &&
+            pos + 2 < code.size() &&
+            tokens[code[pos + 1]].kind == TokKind::Ident &&
+            tok_sv(code[pos + 2]) == "{") {
+            size_t sscan = pos + 3;
+            int sdepth = 1;
+            while (sscan < code.size() && sdepth > 0) {
+                std::string_view sst = tok_sv(code[sscan]);
+                if (sst == "{") ++sdepth;
+                else if (sst == "}") --sdepth;
+                ++sscan;
+            }
+            if (sdepth == 0 && sscan < code.size() && tok_sv(code[sscan]) != ";") {
+                sscan = record_post_brace_declarators(sscan, "<block>");
+                pos = (sscan > 0) ? (sscan - 1) : pos;
+                continue;
+            }
+            continue;
+        }
+
+        bool is_value_type =
+            kFloatingTypes.contains(t) || kIntTypes.contains(t) || struct_types.contains(t);
+        if (!is_value_type && t != "void") continue;
+
+        // Support GLSL ES 3.00 type-bracket array declarations (`int[2] arr;`, `float[2] f();`).
+        size_t id_pos = pos + 1;
+        while (id_pos < code.size() && tok_sv(code[id_pos]) == "[" &&
+               match_bracket[id_pos] != std::string::npos) {
+            id_pos = match_bracket[id_pos] + 1;
+        }
+        if (id_pos >= code.size() || tokens[code[id_pos]].kind != TokKind::Ident) continue;
+        std::string_view ident = tok_sv(code[id_pos]);
+
+        // Function definition/prototype: `<retType> [dims] <fnName> ( <params> )`
+        if (id_pos + 1 < code.size() && tok_sv(code[id_pos + 1]) == "(") {
+            user_fn_return_types[ident].insert(t);
+            int pdepth = 1;
+            size_t k = id_pos + 2;
+            std::vector<bool> param_is_float;
+            bool cur_float = false;
+            bool cur_is_array = false;
+            bool has_param_tokens = false;
+            size_t param_token_count = 0;
+            std::string_view first_param_tok;
+            while (k < code.size() && pdepth > 0) {
+                std::string_view kt = tok_sv(code[k]);
+                if (kt == "(") {
+                    ++pdepth;
+                } else if (kt == ")") {
+                    --pdepth;
+                    if (pdepth == 0) {
+                        if (has_param_tokens &&
+                            !(param_token_count == 1 && first_param_tok == "void")) {
+                            param_is_float.push_back(cur_float && !cur_is_array);
+                        }
+                        break;
+                    }
+                } else if (kt == "," && pdepth == 1) {
+                    param_is_float.push_back(cur_float && !cur_is_array);
+                    cur_float = false;
+                    cur_is_array = false;
+                    has_param_tokens = false;
+                    param_token_count = 0;
+                    first_param_tok = {};
+                } else if (pdepth == 1) {
+                    if (!has_param_tokens) first_param_tok = kt;
+                    has_param_tokens = true;
+                    ++param_token_count;
+                    if (kt == "[") {
+                        cur_is_array = true;
+                    } else if (kFloatingTypes.contains(kt)) {
+                        cur_float = true;
+                    } else if (kIntTypes.contains(kt) || struct_types.contains(kt)) {
+                        cur_float = false;
+                    }
+                }
+                ++k;
+            }
+            size_t arity = param_is_float.size();
+            auto& overloads = user_fn_float_params[ident];
+            auto ov_it = overloads.find(arity);
+            if (ov_it == overloads.end()) {
+                overloads[arity] = std::move(param_is_float);
+            } else {
+                for (size_t pi = 0; pi < arity; ++pi) {
+                    ov_it->second[pi] = ov_it->second[pi] && param_is_float[pi];
+                }
+            }
+            continue;
+        }
+
+        if (!is_value_type) continue;
+
+        // Variable or parameter declaration (handles `float a, b = 1;` and `int[2] a, b;` too).
+        declared_types[ident].insert(t);
+        size_t scan = id_pos + 1;
+        int pdepth = 0;
+        int bdepth = 0;
+        while (scan < code.size()) {
+            std::string_view st = tok_sv(code[scan]);
+            if (st == "(") {
+                ++pdepth;
+            } else if (st == ")") {
+                if (pdepth == 0) break; // end of parameter list
+                --pdepth;
+            } else if (st == "[") {
+                ++bdepth;
+            } else if (st == "]") {
+                if (bdepth > 0) --bdepth;
+            } else if (st == ";" || st == "{" || st == "}") {
+                break;
+            } else if (st == "," && pdepth == 0 && bdepth == 0) {
+                // Multi-variable declaration only if next token is a non-keyword identifier.
+                if (scan + 1 < code.size() && tokens[code[scan + 1]].kind == TokKind::Ident) {
+                    std::string_view next_id = tok_sv(code[scan + 1]);
+                    if (!is_decl_separator_keyword(next_id)) {
+                        declared_types[next_id].insert(t);
+                    } else {
+                        break;
+                    }
+                }
+            }
+            ++scan;
+        }
+    }
+
     // Map from token index to replacement text.
     std::map<size_t, std::string> replacements;
 
     auto is_float_var = [&](std::string_view name) -> bool {
-        if (kBuiltInFloatVars.contains(name)) return true;
         auto it = declared_types.find(name);
-        if (it == declared_types.end() || it->second.empty()) return false;
-        for (auto decl_t : it->second) {
-            if (!kFloatingTypes.contains(decl_t)) return false;
+        if (it != declared_types.end() && !it->second.empty()) {
+            for (auto decl_t : it->second) {
+                if (!kFloatingTypes.contains(decl_t)) return false;
+            }
+            return true;
         }
-        return true;
+        return kBuiltInFloatVars.contains(name);
     };
 
     auto is_int_vec_var = [&](std::string_view name) -> bool {
@@ -546,20 +671,26 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
     };
 
     auto op_precedence = [](std::string_view op) -> int {
-        if (op == "*" || op == "/" || op == "%") return 4;
-        if (op == "+" || op == "-") return 3;
-        if (op == "<" || op == ">" || op == "<=" || op == ">=" ||
-            op == "==" || op == "!=") {
-            return 2;
+        if (op == "*" || op == "/" || op == "%") return 8;
+        if (op == "+" || op == "-") return 7;
+        if (op == "<<" || op == ">>") return 6;
+        if (op == "<" || op == ">" || op == "<=" || op == ">=") return 5;
+        if (op == "==" || op == "!=") return 4;
+        if (op == "&" || op == "^" || op == "|") return 3;
+        if (op == "&&" || op == "^^" || op == "||") return 2;
+        if (op == "=" || op == "+=" || op == "-=" || op == "*=" || op == "/=" ||
+            op == "%=" || op == "<<=" || op == ">>=" || op == "&=" || op == "^=" ||
+            op == "|=") {
+            return 1;
         }
-        if (op == "=" || op == "+=" || op == "-=" || op == "*=" || op == "/=") return 1;
         return 0;
     };
 
     auto is_arith_op = [](std::string_view op) -> bool {
         return op == "+" || op == "-" || op == "*" || op == "/" ||
                op == "+=" || op == "-=" || op == "*=" || op == "/=" ||
-               op == "<" || op == ">" || op == "<=" || op == ">=";
+               op == "<" || op == ">" || op == "<=" || op == ">=" ||
+               op == "==" || op == "!=";
     };
 
     // Strict positive expression-type probe: never relies on LHS context or `!is_int_var`.
@@ -571,6 +702,8 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
         const std::vector<size_t>& match_bracket;
         const std::map<size_t, std::string>& replacements;
         const std::string& src;
+        const std::unordered_map<std::string_view, std::unordered_set<std::string_view>>&
+            user_fn_returns;
         const decltype(is_float_var)& fn_is_float_var;
         const decltype(is_user_float_fn)& fn_is_user_float_fn;
         const decltype(is_float_lit_or_promoted)& fn_is_float_lit;
@@ -588,6 +721,10 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
             size_t ti = code[end_pos];
             std::string_view tok = sv(end_pos);
 
+            // Postfix increment/decrement (`x++`, `x--`).
+            if (tok == "++" || tok == "--") {
+                return end_pos > 0 && ending_at_is_float(end_pos - 1, depth + 1);
+            }
             // Check member/swizzle access BEFORE standalone variable lookup so `coords[0].x`
             // never resolves `.x` against an unrelated variable named `x`.
             if (end_pos >= 2 && sv(end_pos - 1) == ".") {
@@ -605,6 +742,11 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
                 size_t open_p = match_paren[end_pos];
                 if (open_p > 0 && tokens[code[open_p - 1]].kind == TokKind::Ident &&
                     !fn_is_non_call_kw(sv(open_p - 1))) {
+                    // Member method calls such as `arr.length()` / `v.length()` return int,
+                    // never a free float builtin function.
+                    if (open_p >= 2 && sv(open_p - 2) == ".") {
+                        return false;
+                    }
                     std::string_view fn = sv(open_p - 1);
                     if (auto rep_it = replacements.find(code[open_p - 1]);
                         rep_it != replacements.end() &&
@@ -616,6 +758,11 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
                     if (kFloatingTypes.contains(fn) ||
                         fn == "CAST2" || fn == "CAST3" || fn == "CAST4") {
                         return true;
+                    }
+                    // User-defined functions shadow HLSL compatibility names (`saturate`, `frac`,
+                    // `lerp`, `atan2`), so check them before built-in float call lists.
+                    if (user_fn_returns.contains(fn)) {
+                        return fn_is_user_float_fn(fn);
                     }
                     if (fn_is_tex_sample(fn)) return true;
                     if (kFloatCalls.contains(fn) && !kIntegerOverloads.contains(fn)) return true;
@@ -636,7 +783,7 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
                         }
                         return false;
                     }
-                    return fn_is_user_float_fn(fn);
+                    return false;
                 }
                 return span_is_float(open_p + 1, end_pos, depth + 1);
             }
@@ -646,7 +793,8 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
         bool starting_at_is_float(size_t start_pos, int depth) const {
             if (depth > 16 || start_pos >= code.size()) return false;
             size_t p = start_pos;
-            if ((sv(p) == "+" || sv(p) == "-") && p + 1 < code.size()) {
+            while (p + 1 < code.size() &&
+                   (sv(p) == "+" || sv(p) == "-" || sv(p) == "++" || sv(p) == "--")) {
                 ++p;
             }
             size_t ti = code[p];
@@ -669,6 +817,12 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
                 } else if (sv(p + 1) == "." && p + 2 < code.size() &&
                            tokens[code[p + 2]].kind == TokKind::Ident) {
                     p += 2;
+                    if (p + 1 < code.size() && sv(p + 1) == "(" &&
+                        match_paren[p + 1] != std::string::npos) {
+                        p = match_paren[p + 1];
+                    }
+                } else if (sv(p + 1) == "++" || sv(p + 1) == "--") {
+                    ++p;
                 } else {
                     break;
                 }
@@ -680,6 +834,8 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
             if (lo >= hi || depth > 16) return false;
             int pdep = 0;
             int bdep = 0;
+            int qdep = 0;
+            size_t last_comma = std::string::npos;
             size_t q_pos = std::string::npos;
             size_t c_pos = std::string::npos;
             bool has_bool_op = false;
@@ -690,16 +846,30 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
                 else if (kt == "[") ++bdep;
                 else if (kt == "]" && bdep > 0) --bdep;
                 else if (pdep == 0 && bdep == 0) {
-                    if (kt == "?" && q_pos == std::string::npos) {
-                        q_pos = k;
-                    } else if (kt == ":" && q_pos != std::string::npos &&
-                               c_pos == std::string::npos) {
-                        c_pos = k;
+                    if (kt == "," && qdep == 0) {
+                        last_comma = k;
+                    } else if (kt == "?") {
+                        if (qdep == 0 && q_pos == std::string::npos) {
+                            q_pos = k;
+                        }
+                        ++qdep;
+                    } else if (kt == ":") {
+                        if (qdep > 0) {
+                            --qdep;
+                            if (qdep == 0 && q_pos != std::string::npos &&
+                                c_pos == std::string::npos) {
+                                c_pos = k;
+                            }
+                        }
                     } else if (kt == "==" || kt == "!=" || kt == "<" || kt == "<=" ||
-                               kt == ">" || kt == ">=" || kt == "&&" || kt == "||") {
+                               kt == ">" || kt == ">=" || kt == "&&" || kt == "||" ||
+                               kt == "^^") {
                         has_bool_op = true;
                     }
                 }
+            }
+            if (last_comma != std::string::npos) {
+                return span_is_float(last_comma + 1, hi, depth + 1);
             }
             if (q_pos != std::string::npos && c_pos != std::string::npos) {
                 return span_is_float(q_pos + 1, c_pos, depth + 1) ||
@@ -731,6 +901,12 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
                     } else if (sv(p + 1) == "." && p + 2 < hi &&
                                tokens[code[p + 2]].kind == TokKind::Ident) {
                         p += 2;
+                        if (p + 1 < hi && sv(p + 1) == "(" &&
+                            match_paren[p + 1] != std::string::npos && match_paren[p + 1] < hi) {
+                            p = match_paren[p + 1];
+                        }
+                    } else if (sv(p + 1) == "++" || sv(p + 1) == "--") {
+                        ++p;
                     } else {
                         break;
                     }
@@ -749,6 +925,7 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
         match_bracket,
         replacements,
         src,
+        user_fn_return_types,
         is_float_var,
         is_user_float_fn,
         is_float_lit_or_promoted,
@@ -805,7 +982,21 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
     auto promote_lit = [&](size_t ti) -> bool {
         if (tokens[ti].kind != TokKind::IntLit) return false;
         if (replacements.contains(ti)) return false;
-        replacements[ti] = std::string(tok_sv(ti)) + ".0";
+        std::string_view lit = tok_sv(ti);
+        // Preserve non-zero octal integer literals (`010` == 8) rather than changing value to 10.0.
+        if (lit.size() > 1 && lit[0] == '0') {
+            bool all_zero = true;
+            for (char c : lit) {
+                if (c != '0') {
+                    all_zero = false;
+                    break;
+                }
+            }
+            if (!all_zero) return false;
+            replacements[ti] = "0.0";
+            return true;
+        }
+        replacements[ti] = std::string(lit) + ".0";
         return true;
     };
 
@@ -837,15 +1028,23 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
         for (size_t pos = 0; pos + 1 < code.size(); ++pos) {
             std::string_view fn = tok_sv(code[pos]);
             if (tok_sv(code[pos + 1]) != "(") continue;
+            if (pos > 0 && tok_sv(code[pos - 1]) == ".") continue;
             bool is_builtin_float = kFloatCalls.contains(fn);
-            auto ufn_it = user_fn_float_params.find(fn);
-            bool is_user_fn = (ufn_it != user_fn_float_params.end());
+            bool is_user_fn = user_fn_return_types.contains(fn);
             if (!is_builtin_float && !is_user_fn) continue;
-            // Skip function declarations/definitions (`<type> fn(...)`).
-            if (pos > 0 && (kFloatingTypes.contains(tok_sv(code[pos - 1])) ||
-                            kIntTypes.contains(tok_sv(code[pos - 1])) ||
-                            tok_sv(code[pos - 1]) == "void")) {
-                continue;
+            // Skip function declarations/definitions (`<type> [dims] fn(...)`).
+            if (pos > 0) {
+                size_t type_pos = pos - 1;
+                while (tok_sv(code[type_pos]) == "]" &&
+                       match_bracket[type_pos] != std::string::npos &&
+                       match_bracket[type_pos] > 0) {
+                    type_pos = match_bracket[type_pos] - 1;
+                }
+                std::string_view prev_t = tok_sv(code[type_pos]);
+                if (kFloatingTypes.contains(prev_t) || kIntTypes.contains(prev_t) ||
+                    struct_types.contains(prev_t) || prev_t == "void") {
+                    continue;
+                }
             }
             size_t close = match_paren[pos + 1];
             if (close == std::string::npos) continue;
@@ -861,9 +1060,11 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
                     else if (t == "[") ++brackets;
                     else if (t == "]") --brackets;
                     if ((t == "," && depth == 1 && brackets == 0) || (k == close)) {
-                        std::vector<size_t> arg;
-                        for (size_t a = arg_start; a < k; ++a) arg.push_back(a);
-                        args.push_back(std::move(arg));
+                        if (!(k == close && arg_start == k && args.empty())) {
+                            std::vector<size_t> arg;
+                            for (size_t a = arg_start; a < k; ++a) arg.push_back(a);
+                            args.push_back(std::move(arg));
+                        }
                         arg_start = k + 1;
                     }
                     if (t == ")") --depth;
@@ -871,11 +1072,15 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
             }
 
             if (is_user_fn) {
-                const auto& mask = ufn_it->second;
-                if (args.size() == mask.size()) {
-                    for (size_t ai = 0; ai < args.size(); ++ai) {
-                        if (mask[ai] && promote_arg_if_scalar(args[ai])) {
-                            changed_this_round = true;
+                auto ufn_it = user_fn_float_params.find(fn);
+                if (ufn_it != user_fn_float_params.end()) {
+                    auto ov_it = ufn_it->second.find(args.size());
+                    if (ov_it != ufn_it->second.end()) {
+                        const auto& mask = ov_it->second;
+                        for (size_t ai = 0; ai < args.size(); ++ai) {
+                            if (mask[ai] && promote_arg_if_scalar(args[ai])) {
+                                changed_this_round = true;
+                            }
                         }
                     }
                 }
@@ -983,9 +1188,12 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
         //    `2 * abs(x)`, `saturate(...) - 1`, `pointer * 2.0 - 1`, `cond ? 0.159 : 1`).
         auto is_unary_delimiter = [&](size_t idx) -> bool {
             std::string_view t = tok_sv(code[idx]);
-            return is_arith_op(t) || t == "=" || t == "(" || t == "[" || t == "," ||
-                   t == "?" || t == ":" || t == ";" || t == "{" || t == "}" ||
-                   t == "return";
+            return is_arith_op(t) || t == "%" || t == "<<" || t == ">>" ||
+                   t == "==" || t == "!=" || t == "&" || t == "^" || t == "|" ||
+                   t == "&&" || t == "^^" || t == "||" || t == "=" ||
+                   t == "%=" || t == "<<=" || t == ">>=" || t == "&=" || t == "^=" ||
+                   t == "|=" || t == "(" || t == "[" || t == "," || t == "?" ||
+                   t == ":" || t == ";" || t == "{" || t == "}" || t == "return";
         };
 
         auto find_ternary_question = [&](size_t colon_pos) -> size_t {
@@ -1071,8 +1279,23 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
                     probe.span_is_float(q_pos + 1, pos - 1, 0)) {
                     promote = true;
                 }
+            } else if (pos >= 3 &&
+                       (tok_sv(code[pos - 1]) == "+" || tok_sv(code[pos - 1]) == "-") &&
+                       tok_sv(code[pos - 2]) == ":" && right_prec == 0) {
+                size_t q_pos = find_ternary_question(pos - 2);
+                if (q_pos != std::string::npos &&
+                    probe.span_is_float(q_pos + 1, pos - 2, 0)) {
+                    promote = true;
+                }
             } else if (pos >= 1 && pos + 2 < code.size() &&
                        tok_sv(code[pos - 1]) == "?" && tok_sv(code[pos + 1]) == ":") {
+                size_t branch_end = find_ternary_branch_end(pos + 2);
+                if (probe.span_is_float(pos + 2, branch_end, 0)) {
+                    promote = true;
+                }
+            } else if (pos >= 2 && pos + 2 < code.size() &&
+                       (tok_sv(code[pos - 1]) == "+" || tok_sv(code[pos - 1]) == "-") &&
+                       tok_sv(code[pos - 2]) == "?" && tok_sv(code[pos + 1]) == ":") {
                 size_t branch_end = find_ternary_branch_end(pos + 2);
                 if (probe.span_is_float(pos + 2, branch_end, 0)) {
                     promote = true;
@@ -1134,16 +1357,97 @@ bool ParseMacroArgs(
     return false;
 }
 
+std::string RenameFirstDeprecatedModFunction(const std::string& src) {
+    auto tokens = TokenizeShader(src);
+    auto tok_sv = [&](size_t idx) -> std::string_view {
+        return std::string_view(src).substr(tokens[idx].start, tokens[idx].length);
+    };
+    std::vector<size_t> code;
+    code.reserve(tokens.size());
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        if (tokens[i].kind != TokKind::Comment && tokens[i].kind != TokKind::Directive) {
+            code.push_back(i);
+        }
+    }
+    for (size_t pos = 0; pos + 2 < code.size(); ++pos) {
+        size_t t0 = code[pos];
+        size_t t1 = code[pos + 1];
+        size_t t2 = code[pos + 2];
+        if (tokens[t0].kind == TokKind::Ident && tok_sv(t0) == "float" &&
+            tokens[t1].kind == TokKind::Ident && tok_sv(t1) == "mod" &&
+            tok_sv(t2) == "(") {
+            std::string out = src;
+            out.replace(tokens[t1].start, tokens[t1].length, "_deprFn_0");
+            return out;
+        }
+    }
+    return src;
+}
+
 std::string ExpandBlendOpacity(std::string_view input) {
     static constexpr std::string_view kNeedle = "BlendOpacity";
     std::string out;
     out.reserve(input.size() + 32);
     size_t pos = 0;
+    bool line_start = true;
     bool ignore_next = false;
 
     while (pos < input.size()) {
-        if (input[pos] == '#') {
+        char c = input[pos];
+        if (c == '\n') {
+            line_start = true;
+            ignore_next = false;
+            out.push_back(c);
+            ++pos;
+            continue;
+        }
+        if (c == ' ' || c == '\t' || c == '\r') {
+            out.push_back(c);
+            ++pos;
+            continue;
+        }
+        // Preserve line comments verbatim.
+        if (c == '/' && pos + 1 < input.size() && input[pos + 1] == '/') {
+            size_t start = pos;
+            pos += 2;
+            while (pos < input.size() && input[pos] != '\n') ++pos;
+            out.append(input.substr(start, pos - start));
+            line_start = false;
+            continue;
+        }
+        // Preserve block comments verbatim.
+        if (c == '/' && pos + 1 < input.size() && input[pos + 1] == '*') {
+            size_t start = pos;
+            pos += 2;
+            while (pos + 1 < input.size() && (input[pos] != '*' || input[pos + 1] != '/')) ++pos;
+            pos = std::min(pos + 2, input.size());
+            out.append(input.substr(start, pos - start));
+            line_start = false;
+            continue;
+        }
+        // Preserve string literals verbatim.
+        if (c == '"' || c == '\'') {
+            char quote = c;
+            size_t start = pos++;
+            while (pos < input.size()) {
+                if (input[pos] == '\\' && pos + 1 < input.size()) {
+                    pos += 2;
+                    continue;
+                }
+                if (input[pos] == quote) {
+                    ++pos;
+                    break;
+                }
+                ++pos;
+            }
+            out.append(input.substr(start, pos - start));
+            line_start = false;
+            continue;
+        }
+
+        if (line_start && c == '#') {
             size_t k = pos + 1;
+            while (k < input.size() && (input[k] == ' ' || input[k] == '\t')) ++k;
             if (input.substr(k, 6) == "define") {
                 k += 6;
                 size_t ws = 0;
@@ -1156,11 +1460,13 @@ std::string ExpandBlendOpacity(std::string_view input) {
                 }
             }
         }
+        line_start = false;
 
         if (input.substr(pos).starts_with(kNeedle)) {
             if (ignore_next) {
                 ignore_next = false;
-                out.push_back(input[pos++]);
+                out.append(kNeedle);
+                pos += kNeedle.size();
                 continue;
             }
             bool prev_ok = (pos == 0) || !IsIdentChar(input[pos - 1]);
@@ -1229,8 +1535,8 @@ std::pair<std::string, bool> RewriteShaderForMobile(
     }
     ReplaceAll(s, "\r\n", "\n");
 
-    // 1. Rename user-defined `float mod(` -> `float _deprFn_0(`.
-    ReplaceFirst(s, "float mod(", "float _deprFn_0(");
+    // 1. Rename user-defined `float mod(` -> `float _deprFn_0(` (comment- & directive-aware).
+    s = RenameFirstDeprecatedModFunction(s);
 
     // 2. Relocate byte-0 `#include "common_blur.h"` below `uniform sampler2D g_Texture0;`.
     static constexpr std::string_view kCommonBlurInclude = "#include \"common_blur.h\"";

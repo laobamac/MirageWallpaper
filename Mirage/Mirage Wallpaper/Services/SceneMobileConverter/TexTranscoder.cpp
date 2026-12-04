@@ -280,11 +280,26 @@ struct PaddedRgba {
     std::vector<uint8_t> owned;
 };
 
-PaddedRgba PadRgbaForBlockCompression(const uint8_t* src, size_t w, size_t h) {
+PaddedRgba PadRgbaForBlockCompression(
+    const uint8_t* src,
+    size_t w,
+    size_t h,
+    const std::string& label) {
+    if (w > std::numeric_limits<size_t>::max() - 3 ||
+        h > std::numeric_limits<size_t>::max() - 3) {
+        throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
+    }
     size_t pw = ((w + 3) / 4) * 4;
     size_t ph = ((h + 3) / 4) * 4;
     if (pw == w && ph == h) {
         return PaddedRgba{w, h, src, {}};
+    }
+    if (pw > 0 && ph > 0) {
+        uint64_t padded_px = static_cast<uint64_t>(pw) * static_cast<uint64_t>(ph);
+        if (padded_px / static_cast<uint64_t>(pw) != static_cast<uint64_t>(ph) ||
+            padded_px > kMaxRgbaImageBytes / 4ULL) {
+            throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
+        }
     }
     std::vector<uint8_t> out(pw * ph * 4, 0);
     if (w == 0 || h == 0) {
@@ -349,6 +364,15 @@ DecodedTexImage DecodeSingleMipRgba(
         int iw = 0;
         int ih = 0;
         int comp = 0;
+        // Probe image dimensions before decoding so crafted decompression bombs cannot OOM.
+        if (!stbi_info_from_memory(raw_ptr, static_cast<int>(raw_size), &iw, &ih, &comp) ||
+            iw <= 0 || ih <= 0) {
+            throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
+        }
+        uint64_t probed_px = static_cast<uint64_t>(iw) * static_cast<uint64_t>(ih);
+        if (probed_px > kMaxRgbaImageBytes / 4ULL) {
+            throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
+        }
         std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels(
             stbi_load_from_memory(raw_ptr, static_cast<int>(raw_size), &iw, &ih, &comp, 4),
             &stbi_image_free);
@@ -505,7 +529,7 @@ TexFile TexFile::FromBytes(const uint8_t* data, size_t size, const std::string& 
                 mip.uncompressed_size = ReadU32(data, size, cursor, label);
             }
             uint32_t byte_count = ReadU32(data, size, cursor, label);
-            if (cursor + byte_count > size || byte_count == 0) {
+            if (byte_count == 0 || byte_count > size - cursor) {
                 throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
             }
             mip.data.assign(data + cursor, data + cursor + byte_count);
@@ -539,6 +563,10 @@ TexFile TexFile::FromBytes(const uint8_t* data, size_t size, const std::string& 
         } else {
             sp.gif_width = tex.header.image_width;
             sp.gif_height = tex.header.image_height;
+        }
+        // Each TEXS sprite frame consumes 32 bytes (8 x 4-byte fields); validate before reserving.
+        if (static_cast<uint64_t>(frame_count) * 32ULL > size - cursor) {
+            throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
         }
         sp.frames.reserve(frame_count);
         for (uint32_t f = 0; f < frame_count; ++f) {
@@ -764,13 +792,13 @@ TexTranscodeResult TranscodeTexBytesForMobile(
         std::vector<uint8_t> raw_encoded;
 
         if (fmt_out == TexFormat::Etc2Rgba8) {
-            auto padded = PadRgbaForBlockCompression(frame_rgba.data(), shrunk_w, shrunk_h);
+            auto padded = PadRgbaForBlockCompression(frame_rgba.data(), shrunk_w, shrunk_h, label);
             mip_w = static_cast<uint32_t>(padded.width);
             mip_h = static_cast<uint32_t>(padded.height);
             raw_encoded = EncodeEtc2Rgba8(
                 padded.ptr, padded.width, padded.height, opts.inner_threads, opts.cancel_flag);
         } else if (fmt_out == TexFormat::Etc2Rgb8) {
-            auto padded = PadRgbaForBlockCompression(frame_rgba.data(), shrunk_w, shrunk_h);
+            auto padded = PadRgbaForBlockCompression(frame_rgba.data(), shrunk_w, shrunk_h, label);
             mip_w = static_cast<uint32_t>(padded.width);
             mip_h = static_cast<uint32_t>(padded.height);
             raw_encoded = EncodeEtc2Rgb8(
@@ -821,6 +849,10 @@ TexTranscodeResult TranscodeTexBytesForMobile(
         const TexMip& base_mip = mips[0];
 
         // Determine logical active dimensions before shrink.
+        if (img_idx == 0 && (orig_img_w == 0 || orig_img_h == 0)) {
+            orig_img_w = base_mip.width;
+            orig_img_h = base_mip.height;
+        }
         uint32_t base_active_w = (img_idx == 0 && orig_img_w > 0) ? orig_img_w : base_mip.width;
         uint32_t base_active_h = (img_idx == 0 && orig_img_h > 0) ? orig_img_h : base_mip.height;
         uint32_t frame_shrink = (shrink_req > 1 && base_active_w > 128 && base_active_h > 128)

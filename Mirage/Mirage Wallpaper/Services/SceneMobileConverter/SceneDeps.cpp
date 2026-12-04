@@ -12,7 +12,6 @@
 #include <algorithm>
 #include <cctype>
 #include <map>
-#include <regex>
 #include <set>
 
 namespace mirage::mobile {
@@ -63,9 +62,37 @@ std::vector<CollectedFile> WalkDirSafe(const std::filesystem::path& root) {
     return out;
 }
 
-const std::regex& ReInclude() {
-    static const std::regex re(R"((?:^|\n)[ \t]*#include[ \t]+["<]([^">]+)[">])");
-    return re;
+void ExtractShaderIncludes(std::string_view text, std::vector<std::string>& out) {
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t line_end = text.find('\n', pos);
+        if (line_end == std::string_view::npos) line_end = text.size();
+        std::string_view line = text.substr(pos, line_end - pos);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+
+        size_t cur = 0;
+        while (cur < line.size() && (line[cur] == ' ' || line[cur] == '\t')) ++cur;
+        if (cur < line.size() && line[cur] == '#') {
+            ++cur;
+            while (cur < line.size() && (line[cur] == ' ' || line[cur] == '\t')) ++cur;
+            static constexpr std::string_view kInclude = "include";
+            if (cur + kInclude.size() < line.size() &&
+                line.substr(cur, kInclude.size()) == kInclude &&
+                (line[cur + kInclude.size()] == ' ' || line[cur + kInclude.size()] == '\t')) {
+                cur += kInclude.size();
+                while (cur < line.size() && (line[cur] == ' ' || line[cur] == '\t')) ++cur;
+                if (cur < line.size() && (line[cur] == '"' || line[cur] == '<')) {
+                    char close_ch = (line[cur] == '"') ? '"' : '>';
+                    ++cur;
+                    size_t end_q = line.find(close_ch, cur);
+                    if (end_q != std::string_view::npos && end_q > cur) {
+                        out.emplace_back(line.substr(cur, end_q - cur));
+                    }
+                }
+            }
+        }
+        pos = (line_end < text.size()) ? (line_end + 1) : text.size();
+    }
 }
 
 bool IsJsIdentChar(char c) noexcept {
@@ -216,9 +243,41 @@ void ExtractRegisterAssetFromJsonValue(
     }
 }
 
-const std::regex& ReMdlMaterial() {
-    static const std::regex re(R"(materials/[A-Za-z0-9_\-./ ]+\.json)");
-    return re;
+void ExtractMdlMaterials(std::string_view raw, std::vector<std::string>& out) {
+    static constexpr std::string_view kPrefix = "materials";
+    static constexpr std::string_view kSuffix = ".json";
+    constexpr size_t kMaxPathLen = 1024;
+
+    size_t pos = 0;
+    while (pos + kPrefix.size() + 1 + kSuffix.size() <= raw.size()) {
+        // Case-insensitive search for "materials/" or "materials\".
+        unsigned char c0 = static_cast<unsigned char>(raw[pos]);
+        if (c0 != 'm' && c0 != 'M') {
+            ++pos;
+            continue;
+        }
+        if (!AsciiEqualsIgnoreCase(raw.substr(pos, kPrefix.size()), kPrefix) ||
+            (raw[pos + kPrefix.size()] != '/' && raw[pos + kPrefix.size()] != '\\')) {
+            ++pos;
+            continue;
+        }
+
+        size_t limit = std::min(raw.size(), pos + kMaxPathLen);
+        size_t end = pos + kPrefix.size() + 1;
+        while (end < limit) {
+            unsigned char b = static_cast<unsigned char>(raw[end]);
+            if (b < 0x20 || b == 0x7f || b == '"' || b == '\'') break;
+            ++end;
+        }
+
+        std::string_view span = raw.substr(pos, end - pos);
+        for (size_t k = kPrefix.size() + 1; k + kSuffix.size() <= span.size(); ++k) {
+            if (span[k] == '.' && AsciiEqualsIgnoreCase(span.substr(k, kSuffix.size()), kSuffix)) {
+                out.emplace_back(span.substr(0, k + kSuffix.size()));
+            }
+        }
+        pos = end;
+    }
 }
 
 bool IsExcludedEditorFile(std::string_view lower) {
@@ -477,13 +536,14 @@ private:
             }
             if (added->rel_path.size() > 5) {
                 std::string stem = added->rel_path.substr(0, added->rel_path.size() - 5);
-                AddFile(stem + ".mdl");
+                CrawlModel(stem + ".mdl", depth + 1);
             }
         } else if (EndsWithIgnoreCase(added->rel_path, ".mdl")) {
             if (auto raw = ReadTextFileBounded(added->full_path, 32ULL * 1024ULL * 1024ULL)) {
-                for (std::sregex_iterator it(raw->begin(), raw->end(), ReMdlMaterial()), end;
-                     it != end; ++it) {
-                    CrawlMaterial(it->str(), depth + 1);
+                std::vector<std::string> mat_refs;
+                ExtractMdlMaterials(*raw, mat_refs);
+                for (const auto& mat : mat_refs) {
+                    CrawlMaterial(mat, depth + 1);
                 }
             }
         }
@@ -641,10 +701,10 @@ private:
             parent_dir = added->rel_path.substr(0, slash);
         }
 
-        for (std::sregex_iterator it(text->begin(), text->end(), ReInclude()), end;
-             it != end; ++it) {
-            if (it->size() <= 1) continue;
-            auto inc_norm = NormalizeRelativeAssetRef((*it)[1].str());
+        std::vector<std::string> includes;
+        ExtractShaderIncludes(*text, includes);
+        for (const auto& inc_raw : includes) {
+            auto inc_norm = NormalizeRelativeAssetRef(inc_raw);
             if (!inc_norm) continue;
             std::vector<std::string> candidates;
             if (!parent_dir.empty()) candidates.push_back(parent_dir + "/" + *inc_norm);

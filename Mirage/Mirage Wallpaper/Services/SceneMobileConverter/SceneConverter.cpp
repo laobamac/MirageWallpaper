@@ -21,6 +21,7 @@
 #include <atomic>
 #include <cctype>
 #include <charconv>
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <filesystem>
@@ -143,6 +144,33 @@ uint64_t ExtractWorkshopId(const Json& project_json, const std::filesystem::path
     return 0;
 }
 
+uint64_t SaturatingMulU64(uint64_t a, uint64_t b) noexcept {
+    if (a == 0 || b == 0) return 0;
+    if (a > std::numeric_limits<uint64_t>::max() / b) {
+        return std::numeric_limits<uint64_t>::max();
+    }
+    return a * b;
+}
+
+uint64_t ReadPositiveU64(const Json& obj, const char* key) noexcept {
+    auto it = obj.find(key);
+    if (it == obj.end()) return 0;
+    if (it->is_number_unsigned()) return it->get<uint64_t>();
+    if (it->is_number_integer()) {
+        int64_t v = it->get<int64_t>();
+        return v > 0 ? static_cast<uint64_t>(v) : 0;
+    }
+    if (it->is_number_float()) {
+        double v = it->get<double>();
+        if (!std::isfinite(v) || v <= 0.0) return 0;
+        if (v >= static_cast<double>(std::numeric_limits<uint64_t>::max())) {
+            return std::numeric_limits<uint64_t>::max();
+        }
+        return static_cast<uint64_t>(v);
+    }
+    return 0;
+}
+
 std::optional<uint64_t> ParseResolutionTagPixels(std::string_view tag) {
     std::string cleaned(tag);
     for (const char* prefix : {"Ultrawide ", "ultrawide ", "Dual ", "dual ",
@@ -160,7 +188,7 @@ std::optional<uint64_t> ParseResolutionTagPixels(std::string_view tag) {
     auto w = ParseUint64(w_str);
     auto h = ParseUint64(h_str);
     if (!w || !h) return std::nullopt;
-    return (*w) * (*h);
+    return SaturatingMulU64(*w, *h);
 }
 
 std::vector<uint8_t> ReadFilePrefix(const std::filesystem::path& path, size_t max_bytes) {
@@ -480,9 +508,11 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
             if (g != scene_json_opt->end() && g->is_object()) {
                 auto ortho = g->find("orthogonalprojection");
                 if (ortho != g->end() && ortho->is_object()) {
-                    uint64_t w = ortho->value("width", 0ULL);
-                    uint64_t h = ortho->value("height", 0ULL);
-                    if (w > 0 && h > 0 && w * h < kPixelArtPixelThreshold) return true;
+                    uint64_t w = ReadPositiveU64(*ortho, "width");
+                    uint64_t h = ReadPositiveU64(*ortho, "height");
+                    if (w > 0 && h > 0 && SaturatingMulU64(w, h) < kPixelArtPixelThreshold) {
+                        return true;
+                    }
                 }
             }
         }
@@ -530,9 +560,9 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
             if (g != scene_json_opt->end() && g->is_object()) {
                 auto ortho = g->find("orthogonalprojection");
                 if (ortho != g->end() && ortho->is_object()) {
-                    uint64_t w = ortho->value("width", 0ULL);
-                    uint64_t h = ortho->value("height", 0ULL);
-                    if (w * h > kUhdPixelThreshold) return true;
+                    uint64_t w = ReadPositiveU64(*ortho, "width");
+                    uint64_t h = ReadPositiveU64(*ortho, "height");
+                    if (SaturatingMulU64(w, h) > kUhdPixelThreshold) return true;
                 }
             }
         }
@@ -622,9 +652,10 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
                     ? pkg_index->ReadEntryPrefix(se.pkg_entry, 64)
                     : ReadFilePrefix(se.disk_path, 64);
                 auto hdr = TexFile::ParseHeader(hdr_bytes.data(), hdr_bytes.size(), se.rel_path);
-                uint64_t rgba_bytes =
-                    static_cast<uint64_t>(hdr.texture_width) * hdr.texture_height * 4ULL;
-                est_mem = std::max<uint64_t>(rgba_bytes * 3ULL, 4ULL * 1024ULL * 1024ULL);
+                uint64_t rgba_bytes = SaturatingMulU64(
+                    SaturatingMulU64(hdr.texture_width, hdr.texture_height), 4ULL);
+                est_mem = std::max<uint64_t>(
+                    SaturatingMulU64(rgba_bytes, 3ULL), 4ULL * 1024ULL * 1024ULL);
             } catch (const ConvertError&) {
                 // Fall back to compressed-size estimate when header cannot be pre-parsed.
             }
@@ -747,6 +778,10 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
                     ~BudgetGuard() { b.Release(sz); }
                 } bguard{budget, job.estimated_mem_bytes};
 
+                if (failed.load(std::memory_order_relaxed) || IsCancelled(opts.cancel_flag)) {
+                    return;
+                }
+
                 try {
                     TexTranscodeResult res;
                     {
@@ -819,10 +854,20 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
         } else {
             std::vector<std::thread> threads;
             threads.reserve(worker_count);
+            struct JoinGuard {
+                std::vector<std::thread>& ts;
+                ~JoinGuard() {
+                    for (auto& th : ts) {
+                        if (th.joinable()) th.join();
+                    }
+                }
+            } join_guard{threads};
             for (size_t t = 0; t < worker_count; ++t) {
                 threads.emplace_back(worker_fn);
             }
-            for (auto& th : threads) th.join();
+            for (auto& th : threads) {
+                if (th.joinable()) th.join();
+            }
         }
 
         if (first_error) std::rethrow_exception(first_error);
@@ -850,6 +895,14 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
             preview_name = *safe_prev;
             preview_disk_path = ResolveContainedFile(*canon_wp_dir, preview_name);
             if (!preview_disk_path && is_preset) {
+                for (const auto& ov : overlay_dirs) {
+                    if (auto r = ResolveContainedFile(ov, preview_name)) {
+                        preview_disk_path = r;
+                        break;
+                    }
+                }
+            }
+            if (!preview_disk_path && is_preset) {
                 preview_disk_path = ResolveContainedFile(*canon_render_dir, preview_name);
             }
         }
@@ -872,7 +925,7 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
     // 7. Patch project.json (preview, workshopurl, user property overrides, scenetexture VFS).
     if (preview_generated || !project_doc.contains("preview") ||
         !project_doc["preview"].is_string() ||
-        TrimAscii(project_doc["preview"].get<std::string>()).empty()) {
+        project_doc["preview"].get_ref<const std::string&>() != preview_name) {
         project_doc["preview"] = preview_name;
     }
     if (opts.workshop_url_override && opts.workshop_url_override[0] != '\0') {
@@ -927,7 +980,16 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
                             continue;
                         }
                         if (StartsWithIgnoreCase(raw_p, "mpkg_vfs://")) {
-                            (*pit)["value"] = raw_p;
+                            std::string_view vfs_rel = std::string_view(raw_p).substr(11);
+                            auto safe_vfs = NormalizeSafeArchivePath(vfs_rel);
+                            if (!safe_vfs) {
+                                if (!override_entry.allow_absolute_path) {
+                                    throw ConvertError(MIRAGE_MOBILE_UNSAFE_PROJECT_PATH, raw_p);
+                                }
+                                props.erase(pit);
+                                continue;
+                            }
+                            (*pit)["value"] = "MPKG_VFS://" + *safe_vfs;
                             continue;
                         }
                     }
