@@ -40,7 +40,7 @@ struct DynamicLockScreenDisplayConfiguration: Codable {
     let kind: String
     let renderDirectory: String
     let entryPath: String
-    let previewPath: String?
+    var previewPath: String?
     var desktopFallbackPath: String?
     var systemFallbackPath: String?
     var rawProperties: [String: AnyCodableValue]
@@ -54,6 +54,7 @@ struct DynamicLockScreenDisplayConfiguration: Codable {
     var colorAdjustment: WallpaperColorAdjustment? = nil
     var scriptStorage: [String: String]? = nil
     var runtimeRevision: UUID? = nil
+    var renderedPreviewRevision: UUID? = nil
 }
 
 struct DynamicLockScreenConfiguration: Codable {
@@ -149,6 +150,12 @@ final class DynamicLockScreenManager: ObservableObject {
     private let previewQueue = DispatchQueue(label: "cn.laobamac.Mirage.dynamicLockScreen.preview", qos: .utility)
     private var configurationRequestID: UUID?
     private var previewTask: Task<Void, Never>?
+    private var previewRequestID: UUID?
+    private var restorationTask: Task<Void, Never>?
+    private var restorationRequestID: UUID?
+    private var previewFailure: String?
+    private var previewRecoveryPending = false
+    private var cleanedPreviewDigest: String?
 
     struct DisplaySnapshot: Sendable {
         let displayID: UInt32
@@ -182,6 +189,15 @@ final class DynamicLockScreenManager: ObservableObject {
                 let manager = Unmanaged<DynamicLockScreenManager>.fromOpaque(object).takeUnretainedValue()
                 Task { @MainActor in manager.refreshConnectionStatus() }
             }, MirageLockBridge.statusNotification as CFString, nil, .deliverImmediately)
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+            Unmanaged.passUnretained(self).toOpaque(), { _, object, _, _, _ in
+                guard let object else { return }
+                let manager = Unmanaged<DynamicLockScreenManager>.fromOpaque(object).takeUnretainedValue()
+                Task { @MainActor in
+                    manager.previewRecoveryPending = true
+                    manager.resumePreviewRecoveryIfNeeded()
+                }
+            }, MirageLockBridge.unlockedNotification as CFString, nil, .deliverImmediately)
     }
 
     var connectionStatusMessage: String {
@@ -302,11 +318,26 @@ final class DynamicLockScreenManager: ObservableObject {
             throw DynamicLockScreenError.unsupportedWallpaper
         }
         guard let container = sharedContainerURL else { throw DynamicLockScreenError.appGroupUnavailable }
+        let interruptedRecovery = restorationTask != nil
+        restorationTask?.cancel()
+        restorationTask = nil
+        restorationRequestID = nil
+        previewTask?.cancel()
+        previewTask = nil
+        previewRequestID = nil
         if sourceDisplay == nil { WallpaperFollowService.shared.beginManualConfiguration(.lockScreen) }
         let requestID = UUID()
         configurationRequestID = requestID
+        var committed = false
         defer {
-            if configurationRequestID == requestID { configurationRequestID = nil }
+            if configurationRequestID == requestID {
+                configurationRequestID = nil
+                if !committed, interruptedRecovery, canUse {
+                    restoreConfigurationAndRegister()
+                } else {
+                    resumePreviewRecoveryIfNeeded()
+                }
+            }
         }
         let model = AppDelegate.shared.wallpaperViewModel
         await model.refreshScriptStorage(for: wallpaper)
@@ -332,13 +363,20 @@ final class DynamicLockScreenManager: ObservableObject {
                 runtime: displayKey.flatMap { snapshots[$0] })
         }
         let loadFromMemory = (AppDelegate.shared.globalSettingsViewModel.settings.wallpaperLoadSource ?? .disk) == .memory
+        let previewDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mirage-lock-preview-\(UUID().uuidString)", isDirectory: true)
+        defer { previewQueue.async { try? FileManager.default.removeItem(at: previewDirectory) } }
+        let captured = await capturePreviews(for: wallpaper, runtime: runtime, properties: properties,
+                                            fps: fps, displays: displays, loadFromMemory: loadFromMemory,
+                                            directory: previewDirectory)
+        guard configurationRequestID == requestID, canUse, !Task.isCancelled else { throw CancellationError() }
         let prepared: PreparedConfiguration
         do {
             prepared = try await withCheckedThrowingContinuation { continuation in
                 deploymentQueue.async {
                     continuation.resume(with: Result {
                         try Self.prepareConfiguration(wallpaper, runtime: runtime, properties: properties,
-                                                      fps: fps, displays: displays,
+                                                      fps: fps, displays: captured,
                                                       loadFromMemory: loadFromMemory, container: container)
                     })
                 }
@@ -347,9 +385,10 @@ final class DynamicLockScreenManager: ObservableObject {
             guard configurationRequestID == requestID, canUse, !Task.isCancelled else {
                 throw CancellationError()
             }
+            MirageLogService.shared.append("Lock screen preview/deployment: \(error.localizedDescription)",
+                                           source: "wallpaper-extension")
             throw error
         }
-        var committed = false
         defer {
             if !committed {
                 deploymentQueue.async {
@@ -363,14 +402,12 @@ final class DynamicLockScreenManager: ObservableObject {
         }
         try commitConfiguration(prepared, in: container)
         committed = true
+        previewFailure = nil
         notifyConfigurationChanged()
-        cleanupDeployments(except: prepared.root)
         cleanupDesktopFallbacks()
-        if sourceDisplay == nil || connectionState == .failed || (activeProbe == nil && connectionState != .preparing) {
+        if sourceDisplay == nil || connectionState == .failed || activeProbe == nil {
             registerExtension()
         }
-        let committedConfiguration = try JSONDecoder().decode(DynamicLockScreenConfiguration.self, from: prepared.data)
-        refreshRuntimePreviews(wallpaper: wallpaper, configuration: committedConfiguration)
         for (key, snapshot) in model.renderSnapshots(for: wallpaper.id) {
             guard let id = DisplayRegistry.shared.displayID(for: DisplayKey(rawValue: key)) else { continue }
             updateRuntime(snapshot, wallpaper: wallpaper, displayKey: key, displayID: id)
@@ -382,54 +419,125 @@ final class DynamicLockScreenManager: ObservableObject {
                                     displays: [DisplaySnapshot], loadFromMemory: Bool,
                                     deployment: URL, configurationURL: URL) {
         previewTask?.cancel()
+        let requestID = UUID()
+        previewRequestID = requestID
         previewTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            defer {
+                if previewRequestID == requestID {
+                    previewRequestID = nil
+                    previewTask = nil
+                    resumePreviewRecoveryIfNeeded()
+                }
+            }
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
             let directory = FileManager.default.temporaryDirectory
                 .appendingPathComponent("mirage-lock-preview-\(UUID().uuidString)", isDirectory: true)
             defer { previewQueue.async { try? FileManager.default.removeItem(at: directory) } }
-            let captured = await capturePreviews(for: wallpaper, runtime: runtime, properties: properties,
-                                                 fps: fps, displays: displays, loadFromMemory: loadFromMemory,
-                                                 directory: directory)
-            guard !Task.isCancelled else { return }
-            let lock = configurationLock
-            let updated = await withCheckedContinuation { continuation in
-                previewQueue.async {
-                    let images = captured.compactMap { display -> (DisplaySnapshot, Data)? in
+            for attempt in 0..<2 {
+                do {
+                    let captured = await capturePreviews(for: wallpaper, runtime: runtime, properties: properties,
+                                                         fps: fps, displays: displays, loadFromMemory: loadFromMemory,
+                                                         directory: directory)
+                    try Task.checkCancellation()
+                    let updated = try await publishCapturedPreviews(captured, deployment: deployment,
+                        configurationURL: configurationURL, wallpaperID: wallpaper.id, fillMode: runtime.fillMode)
+                    if updated {
+                        previewFailure = nil
+                        MirageLockBridge.post(MirageLockBridge.previewNotification)
+                    }
+                    return
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    if attempt == 0 {
+                        do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                    } else {
+                        reportPreviewFailure(error)
+                    }
+                }
+            }
+        }
+    }
+
+    private func publishCapturedPreviews(_ displays: [DisplaySnapshot], deployment: URL,
+                                        configurationURL: URL, wallpaperID: String, fillMode: FillMode) async throws -> Bool {
+        let lock = configurationLock
+        return try await withCheckedThrowingContinuation { continuation in
+            previewQueue.async {
+                continuation.resume(with: Result {
+                    let images = try displays.map { display -> (DisplaySnapshot, Data) in
                         guard let source = display.renderedPreviewSource,
-                              let data = Self.renderedPreviewData(source: source) else { return nil }
+                              let data = Self.renderedPreviewData(source: source) else {
+                            MirageLogService.shared.append("Preview decoding failed for display \(display.displayID): \(display.renderedPreviewSource?.path ?? "no captured frame")",
+                                                           source: "wallpaper-extension")
+                            throw DynamicLockScreenError.previewUnavailable
+                        }
                         return (display, data)
                     }
                     lock.lock()
                     defer { lock.unlock() }
-                    continuation.resume(returning: Self.publishPreviews(images, deployment: deployment,
-                        configurationURL: configurationURL, wallpaperID: wallpaper.id, fillMode: runtime.fillMode))
-                }
+                    return try Self.publishPreviews(images, deployment: deployment,
+                        configurationURL: configurationURL, wallpaperID: wallpaperID, fillMode: fillMode)
+                })
             }
-            if updated { MirageLockBridge.post(MirageLockBridge.previewNotification) }
         }
     }
 
     nonisolated static func publishPreviews(_ images: [(DisplaySnapshot, Data)], deployment: URL,
-                                            configurationURL: URL, wallpaperID: String, fillMode: FillMode) -> Bool {
-        guard let data = try? Data(contentsOf: configurationURL),
-              let configuration = try? JSONDecoder().decode(DynamicLockScreenConfiguration.self, from: data),
-              configuration.enabled != false else { return false }
+                                            configurationURL: URL, wallpaperID: String, fillMode: FillMode) throws -> Bool {
+        let data = try Data(contentsOf: configurationURL)
+        var configuration = try JSONDecoder().decode(DynamicLockScreenConfiguration.self, from: data)
+        guard configuration.enabled != false else { return false }
+        let previousPaths = Set(configuration.displays.values.compactMap(\.renderedPreviewPath))
         var updated = false
         for (snapshot, image) in images {
-            let url = renderedPreviewURL(displayID: snapshot.displayID, in: deployment)
-            guard let display = configuration.displays["display-\(snapshot.displayID)"],
+            let key = "display-\(snapshot.displayID)"
+            guard var display = configuration.displays[key],
                   display.wallpaperID == wallpaperID,
                   display.fillMode == (snapshot.runtime?.fillMode ?? fillMode.rawValue),
-                  (snapshot.runtimeRevision == nil || display.runtimeRevision == snapshot.runtimeRevision),
+                  display.runtimeRevision == snapshot.runtimeRevision,
                   (display.position ?? .center) == snapshot.position,
                   (display.colorAdjustment ?? .init()) == (snapshot.runtime?.colorAdjustment ?? .init()),
-                  display.renderedPreviewPath == url.path,
                   URL(fileURLWithPath: display.renderDirectory).deletingLastPathComponent().standardizedFileURL
                     == deployment.standardizedFileURL else { continue }
-            if (try? image.write(to: url, options: .atomic)) != nil { updated = true }
+            guard let source = CGImageSourceCreateWithData(image as CFData, nil),
+                  CGImageSourceCreateImageAtIndex(source, 0, nil) != nil else {
+                throw DynamicLockScreenError.previewUnavailable
+            }
+            let url = renderedPreviewURL(displayID: snapshot.displayID, data: image, in: deployment)
+            try image.write(to: url, options: .atomic)
+            display.previewPath = url.path
+            display.renderedPreviewPath = url.path
+            display.renderedPreviewRevision = snapshot.runtimeRevision
+            configuration.displays[key] = display
+            updated = true
+        }
+        if updated {
+            try JSONEncoder().encode(configuration).write(to: configurationURL, options: .atomic)
+            let currentPaths = Set(configuration.displays.values.compactMap(\.renderedPreviewPath))
+            for path in previousPaths.subtracting(currentPaths) {
+                let url = URL(fileURLWithPath: path)
+                guard url.deletingLastPathComponent().standardizedFileURL == deployment.standardizedFileURL,
+                      url.lastPathComponent.hasPrefix("rendered-preview-"), url.pathExtension == "png" else { continue }
+                try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: path)
+            }
         }
         return updated
+    }
+
+    private nonisolated static func cleanupPreviews(in deployment: URL, configuration: DynamicLockScreenConfiguration) {
+        let referenced = Set(configuration.displays.values.flatMap { [$0.renderedPreviewPath, $0.previewPath].compactMap { $0 } })
+        let cutoff = Date().addingTimeInterval(-300)
+        let files = (try? FileManager.default.contentsOfDirectory(at: deployment,
+            includingPropertiesForKeys: [.contentModificationDateKey], options: .skipsHiddenFiles)) ?? []
+        for file in files where file.lastPathComponent.hasPrefix("rendered-preview-") && file.pathExtension == "png" {
+            guard !referenced.contains(file.path),
+                  let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                  modified < cutoff else { continue }
+            try? FileManager.default.removeItem(at: file)
+        }
     }
 
     private func capturePreviews(for wallpaper: WEWallpaper, runtime: WallpaperRuntimeState,
@@ -445,6 +553,9 @@ final class DynamicLockScreenManager: ObservableObject {
                 group.addTask { @MainActor in
                     var result = display
                     guard !Task.isCancelled else { return result }
+                    let captureDisplayID = display.displayKey.flatMap {
+                        DisplayRegistry.shared.displayID(for: DisplayKey(rawValue: $0))
+                    } ?? display.displayID
                     let url = directory.appendingPathComponent("display-\(display.displayID).heic")
                     var options = RenderOptions()
                     options.fps = min(max(fps, 10), 60)
@@ -467,7 +578,7 @@ final class DynamicLockScreenManager: ObservableObject {
                         for: wallpaper, runtime: active.runtime)).mapValues(AnyCodableValue.init)
                         == WallpaperPropertyEncoding.values(options.userProperties).mapValues(AnyCodableValue.init) {
                         let captured = await withCheckedContinuation { continuation in
-                            renderer.snapshot(onDisplay: display.displayID, path: url.path) {
+                            renderer.snapshot(onDisplay: captureDisplayID, path: url.path) {
                                 continuation.resume(returning: $0)
                             }
                         }
@@ -476,7 +587,7 @@ final class DynamicLockScreenManager: ObservableObject {
                     let cancellation = MiragePreviewCancellation()
                     let captured = await withTaskCancellationHandler {
                         await withCheckedContinuation { continuation in
-                            let token = renderer.snapshot(wallpaper: wallpaper, onDisplay: display.displayID,
+                            let token = renderer.snapshot(wallpaper: wallpaper, onDisplay: captureDisplayID,
                                                           options: options, path: url.path) {
                                 continuation.resume(returning: $0)
                             }
@@ -485,7 +596,12 @@ final class DynamicLockScreenManager: ObservableObject {
                     } onCancel: {
                         cancellation.cancel()
                     }
-                    if captured { result.renderedPreviewSource = url }
+                    if captured {
+                        result.renderedPreviewSource = url
+                    } else if !Task.isCancelled {
+                        MirageLogService.shared.append("Preview capture failed: display=\(display.displayID), kind=\(wallpaper.kind.rawValue), wallpaper=\(wallpaper.id)",
+                                                       source: "wallpaper-extension")
+                    }
                     return result
                 }
             }
@@ -522,7 +638,7 @@ final class DynamicLockScreenManager: ObservableObject {
                                                          displays: [DisplaySnapshot],
                                                          loadFromMemory: Bool,
                                                          container: URL) throws -> PreparedConfiguration {
-        guard wallpaper.isValid else { throw DynamicLockScreenError.noWallpaper }
+        guard wallpaper.isValid, !displays.isEmpty else { throw DynamicLockScreenError.noWallpaper }
         guard wallpaper.kind == .video || wallpaper.kind == .scene else {
             throw DynamicLockScreenError.unsupportedWallpaper
         }
@@ -557,10 +673,12 @@ final class DynamicLockScreenManager: ObservableObject {
                 let rawProperties = try deployedProperties(snapshot.rawProperties, in: deployment.root,
                                                            publishedRoot: root)
                 let displayID = display.displayID
-                let previewURL = renderedPreviewURL(displayID: displayID, in: deployment.root)
-                if let source = display.renderedPreviewSource, let data = renderedPreviewData(source: source) {
-                    try? data.write(to: previewURL, options: .atomic)
+                guard let source = display.renderedPreviewSource, let data = renderedPreviewData(source: source) else {
+                    MirageLogService.shared.append("Initial preview is unavailable for display \(displayID)", source: "wallpaper-extension")
+                    throw DynamicLockScreenError.previewUnavailable
                 }
+                let previewURL = renderedPreviewURL(displayID: displayID, data: data, in: deployment.root)
+                try data.write(to: previewURL, options: .atomic)
                 let fallbackSource = display.fallbackSource
                 let fallbackURL = fallbackSource.flatMap {
                     try? deployDesktopFallback(source: $0, displayID: displayID, in: container,
@@ -597,7 +715,8 @@ final class DynamicLockScreenManager: ObservableObject {
                     speed: snapshot.speed,
                     colorAdjustment: snapshot.colorAdjustment,
                     scriptStorage: snapshot.scriptStorage ?? storedStorage,
-                    runtimeRevision: revision
+                    runtimeRevision: revision,
+                    renderedPreviewRevision: revision
                 )
                 return ("display-\(displayID)", record)
             }),
@@ -666,32 +785,171 @@ final class DynamicLockScreenManager: ObservableObject {
     }
 
     private func refreshRuntimePreviews(wallpaper: WEWallpaper, configuration: DynamicLockScreenConfiguration) {
-        guard isEnabled, configuration.enabled != false,
+        guard isEnabled, configuration.enabled != false, configurationRequestID == nil,
               let display = configuration.displays.values.first(where: { $0.wallpaperID == wallpaper.id }),
-              let configurationURL else { return }
-        let snapshots = configuration.displays.values.filter { $0.wallpaperID == wallpaper.id }.map { record in
-            var runtime = WallpaperRenderSnapshot(runtime: WallpaperRuntimeState(), properties: [:],
-                                                  scriptStorage: record.scriptStorage)
-            runtime.rawProperties = record.rawProperties
-            runtime.fillMode = record.fillMode
-            runtime.position = record.position ?? .center
-            runtime.speed = record.speed ?? 1
-            runtime.colorAdjustment = record.colorAdjustment
-            return DisplaySnapshot(displayID: record.displayID, fallbackSource: nil, systemFallbackSource: nil,
-                                   position: runtime.position, displayKey: record.displayKey, runtime: runtime,
-                                   runtimeRevision: record.runtimeRevision)
-        }
+              let configurationURL, let data = try? Data(contentsOf: configurationURL),
+              let current = try? JSONDecoder().decode(DynamicLockScreenConfiguration.self, from: data),
+              current.enabled != false else { return }
+        let records = configuration.displays.values.filter { $0.wallpaperID == wallpaper.id }
+        guard records.allSatisfy({ record in
+            guard let active = current.displays["display-\(record.displayID)"] else { return false }
+            return active.wallpaperID == record.wallpaperID && active.renderDirectory == record.renderDirectory
+                && active.runtimeRevision == record.runtimeRevision
+        }) else { return }
+        let snapshots = records.map(Self.previewSnapshot)
         let root = URL(fileURLWithPath: display.renderDirectory).deletingLastPathComponent()
         startPreviewUpdate(for: wallpaper, runtime: WallpaperRuntimeState(), properties: [:],
                            fps: display.fps, displays: snapshots, loadFromMemory: display.loadFromMemory ?? false,
                            deployment: root, configurationURL: configurationURL)
     }
 
+    private nonisolated static func previewSnapshot(_ record: DynamicLockScreenDisplayConfiguration) -> DisplaySnapshot {
+        var runtime = WallpaperRenderSnapshot(runtime: WallpaperRuntimeState(), properties: [:],
+                                              scriptStorage: record.scriptStorage)
+        runtime.rawProperties = record.rawProperties
+        runtime.fillMode = record.fillMode
+        runtime.position = record.position ?? .center
+        runtime.speed = record.speed ?? 1
+        runtime.colorAdjustment = record.colorAdjustment
+        return DisplaySnapshot(displayID: record.displayID, fallbackSource: nil, systemFallbackSource: nil,
+                               position: runtime.position, displayKey: record.displayKey, runtime: runtime,
+                               runtimeRevision: record.runtimeRevision)
+    }
+
+    private func repairStoredPreviews() async throws {
+        guard let configurationURL else { throw DynamicLockScreenError.appGroupUnavailable }
+        let lock = configurationLock
+        let migrated = try await withCheckedThrowingContinuation { continuation in
+            previewQueue.async {
+                lock.lock()
+                defer { lock.unlock() }
+                continuation.resume(with: Result { try Self.migrateStoredPreviews(configurationURL: configurationURL) })
+            }
+        }
+        try Task.checkCancellation()
+        if migrated { MirageLockBridge.post(MirageLockBridge.previewNotification) }
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mirage-lock-preview-\(UUID().uuidString)", isDirectory: true)
+        defer { previewQueue.async { try? FileManager.default.removeItem(at: directory) } }
+        for attempt in 0..<3 {
+            try Task.checkCancellation()
+            let configuration = try JSONDecoder().decode(DynamicLockScreenConfiguration.self,
+                                                         from: Data(contentsOf: configurationURL))
+            guard configuration.enabled != false else { throw CancellationError() }
+            let pending = await withCheckedContinuation { continuation in
+                previewQueue.async {
+                    continuation.resume(returning: configuration.displays.values.filter {
+                        !Self.hasCurrentPreview($0)
+                    }.sorted { $0.displayID < $1.displayID })
+                }
+            }
+            if pending.isEmpty { return }
+            for record in pending {
+                try Task.checkCancellation()
+                let wallpaper = try await withCheckedThrowingContinuation { continuation in
+                    previewQueue.async {
+                        continuation.resume(with: Result { try Self.deployedWallpaper(for: record) })
+                    }
+                }
+                let captured = await capturePreviews(for: wallpaper, runtime: WallpaperRuntimeState(), properties: [:],
+                    fps: record.fps, displays: [Self.previewSnapshot(record)], loadFromMemory: record.loadFromMemory ?? false,
+                    directory: directory)
+                try Task.checkCancellation()
+                let updated = try await publishCapturedPreviews(captured,
+                    deployment: URL(fileURLWithPath: record.renderDirectory).deletingLastPathComponent(),
+                    configurationURL: configurationURL, wallpaperID: record.wallpaperID,
+                    fillMode: FillMode(rawValue: record.fillMode) ?? .cover)
+                if updated { MirageLockBridge.post(MirageLockBridge.previewNotification) }
+            }
+            if attempt < 2 { try await Task.sleep(for: .milliseconds(250)) }
+        }
+        let configuration = try JSONDecoder().decode(DynamicLockScreenConfiguration.self,
+                                                     from: Data(contentsOf: configurationURL))
+        guard configuration.displays.values.allSatisfy(Self.hasCurrentPreview) else {
+            throw DynamicLockScreenError.previewUnavailable
+        }
+    }
+
+    nonisolated static func migrateStoredPreviews(configurationURL: URL) throws -> Bool {
+        let configuration = try JSONDecoder().decode(DynamicLockScreenConfiguration.self,
+                                                     from: Data(contentsOf: configurationURL))
+        guard configuration.enabled != false else { return false }
+        var updated = false
+        for record in configuration.displays.values {
+            guard record.renderedPreviewRevision == nil || record.renderedPreviewRevision == record.runtimeRevision,
+                  !hasCurrentPreview(record), let path = record.renderedPreviewPath,
+                  let image = renderedPreviewData(source: URL(fileURLWithPath: path)) else { continue }
+            let published = try publishPreviews([(previewSnapshot(record), image)],
+                deployment: URL(fileURLWithPath: record.renderDirectory).deletingLastPathComponent(),
+                configurationURL: configurationURL, wallpaperID: record.wallpaperID,
+                fillMode: FillMode(rawValue: record.fillMode) ?? .cover)
+            updated = updated || published
+        }
+        return updated
+    }
+
+    nonisolated static func hasCurrentPreview(_ display: DynamicLockScreenDisplayConfiguration) -> Bool {
+        guard display.renderedPreviewRevision == display.runtimeRevision,
+              let path = display.renderedPreviewPath,
+              let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: 1
+              ] as CFDictionary) != nil else { return false }
+        let root = URL(fileURLWithPath: display.renderDirectory).deletingLastPathComponent()
+        return URL(fileURLWithPath: path).standardizedFileURL
+            == renderedPreviewURL(displayID: display.displayID, data: data, in: root).standardizedFileURL
+    }
+
+    nonisolated static func deployedWallpaper(for record: DynamicLockScreenDisplayConfiguration) throws -> WEWallpaper {
+        let root = URL(fileURLWithPath: record.renderDirectory).standardizedFileURL.resolvingSymlinksInPath()
+        let entry = URL(fileURLWithPath: record.entryPath).standardizedFileURL.resolvingSymlinksInPath()
+        guard entry.path.hasPrefix(root.path + "/"), FileManager.default.isReadableFile(atPath: entry.path),
+              record.kind == "scene" || record.kind == "video" else {
+            throw DynamicLockScreenError.unsupportedWallpaper
+        }
+        let properties = record.rawProperties.mapValues { value -> [String: Any] in
+            switch value {
+            case .object(let descriptor):
+                var result = descriptor.mapValues(\.foundationValue)
+                if let icon = result["icon"] { result["_mirageShortcutIcon"] = icon }
+                return result
+            case .bool: return ["type": "bool", "value": value.foundationValue]
+            case .number: return ["type": "slider", "value": value.foundationValue]
+            default: return ["type": "text", "value": value.foundationValue]
+            }
+        }
+        let data = try JSONSerialization.data(withJSONObject: [
+            "file": String(entry.path.dropFirst(root.path.count + 1)), "preview": "",
+            "title": record.title, "type": record.kind, "general": ["properties": properties]
+        ])
+        let project = try JSONDecoder().decode(WEProject.self, from: data)
+        if record.kind == "video" {
+            try data.write(to: root.appendingPathComponent("project.json"), options: .atomic)
+        }
+        return WEWallpaper(using: project, where: URL(fileURLWithPath: record.wallpaperID), renderDirectory: root)
+    }
+
+    private func reportPreviewFailure(_ error: Error) {
+        previewFailure = L("动态锁屏预览生成失败，请重试；详细原因已写入日志")
+        registrationErrorMessage = previewFailure
+        connectionState = .failed
+        MirageLogService.shared.append("Lock screen preview: \(error.localizedDescription)", source: "wallpaper-extension")
+    }
+
+    private func resumePreviewRecoveryIfNeeded() {
+        guard previewRecoveryPending, canUse, restorationTask == nil,
+              previewTask == nil, configurationRequestID == nil else { return }
+        previewRecoveryPending = false
+        if previewFailure != nil { restoreConfigurationAndRegister() }
+    }
+
     func updatePosition(_ position: WallpaperPosition, fillMode: FillMode,
                         wallpaperID: String, displayID: UInt32) {
         guard let configurationURL else { return }
         let lock = configurationLock
-        configurationUpdates.submit(key: "position:\(displayID)") {
+        configurationUpdates.submit(key: "position:\(displayID)") { [weak self] in
             lock.lock()
             defer { lock.unlock() }
             guard let data = try? Data(contentsOf: configurationURL),
@@ -703,10 +961,20 @@ final class DynamicLockScreenManager: ObservableObject {
                   (display.position ?? .center) != position || display.fillMode != fillMode.rawValue else { return }
             display.position = position
             display.fillMode = fillMode.rawValue
+            display.runtimeRevision = UUID()
             configuration.displays[key] = display
             guard let updated = try? JSONEncoder().encode(configuration),
                   (try? updated.write(to: configurationURL, options: .atomic)) != nil else { return }
             Self.postConfigurationChanged()
+            Task { @MainActor [weak self] in
+                guard let self, self.canUse, self.configurationRequestID == nil else { return }
+                do {
+                    let wallpaper = try Self.deployedWallpaper(for: display)
+                    self.refreshRuntimePreviews(wallpaper: wallpaper, configuration: configuration)
+                } catch {
+                    self.reportPreviewFailure(error)
+                }
+            }
         }
     }
 
@@ -815,6 +1083,13 @@ final class DynamicLockScreenManager: ObservableObject {
     func clearConfiguration() {
         previewTask?.cancel()
         previewTask = nil
+        previewRequestID = nil
+        restorationTask?.cancel()
+        restorationTask = nil
+        restorationRequestID = nil
+        previewFailure = nil
+        previewRecoveryPending = false
+        cleanedPreviewDigest = nil
         configurationRequestID = nil
         registrationErrorMessage = nil
         if !isEnabled { connectionState = .disabled }
@@ -952,8 +1227,8 @@ final class DynamicLockScreenManager: ObservableObject {
         return destination.path
     }
 
-    private nonisolated static func renderedPreviewURL(displayID: UInt32, in root: URL) -> URL {
-        root.appendingPathComponent("rendered-preview-\(displayID).png")
+    private nonisolated static func renderedPreviewURL(displayID: UInt32, data: Data, in root: URL) -> URL {
+        root.appendingPathComponent("rendered-preview-\(displayID)-\(MirageLockBridge.digest(data)).png")
     }
 
     private nonisolated static func renderedPreviewData(source url: URL) -> Data? {
@@ -1146,11 +1421,38 @@ final class DynamicLockScreenManager: ObservableObject {
 
     private func applyConnectionReport(_ report: MirageLockReport,
                                        selection: WallpaperExtensionController.SelectionState) {
+        cleanupAcknowledgedPreviews(report)
+        if let previewFailure {
+            connectionState = .failed
+            registrationErrorMessage = previewFailure
+            return
+        }
         registrationErrorMessage = nil
         if selection == .notSelected {
             connectionState = .awaitingSelection
         } else {
             connectionState = report.readyDisplayIDs.isEmpty ? .connected : .ready
+        }
+    }
+
+    private func cleanupAcknowledgedPreviews(_ report: MirageLockReport) {
+        guard report.settingsReady, report.error == nil,
+              let digest = report.configurationDigest, cleanedPreviewDigest != digest,
+              let configurationURL else { return }
+        cleanedPreviewDigest = digest
+        let lock = configurationLock
+        previewQueue.async { [weak self] in
+            lock.lock()
+            defer { lock.unlock() }
+            guard let data = try? Data(contentsOf: configurationURL), MirageLockBridge.digest(data) == digest,
+                  let configuration = try? JSONDecoder().decode(DynamicLockScreenConfiguration.self, from: data) else { return }
+            let roots = Set(configuration.displays.values.map {
+                URL(fileURLWithPath: $0.renderDirectory).deletingLastPathComponent()
+            })
+            for root in roots { Self.cleanupPreviews(in: root, configuration: configuration) }
+            if let root = roots.first {
+                Task { @MainActor [weak self] in self?.cleanupDeployments(except: root) }
+            }
         }
     }
 
@@ -1189,22 +1491,51 @@ final class DynamicLockScreenManager: ObservableObject {
 
     private func restoreConfigurationAndRegister(forceRestart: Bool = false, forceRegistration: Bool = false,
                                                   requireAcknowledgement: Bool = false) {
+        guard configurationRequestID == nil else { return }
+        restorationTask?.cancel()
+        let requestID = UUID()
+        restorationRequestID = requestID
         extensionRequests.cancel()
         activeProbe = nil
         registrationErrorMessage = nil
-        do {
-            if try activateStoredConfiguration() {
+        connectionState = .preparing
+        restorationTask = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled, canUse, restorationRequestID == requestID else { return }
+            defer {
+                if restorationRequestID == requestID {
+                    restorationRequestID = nil
+                    restorationTask = nil
+                    resumePreviewRecoveryIfNeeded()
+                }
+            }
+            var repairingPreviews = false
+            do {
+                guard try activateStoredConfiguration() else {
+                    requiresSettingsAcknowledgement = false
+                    connectionState = .needsWallpaper
+                    return
+                }
+                repairingPreviews = true
+                try await repairStoredPreviews()
+                guard !Task.isCancelled, canUse, restorationRequestID == requestID else { return }
+                previewFailure = nil
+                notifyConfigurationChanged()
                 registerExtension(forceRestart: forceRestart, forceRegistration: forceRegistration,
                                   requireAcknowledgement: requireAcknowledgement)
-            } else {
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, restorationRequestID == requestID else { return }
                 requiresSettingsAcknowledgement = false
-                connectionState = .needsWallpaper
+                if repairingPreviews {
+                    reportPreviewFailure(error)
+                } else {
+                    previewFailure = nil
+                    connectionState = .failed
+                    registrationErrorMessage = L("动态锁屏配置无法读取，请检查文件访问权限或重新设置壁纸")
+                    MirageLogService.shared.append(error.localizedDescription, source: "wallpaper-extension")
+                }
             }
-        } catch {
-            requiresSettingsAcknowledgement = false
-            connectionState = .failed
-            registrationErrorMessage = L("动态锁屏配置无法读取，请检查文件访问权限或重新设置壁纸")
-            MirageLogService.shared.append(error.localizedDescription, source: "wallpaper-extension")
         }
     }
 
@@ -1235,7 +1566,6 @@ final class DynamicLockScreenManager: ObservableObject {
             configuration.enabled = true
             try JSONEncoder().encode(configuration).write(to: configurationURL, options: .atomic)
         }
-        notifyConfigurationChanged()
         return true
     }
 
@@ -1276,6 +1606,7 @@ enum DynamicLockScreenError: LocalizedError {
     case unsupportedWallpaper
     case appGroupUnavailable
     case fullDiskAccessRequired
+    case previewUnavailable
 
     var errorDescription: String? {
         switch self {
@@ -1284,6 +1615,7 @@ enum DynamicLockScreenError: LocalizedError {
         case .unsupportedWallpaper: return L("当前壁纸不能用作动态锁屏")
         case .appGroupUnavailable: return L("动态锁屏共享容器不可用")
         case .fullDiskAccessRequired: return L("动态锁屏需要完全磁盘访问权限")
+        case .previewUnavailable: return L("动态锁屏预览生成失败，请重试；详细原因已写入日志")
         }
     }
 }

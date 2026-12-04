@@ -50,6 +50,10 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
     private var configurationDigest: String?
     private var settingsReady = false
     private var settingsError: String?
+    private var settingsAcknowledged = false
+    private var snapshotRevision: UUID?
+    private var snapshotRequestID: UUID?
+    private var snapshotError: String?
     private var rendererErrors: [UInt32: String] = [:]
     private var readyContexts: Set<UInt32> = []
     private var renderedConfigurationDigest: String?
@@ -132,6 +136,7 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
             guard !invalidated else { return }
             invalidated = true
             settingsRequestID = UUID()
+            snapshotRequestID = nil
             agentProxy = nil
             if let observer {
                 self.observer = nil
@@ -156,6 +161,7 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.invalidated else { return }
             self.settingsReady = false
+            self.settingsAcknowledged = false
             self.settingsError = error.localizedDescription
             self.publishHealth()
         }
@@ -224,12 +230,16 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
                 id: identifier, wallpaperID: Self.uuid(from: id), context: context, rootLayer: rootLayer,
                 renderer: renderer, displayID: displayID, configurationKey: configurationKey,
                 isPreview: isPreview, isLocked: self.isLocked)
+            if isPreview, !self.updatePreview(active, configuration: Self.loadConfiguration()) {
+                self.reloadSettings()
+                reply(nil, MirageLockBridge.failure("Rendered wallpaper preview is unavailable"))
+                return
+            }
             self.lock.lock()
             let previous = self.contexts[identifier]?.renderer
             self.contexts[identifier] = active
             self.lock.unlock()
             previous?.stop()
-            if isPreview { self.updatePreview(active, configuration: Self.loadConfiguration()) }
             reply(remote, nil)
             self.reloadSettings()
         }
@@ -378,9 +388,7 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
                 context.renderer?.setLocked(false)
             }
         }
-        agentProxy?.invalidateSnapshots { error in
-            if let error { NSLog("[MirageLock] snapshot invalidation failed: %@", error.localizedDescription) }
-        }
+        reloadSettings(invalidateSnapshots: true)
     }
 
     private func reloadPreviews() {
@@ -405,15 +413,18 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
             ?? configuration.displays.values.sorted(by: { $0.displayID < $1.displayID }).first
     }
 
-    private func updatePreview(_ context: MirageLockContext, configuration: MirageLockConfiguration?) {
+    @discardableResult
+    private func updatePreview(_ context: MirageLockContext, configuration: MirageLockConfiguration?) -> Bool {
         let entry = configuration?.enabled == false ? nil : display(for: context, configuration: configuration)
+        guard let image = MirageSnapshotProvider.previewImage(for: entry) else { return false }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        context.rootLayer.contents = MirageSnapshotProvider.previewImage(for: entry)
+        context.rootLayer.contents = image
         context.rootLayer.contentsGravity = .resizeAspect
         context.rootLayer.masksToBounds = true
         CATransaction.commit()
         CATransaction.flush()
+        return true
     }
 
     private func scheduleWakeRecovery() {
@@ -457,7 +468,7 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
             context.renderer?.recoverAfterWake()
             context.context.layer = context.rootLayer
         }
-        agentProxy?.invalidateSnapshots { _ in }
+        reloadSettings(invalidateSnapshots: true)
     }
 
     private func reloadSettings(invalidateSnapshots: Bool = false) {
@@ -465,29 +476,57 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
         let requestID = UUID()
         settingsRequestID = requestID
         settingsReady = false
+        settingsAcknowledged = false
+        if invalidateSnapshots { snapshotRevision = UUID() }
         do {
             let stored = try MirageLockConfigurationStore.shared.load()
-            configurationDigest = MirageLockBridge.digest(stored.data)
+            let digest = MirageLockBridge.digest(stored.data)
+            if configurationDigest != digest { snapshotRevision = UUID() }
+            configurationDigest = digest
             let models = try buildMirageSettingsViewModels(configuration: stored.configuration)
             settingsError = nil
             proxy.updateSettingsViewModels(models) { [weak self] error in
-                DispatchQueue.main.async {
-                    guard let self, !self.invalidated, self.settingsRequestID == requestID else { return }
-                    self.settingsReady = error == nil
-                    self.settingsError = error?.localizedDescription
-                    self.publishHealth()
-                    if error == nil, invalidateSnapshots {
-                        proxy.invalidateSnapshots { error in
-                            if let error { NSLog("[MirageLock] preview invalidation failed: %@", error.localizedDescription) }
-                        }
-                    }
-                }
+                self?.completeSettingsUpdate(requestID: requestID, error: error)
             }
         } catch {
             configurationDigest = nil
             settingsError = error.localizedDescription
             NSLog("[MirageLock] settings refresh failed: %@", error.localizedDescription)
             publishHealth()
+        }
+    }
+
+    private func completeSettingsUpdate(requestID: UUID, error: Error?) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.invalidated, self.settingsRequestID == requestID else { return }
+            self.settingsAcknowledged = error == nil
+            self.settingsError = error?.localizedDescription
+            if let error { NSLog("[MirageLock] settings refresh failed: %@", error.localizedDescription) }
+            self.refreshSnapshotState()
+        }
+    }
+
+    private func refreshSnapshotState() {
+        settingsReady = settingsAcknowledged && snapshotRevision == nil && snapshotError == nil
+        publishHealth()
+        guard settingsAcknowledged, let revision = snapshotRevision,
+              snapshotRequestID == nil, let proxy = agentProxy else { return }
+        let requestID = UUID()
+        snapshotRequestID = requestID
+        proxy.invalidateSnapshots { [weak self] error in
+            DispatchQueue.main.async {
+                guard let self, !self.invalidated, self.snapshotRequestID == requestID else { return }
+                self.snapshotRequestID = nil
+                self.snapshotError = error?.localizedDescription
+                if let error {
+                    self.settingsReady = false
+                    NSLog("[MirageLock] snapshot refresh failed: %@", error.localizedDescription)
+                    self.publishHealth()
+                    return
+                }
+                if self.snapshotRevision == revision { self.snapshotRevision = nil }
+                self.refreshSnapshotState()
+            }
         }
     }
 
@@ -502,7 +541,7 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
                 extensionPath: identity.path, fingerprint: identity.fingerprint, version: identity.version,
                 configurationDigest: configurationDigest, settingsReady: settingsReady,
                 readyDisplayIDs: readyContexts.compactMap { contexts[$0]?.displayID }.sorted(),
-                error: settingsError ?? rendererErrors.sorted(by: { $0.key < $1.key }).first?.value)
+                error: settingsError ?? snapshotError ?? rendererErrors.sorted(by: { $0.key < $1.key }).first?.value)
             try report.write(in: container)
         } catch {
             if (error as NSError).code != NSFileReadNoSuchFileError {

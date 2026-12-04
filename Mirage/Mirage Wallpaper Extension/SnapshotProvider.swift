@@ -27,10 +27,7 @@ enum MirageSnapshotProvider {
     }
 
     static func previewImage(for display: MirageLockDisplayConfiguration?) -> CGImage? {
-        if let image = display?.renderedPreviewPath.flatMap(loadImage) { return image }
-        let fallback = Bundle.main.url(forResource: "thumbnail", withExtension: "png")
-            ?? URL(fileURLWithPath: "/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/SidebarDisplay.icns")
-        return loadImage(fallback.path)
+        display?.renderedPreviewPath.flatMap(loadImage)
     }
 
     private static func currentScreenLockState() -> Bool {

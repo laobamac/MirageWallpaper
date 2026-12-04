@@ -25,9 +25,11 @@ private func miragePreviewURL(_ path: String?) -> URL? {
 
 func buildMirageSettingsViewModels(configuration: MirageLockConfiguration) throws -> AnyObject {
     let provider = MirageChoiceProviderID(Bundle.main.bundleIdentifier ?? "cn.laobamac.Mirage.WallpaperExtension")
-    let fallbackThumbnail = URL(fileURLWithPath: "/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/SidebarDisplay.icns")
-    let defaultThumbnail = Bundle.main.url(forResource: "thumbnail", withExtension: "png") ?? fallbackThumbnail
-    let items = configuration.displays.values.sorted { $0.displayID < $1.displayID }.map { display in
+    let displays = configuration.enabled == false ? [] : configuration.displays.values.sorted { $0.displayID < $1.displayID }
+    let items = try displays.map { display in
+        guard let preview = miragePreviewURL(display.renderedPreviewPath) else {
+            throw MirageLockBridge.failure("Rendered preview is unavailable for display \(display.displayID)")
+        }
         let identifier = "display-\(display.displayID)"
         let choiceID = MirageChoiceID(
             id: identifier,
@@ -38,7 +40,7 @@ func buildMirageSettingsViewModels(configuration: MirageLockConfiguration) throw
                 configuration: Data(identifier.utf8)
             )
         )
-        let thumbnail = MirageThumbnail.image(miragePreviewURL(display.renderedPreviewPath) ?? defaultThumbnail)
+        let thumbnail = MirageThumbnail.image(preview)
         return MirageSettingsItem(
             id: choiceID,
             localizedName: "Mirage · \(display.title)",

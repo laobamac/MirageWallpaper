@@ -1468,3 +1468,4 @@
 "动态锁屏扩展尚未启用，请检查系统扩展设置后重试；详细原因已写入日志" = "The dynamic lock screen extension is not enabled. Check the system extension settings and try again; details have been saved to the log.";
 "系统返回的动态锁屏扩展记录异常；详细原因已写入日志" = "The system returned unexpected dynamic lock screen extension records. Details have been saved to the log.";
 "动态锁屏扩展注册命令执行失败；详细原因已写入日志" = "The dynamic lock screen extension registration command failed. Details have been saved to the log.";
+"动态锁屏预览生成失败，请重试；详细原因已写入日志" = "Failed to generate the dynamic lock screen preview. Try again; details have been saved to the log.";
