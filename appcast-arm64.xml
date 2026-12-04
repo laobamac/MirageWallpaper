@@ -7,6 +7,24 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         <title>Mirage</title>
         <item>
             <title>1.1.6</title>
+            <pubDate>Fri, 04 Dec 2026 13:13:40 +0000</pubDate>
+            <link>https://github.com/laobamac/MirageWallpaper</link>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>584</sparkle:version>
+            <sparkle:shortVersionString>1.1.6</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.2</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="plain-text"><![CDATA[Commit: f02690de081fd1d9f8c147548e450cd74df35f20
+Channel: beta
+
+fix(wallpaper): prevent wallpaper flashes on wake and unlock
+
+
+]]></description>
+            <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-584-f02690de081f-macOS-arm64.zip" length="110707249" type="application/octet-stream" sparkle:edSignature="WVX8K87GiqOaaYGP7wWkS1n5lQ1msql12/wJ4V1/dDNuAO+1ouzhaSj13UauQ3mcKGlnQmdnSKUnax2PlDFCDg=="/>
+        </item>
+        <item>
+            <title>1.1.6</title>
             <pubDate>Fri, 04 Dec 2026 12:35:05 +0000</pubDate>
             <link>https://github.com/laobamac/MirageWallpaper</link>
             <sparkle:channel>beta</sparkle:channel>
@@ -94,24 +112,6 @@ feat(wallpaper): add notch optimization for static desktop images
 
 ]]></description>
             <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-579-49562f28fd3c-macOS-arm64.zip" length="110621418" type="application/octet-stream" sparkle:edSignature="XegWj97CtMj6RWC8Z7wAfLJq4bV8MJespKZBXpEnFgudb5qMO0u1Whu97Plb3mJvofKOP/euY4ZI3rLwn0UvDA=="/>
-        </item>
-        <item>
-            <title>1.1.6</title>
-            <pubDate>Wed, 25 Nov 2026 16:49:02 +0000</pubDate>
-            <link>https://github.com/laobamac/MirageWallpaper</link>
-            <sparkle:channel>beta</sparkle:channel>
-            <sparkle:version>578</sparkle:version>
-            <sparkle:shortVersionString>1.1.6</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.2</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="plain-text"><![CDATA[Commit: c2fe8b5cb339c3820487970c07f032df7b2a1e6d
-Channel: beta
-
-feat(wallpaper): add universal color adjustments
-
-
-]]></description>
-            <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-578-c2fe8b5cb339-macOS-arm64.zip" length="110595666" type="application/octet-stream" sparkle:edSignature="+r+UjNxSpcHnJZORRDqfZO0cpEtCeqFMj4wSYF4Y6Ypfue3qUiI7umtZ0Kmc3kIUA8zp8HsT80JFjWoGa7X6Aw=="/>
         </item>
         <item>
             <title>1.1.6</title>
@@ -626,6 +626,6 @@ Builds use ad-hoc signing; macOS may require “Open Anyway” under System Sett
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: BF52Cnmbr4y1X0PZvn+MEdpLjNRpCEcBY3T7hlfKC3jcblK5QiBzCArtjF90f4JHIDZHPfuS//6xHNd3xL3eAQ==
-length: 49805
+edSignature: 8bCtgipuZxUhy/LEUdCgYSXo4OA7WMm9ncqofTo29Gn4Mw3Yp9F/s6KfJaN8ZU8zkugE8rdwhYxa+wGiz2BTDg==
+length: 49817
 -->
