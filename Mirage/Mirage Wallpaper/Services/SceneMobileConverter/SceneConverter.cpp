@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <charconv>
 #include <condition_variable>
 #include <cstring>
@@ -80,6 +81,42 @@ std::string ParentDirLower(std::string_view rel_path) {
     size_t slash = rel_path.rfind('/');
     if (slash == std::string_view::npos) return "";
     return AsciiLower(rel_path.substr(0, slash));
+}
+
+std::string SanitizeFilenameComponent(
+    std::string_view text,
+    size_t max_len,
+    std::string_view fallback) {
+    std::string out;
+    out.reserve(std::min(text.size(), max_len));
+    for (char c : text) {
+        if (out.size() >= max_len) break;
+        unsigned char u = static_cast<unsigned char>(c);
+        if (std::isalnum(u) || c == '_' || c == '-') {
+            out.push_back(c);
+        } else {
+            out.push_back('_');
+        }
+    }
+    if (out.empty()) out.assign(fallback);
+    return out;
+}
+
+std::string MakeSafeBaseFilename(const std::filesystem::path& file_path) {
+    std::string fname = file_path.filename().string();
+    if (!fname.empty() && fname.size() <= 512 && IsSafeEntryName("files/" + fname)) {
+        return fname;
+    }
+    std::string stem = file_path.stem().string();
+    std::string ext = file_path.extension().string();
+    std::string safe_stem = SanitizeFilenameComponent(stem, 128, "tex");
+    std::string safe_ext;
+    if (ext.size() >= 2 && ext.size() <= 16 && ext.front() == '.') {
+        safe_ext.push_back('.');
+        safe_ext += SanitizeFilenameComponent(std::string_view(ext).substr(1), 15, "");
+        if (safe_ext.size() == 1) safe_ext.clear();
+    }
+    return safe_stem + safe_ext;
 }
 
 std::optional<uint64_t> ParseUint64(std::string_view sv) noexcept {
@@ -842,21 +879,25 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
         project_doc["workshopurl"] = std::string(opts.workshop_url_override);
     }
 
-    Json clean_overrides = Json::object();
-    auto merge_overrides = [&](const Json& obj) {
+    struct CleanOverride {
+        Json value;
+        bool allow_absolute_path = false;
+    };
+    std::map<std::string, CleanOverride> clean_overrides;
+    auto merge_overrides = [&](const Json& obj, bool allow_absolute_path) {
         if (!obj.is_object()) return;
         for (const auto& [k, v] : obj.items()) {
             if (IsStrippedPcPropertyKey(k)) continue;
             Json unwrapped = (v.is_object() && v.contains("value")) ? v["value"] : v;
             if (unwrapped.is_null()) continue;
-            clean_overrides[k] = std::move(unwrapped);
+            clean_overrides[k] = CleanOverride{std::move(unwrapped), allow_absolute_path};
         }
     };
-    merge_overrides(preset_property_overrides);
+    merge_overrides(preset_property_overrides, false);
     if (opts.property_overrides_json && opts.property_overrides_json[0] != '\0') {
         if (auto overrides_opt = ParseJsonLenient(std::string_view(opts.property_overrides_json));
             overrides_opt && overrides_opt->is_object()) {
-            merge_overrides(*overrides_opt);
+            merge_overrides(*overrides_opt, true);
         }
     }
 
@@ -869,8 +910,10 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
             gen["properties"] = Json::object();
         }
         auto& props = gen["properties"];
+        std::map<std::filesystem::path, std::string> packed_vfs_files;
 
-        for (const auto& [prop_key, override_val] : clean_overrides.items()) {
+        for (const auto& [prop_key, override_entry] : clean_overrides) {
+            const Json& override_val = override_entry.value;
             auto pit = props.find(prop_key);
             if (pit != props.end() && pit->is_object()) {
                 bool is_scene_tex = pit->contains("type") && (*pit)["type"].is_string() &&
@@ -878,7 +921,7 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
                         (*pit)["type"].get_ref<const std::string&>(), "scenetexture");
                 if (is_scene_tex) {
                     if (override_val.is_string()) {
-                        std::string raw_p = override_val.get<std::string>();
+                        const std::string& raw_p = override_val.get_ref<const std::string&>();
                         if (raw_p.empty()) {
                             (*pit)["value"] = "";
                             continue;
@@ -890,47 +933,95 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
                     }
                     std::optional<std::filesystem::path> resolved_file;
                     if (override_val.is_string()) {
-                        std::string raw_p = override_val.get<std::string>();
-                        std::filesystem::path cand(raw_p);
-                        if (cand.is_absolute()) {
-                            std::error_code ec;
-                            if (std::filesystem::is_regular_file(cand, ec) && !ec) {
-                                resolved_file = CanonicalPath(cand);
+                        const std::string& raw_p = override_val.get_ref<const std::string&>();
+                        if (override_entry.allow_absolute_path) {
+                            std::filesystem::path cand(raw_p);
+                            if (cand.is_absolute()) {
+                                std::error_code ec;
+                                if (std::filesystem::is_regular_file(cand, ec) && !ec) {
+                                    resolved_file = CanonicalPath(cand);
+                                }
+                            } else {
+                                for (const auto& ov : overlay_dirs) {
+                                    if (auto r = ResolveContainedFile(ov, raw_p)) {
+                                        resolved_file = r;
+                                        break;
+                                    }
+                                }
+                                if (!resolved_file) {
+                                    resolved_file = ResolveContainedFile(*canon_wp_dir, raw_p);
+                                }
+                                if (!resolved_file && is_preset) {
+                                    resolved_file = ResolveContainedFile(*canon_render_dir, raw_p);
+                                }
                             }
-                        } else {
+                        } else if (!TrimAscii(raw_p).empty()) {
+                            // Untrusted preset paths must stay strictly inside wallpaper/overlay/render dirs.
+                            auto safe_preset_rel = NormalizeSafeArchivePath(raw_p);
+                            if (!safe_preset_rel) {
+                                throw ConvertError(MIRAGE_MOBILE_UNSAFE_PROJECT_PATH, raw_p);
+                            }
                             for (const auto& ov : overlay_dirs) {
-                                if (auto r = ResolveContainedFile(ov, raw_p)) {
+                                if (auto r = ResolveContainedFile(ov, *safe_preset_rel)) {
                                     resolved_file = r;
                                     break;
                                 }
                             }
                             if (!resolved_file) {
-                                resolved_file = ResolveContainedFile(*canon_wp_dir, raw_p);
+                                resolved_file = ResolveContainedFile(*canon_wp_dir, *safe_preset_rel);
                             }
                             if (!resolved_file && is_preset) {
-                                resolved_file = ResolveContainedFile(*canon_render_dir, raw_p);
+                                resolved_file =
+                                    ResolveContainedFile(*canon_render_dir, *safe_preset_rel);
                             }
                         }
                     }
                     if (resolved_file) {
-                        std::string fname = resolved_file->filename().string();
-                        std::string vfs_rel = "files/";
-                        vfs_rel += fname;
-                        auto existing = output_entries.find(AsciiLower(vfs_rel));
-                        if (existing != output_entries.end() &&
-                            (!existing->second.is_file ||
-                             existing->second.file_path != *resolved_file)) {
-                            vfs_rel = "files/";
-                            vfs_rel += prop_key;
-                            vfs_rel += '_';
-                            vfs_rel += fname;
-                        }
-                        if (IsSafeEntryName(vfs_rel)) {
-                            output_entries[AsciiLower(vfs_rel)] = MpkgWriteEntry::FromFile(
-                                vfs_rel, *resolved_file);
-                            (*pit)["value"] = "MPKG_VFS://" + vfs_rel;
+                        if (auto packed_it = packed_vfs_files.find(*resolved_file);
+                            packed_it != packed_vfs_files.end()) {
+                            (*pit)["value"] = "MPKG_VFS://" + packed_it->second;
                             continue;
                         }
+
+                        std::string base_fname = MakeSafeBaseFilename(*resolved_file);
+                        std::string safe_key = SanitizeFilenameComponent(prop_key, 64, "tex");
+                        bool assigned = false;
+                        for (size_t attempt = 0; attempt <= 100000; ++attempt) {
+                            std::string cand = "files/";
+                            if (attempt == 0) {
+                                cand += base_fname;
+                            } else if (attempt == 1) {
+                                cand += safe_key;
+                                cand += '_';
+                                cand += base_fname;
+                            } else {
+                                cand += safe_key;
+                                cand += '_';
+                                cand += std::to_string(attempt);
+                                cand += '_';
+                                cand += base_fname;
+                            }
+                            if (!IsSafeEntryName(cand)) continue;
+                            std::string lower_cand = AsciiLower(cand);
+                            auto existing_it = output_entries.find(lower_cand);
+                            if (existing_it == output_entries.end()) {
+                                output_entries[lower_cand] =
+                                    MpkgWriteEntry::FromFile(cand, *resolved_file);
+                                packed_vfs_files[*resolved_file] = cand;
+                                (*pit)["value"] = "MPKG_VFS://" + cand;
+                                assigned = true;
+                                break;
+                            }
+                            if (existing_it->second.is_file &&
+                                existing_it->second.file_offset == 0 &&
+                                existing_it->second.file_path == *resolved_file) {
+                                packed_vfs_files[*resolved_file] = existing_it->second.name;
+                                (*pit)["value"] = "MPKG_VFS://" + existing_it->second.name;
+                                assigned = true;
+                                break;
+                            }
+                        }
+                        if (assigned) continue;
                     }
                     props.erase(pit);
                     continue;

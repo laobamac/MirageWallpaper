@@ -73,11 +73,13 @@ enum MobileWallpaperExportService {
         let model = AppDelegate.shared.wallpaperViewModel
         let runtime = model.loadRuntime(for: wallpaper)
         guard !runtime.propertyOverrides.isEmpty else { return nil }
-        let effective = model.effectiveProperties(for: wallpaper, runtime: runtime)
+        // Only emit explicit user runtime overrides (never fall back to base project.json paths)
+        // so untrusted project/preset paths cannot be promoted to trusted absolute overrides.
+        let properties = wallpaper.project.general?.properties?.items ?? [:]
         var payload: [String: Any] = [:]
         for (key, override) in runtime.propertyOverrides {
-            if let prop = effective[key] {
-                payload[key] = prop.value.jsonObjectValue
+            if let prop = properties[key] {
+                payload[key] = prop.normalizedComboValue(override).jsonObjectValue
             } else {
                 payload[key] = override.jsonObjectValue
             }

@@ -10,6 +10,7 @@
 #include "MobileInternal.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <map>
 #include <regex>
 #include <set>
@@ -67,9 +68,152 @@ const std::regex& ReInclude() {
     return re;
 }
 
-const std::regex& ReRegisterAsset() {
-    static const std::regex re(R"(engine\.registerAsset\s*\(\s*\\?["']([\s\w.\\/]+)\\?["'])");
-    return re;
+bool IsJsIdentChar(char c) noexcept {
+    unsigned char u = static_cast<unsigned char>(c);
+    return std::isalnum(u) || c == '_' || c == '$';
+}
+
+size_t SkipAsciiSpace(std::string_view s, size_t pos) noexcept {
+    while (pos < s.size() &&
+           (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\r' || s[pos] == '\n')) {
+        ++pos;
+    }
+    return pos;
+}
+
+void ExtractRegisterAssetFromScript(
+    std::string_view script,
+    std::vector<std::string>& out,
+    bool allow_json_escaped_quotes = false) {
+    static constexpr std::string_view kEngine = "engine";
+    static constexpr std::string_view kMethod = "registerAsset";
+
+    size_t pos = 0;
+    while (pos < script.size()) {
+        size_t eng = script.find(kEngine, pos);
+        if (eng == std::string_view::npos) break;
+        if (eng > 0 && IsJsIdentChar(script[eng - 1])) {
+            pos = eng + 1;
+            continue;
+        }
+        size_t cur = SkipAsciiSpace(script, eng + kEngine.size());
+        if (cur >= script.size() || script[cur] != '.') {
+            pos = eng + kEngine.size();
+            continue;
+        }
+        cur = SkipAsciiSpace(script, cur + 1);
+        if (cur + kMethod.size() > script.size() ||
+            script.substr(cur, kMethod.size()) != kMethod) {
+            pos = eng + kEngine.size();
+            continue;
+        }
+        cur += kMethod.size();
+        if (cur < script.size() && IsJsIdentChar(script[cur])) {
+            pos = eng + kEngine.size();
+            continue;
+        }
+        cur = SkipAsciiSpace(script, cur);
+        if (cur >= script.size() || script[cur] != '(') {
+            pos = cur;
+            continue;
+        }
+        cur = SkipAsciiSpace(script, cur + 1);
+        if (cur >= script.size()) break;
+
+        bool escaped_dquote = false;
+        char quote = '\0';
+        if (allow_json_escaped_quotes && cur + 1 < script.size() &&
+            script[cur] == '\\' && script[cur + 1] == '"') {
+            escaped_dquote = true;
+            quote = '"';
+            cur += 2;
+        } else if (script[cur] == '"' || script[cur] == '\'' || script[cur] == '`') {
+            quote = script[cur];
+            ++cur;
+        } else {
+            pos = cur;
+            continue;
+        }
+
+        std::string extracted;
+        bool valid = false;
+        while (cur < script.size()) {
+            char c = script[cur];
+            if (c == '\0' || c == '\r' || c == '\n') {
+                break;
+            }
+            if (quote == '`' && c == '$' && cur + 1 < script.size() && script[cur + 1] == '{') {
+                break;
+            }
+            if (escaped_dquote) {
+                if (c == '\\' && cur + 1 < script.size()) {
+                    char next = script[cur + 1];
+                    if (next == '"') {
+                        cur += 2;
+                        valid = true;
+                        break;
+                    }
+                    if (next == '\\' || next == '/' || next == '\'' || next == '`') {
+                        extracted.push_back(next);
+                        cur += 2;
+                        continue;
+                    }
+                    if (next == 'n' || next == 'r' || next == '0') {
+                        break;
+                    }
+                    extracted.push_back(next);
+                    cur += 2;
+                    continue;
+                }
+                if (c == '"') {
+                    // Terminated outer JSON string before closing inner `\"` quote.
+                    break;
+                }
+            } else {
+                if (c == '\\' && cur + 1 < script.size()) {
+                    char next = script[cur + 1];
+                    if (next == 'n' || next == 'r' || next == '0') {
+                        break;
+                    }
+                    extracted.push_back(next);
+                    cur += 2;
+                    continue;
+                }
+                if (c == quote) {
+                    ++cur;
+                    valid = true;
+                    break;
+                }
+            }
+            extracted.push_back(c);
+            ++cur;
+        }
+        if (valid && !extracted.empty()) {
+            out.push_back(std::move(extracted));
+        }
+        pos = cur;
+    }
+}
+
+void ExtractRegisterAssetFromJsonValue(
+    const Json& val,
+    std::vector<std::string>& out,
+    size_t depth = 0) {
+    if (depth > 128) return;
+    if (val.is_string()) {
+        const std::string& s = val.get_ref<const std::string&>();
+        if (s.find("registerAsset") != std::string::npos) {
+            ExtractRegisterAssetFromScript(s, out, false);
+        }
+    } else if (val.is_array()) {
+        for (const auto& elem : val) {
+            ExtractRegisterAssetFromJsonValue(elem, out, depth + 1);
+        }
+    } else if (val.is_object()) {
+        for (const auto& [_, elem] : val.items()) {
+            ExtractRegisterAssetFromJsonValue(elem, out, depth + 1);
+        }
+    }
 }
 
 const std::regex& ReMdlMaterial() {
@@ -153,14 +297,16 @@ public:
             std::vector<std::string> discovered;
             for (const auto& item : pending) {
                 scanned_jsons.insert(AsciiLower(item.rel_path));
-                auto text = ReadTextFileBounded(item.full_path, 32ULL * 1024ULL * 1024ULL);
-                if (!text) continue;
-                for (std::sregex_iterator it(text->begin(), text->end(), ReRegisterAsset()), end;
-                     it != end; ++it) {
-                    if (it->size() > 1) {
-                        if (auto ref = NormalizeRelativeAssetRef((*it)[1].str())) {
-                            discovered.push_back(std::move(*ref));
-                        }
+                std::vector<std::string> raw_refs;
+                if (auto doc = ReadJsonFile(item.full_path)) {
+                    ExtractRegisterAssetFromJsonValue(*doc, raw_refs);
+                } else if (auto text = ReadTextFileBounded(
+                               item.full_path, 32ULL * 1024ULL * 1024ULL)) {
+                    ExtractRegisterAssetFromScript(*text, raw_refs, true);
+                }
+                for (const auto& raw_ref : raw_refs) {
+                    if (auto ref = NormalizeRelativeAssetRef(raw_ref)) {
+                        discovered.push_back(std::move(*ref));
                     }
                 }
             }

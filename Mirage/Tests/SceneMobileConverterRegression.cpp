@@ -108,6 +108,47 @@ std::vector<uint8_t> MakeMinimal1x1Png() {
     return std::vector<uint8_t>(std::begin(kPng), std::end(kPng));
 }
 
+uint32_t PngCrc32(const uint8_t* data, size_t len) {
+    uint32_t crc = 0xffffffffU;
+    for (size_t i = 0; i < len; ++i) {
+        crc ^= data[i];
+        for (int bit = 0; bit < 8; ++bit) {
+            crc = (crc & 1U) ? ((crc >> 1) ^ 0xedb88320U) : (crc >> 1);
+        }
+    }
+    return crc ^ 0xffffffffU;
+}
+
+std::vector<uint8_t> MakeDistinct1x1Png(std::string_view marker) {
+    auto png = MakeMinimal1x1Png();
+    constexpr size_t kIendSize = 12;
+    std::vector<uint8_t> iend(png.end() - kIendSize, png.end());
+    png.resize(png.size() - kIendSize);
+
+    std::string payload = "Comment";
+    payload.push_back('\0');
+    payload.append(marker);
+
+    uint32_t len = static_cast<uint32_t>(payload.size());
+    png.push_back(static_cast<uint8_t>((len >> 24) & 0xffU));
+    png.push_back(static_cast<uint8_t>((len >> 16) & 0xffU));
+    png.push_back(static_cast<uint8_t>((len >> 8) & 0xffU));
+    png.push_back(static_cast<uint8_t>(len & 0xffU));
+
+    size_t crc_start = png.size();
+    const char type[4] = {'t', 'E', 'X', 't'};
+    png.insert(png.end(), type, type + 4);
+    png.insert(png.end(), payload.begin(), payload.end());
+    uint32_t crc = PngCrc32(png.data() + crc_start, png.size() - crc_start);
+    png.push_back(static_cast<uint8_t>((crc >> 24) & 0xffU));
+    png.push_back(static_cast<uint8_t>((crc >> 16) & 0xffU));
+    png.push_back(static_cast<uint8_t>((crc >> 8) & 0xffU));
+    png.push_back(static_cast<uint8_t>(crc & 0xffU));
+
+    png.insert(png.end(), iend.begin(), iend.end());
+    return png;
+}
+
 std::vector<uint8_t> BytesFromText(std::string_view text) {
     return std::vector<uint8_t>(text.begin(), text.end());
 }
@@ -490,6 +531,7 @@ float mod(float x, float y) { return x; }
 void main() {
     // 1 sample comment stays intact
     const int sampleCount = 8;
+    float arr[4];
     int idx = 0;
     int total = idx + 1;
     int m = min(idx, 2);
@@ -508,7 +550,7 @@ void main() {
     CHECK(out.find("#define FOO 1\r\n") != std::string::npos);
     CHECK(out.find("// 1 sample comment stays intact\r\n") != std::string::npos);
     CHECK(out.find("float _deprFn_0(") != std::string::npos);
-    CHECK(out.find("const float sampleCount = 8.0;") != std::string::npos);
+    CHECK(out.find("const int sampleCount = 8;") != std::string::npos);
     CHECK(out.find("int idx = 0;\r\n") != std::string::npos);
     CHECK(out.find("int total = idx + 1;\r\n") != std::string::npos);
     CHECK(out.find("int m = min(idx, 2);\r\n") != std::string::npos);
@@ -516,7 +558,7 @@ void main() {
     CHECK(out.find("vec4 _sample = vec4(0.0, 1.0, 2.0, 1.0);") != std::string::npos);
     CHECK(out.find("float eps = 1e-5 + 2.0;") != std::string::npos);
     CHECK(out.find("float v = arr[0] + 3.0;") != std::string::npos);
-    CHECK(out.find("for (float i = 0.0; i < sampleCount; ++i)") != std::string::npos);
+    CHECK(out.find("for (int i = 0; i < sampleCount; ++i)") != std::string::npos);
     CHECK(out.find("mix(_sample.rgb,BlendScreen(_sample.rgb,vec3(1.0, 0.0, 0.0)),0.5)") !=
           std::string::npos);
 
@@ -602,7 +644,7 @@ float calc(float volume, float x, float lower, float upper, vec2 pointer, int sh
     CHECK(rg_out.find("int mask = 1;") != std::string::npos);
     CHECK(rg_out.find("float blend = 2.0 * abs(x - 0.5);") != std::string::npos);
     CHECK(rg_out.find("float aa = 15.0 / min(") != std::string::npos);
-    CHECK(rg_out.find("max(1.0, NODE_COUNT - 2.0)") != std::string::npos);
+    CHECK(rg_out.find("float off = g_Time / float(max(1, NODE_COUNT - 2));") != std::string::npos);
     CHECK(rg_out.find("vec4(pointer * 2.0 - 1.0, 0.0, 1.0)") != std::string::npos);
     CHECK(rg_out.find("cubicStep(0.0, upper, x)") != std::string::npos);
     CHECK(rg_out.find("(shape != int(0) ? 0.159 : 1.0)") != std::string::npos);
@@ -610,6 +652,90 @@ float calc(float volume, float x, float lower, float upper, vec2 pointer, int sh
           std::string::npos);
     CHECK(rg_out.find("return min(1.0, 1.0 - sqrt(1.0 - pow(volume, 2.0)));") !=
           std::string::npos);
+
+    // 6. Strict integer-expression preservation & narrowed sampleCount patches (PR #101 P2 fixes).
+    std::string int_safe_glsl = R"GLSL(
+void main() {
+    int n = 5;
+    float f = float((n + 1) / 2);
+    ivec2 coords[2];
+    int cx = coords[0].x + 1;
+    int iarr[4];
+    float iv = float(iarr[0] + 1);
+    float uvx = unknownArr[0] + 3;
+    int ivx = ivec2(1, 2).x + 1;
+    float fvx = vec2(1, 2).x + 1;
+    float x = 0.5;
+    bool cmp = x < 1 + n;
+    float neg = x * -2;
+    float tv = (n != 0 ? 0.5 : 1.0) + 2;
+    float eq = min(n, 2) == 0 ? 1.0 : 0.0;
+    const int sampleCount = 4;
+    float a[sampleCount];
+    for (int i = 0; i < sampleCount; ++i) {
+        a[i] = float(i);
+    }
+}
+)GLSL";
+    auto [is_out, _is_ch] = RewriteShaderForMobile("shaders/effects/intsafe.frag", int_safe_glsl, 0);
+    CHECK(is_out.find("float f = float((n + 1) / 2);") != std::string::npos);
+    CHECK(is_out.find("int cx = coords[0].x + 1;") != std::string::npos);
+    CHECK(is_out.find("float iv = float(iarr[0] + 1);") != std::string::npos);
+    CHECK(is_out.find("float uvx = unknownArr[0] + 3;") != std::string::npos);
+    CHECK(is_out.find("int ivx = ivec2(1, 2).x + 1;") != std::string::npos);
+    CHECK(is_out.find("float fvx = vec2(1.0, 2.0).x + 1.0;") != std::string::npos);
+    CHECK(is_out.find("bool cmp = x < 1 + n;") != std::string::npos);
+    CHECK(is_out.find("float neg = x * -2.0;") != std::string::npos);
+    CHECK(is_out.find("float tv = (n != 0 ? 0.5 : 1.0) + 2.0;") != std::string::npos);
+    CHECK(is_out.find("float eq = min(n, 2) == 0 ? 1.0 : 0.0;") != std::string::npos);
+    CHECK(is_out.find("const int sampleCount = 4;") != std::string::npos);
+    CHECK(is_out.find("float a[sampleCount];") != std::string::npos);
+    CHECK(is_out.find("for (int i = 0; i < sampleCount; ++i)") != std::string::npos);
+
+    // Narrowed shine_cast / godrays_cast explicit-cast patch preserves int loop & array safety.
+    std::string cast_src = R"GLSL(
+uniform sampler2D g_Texture0;
+void main() {
+    vec4 albedo = vec4(0.0);
+    const int sampleCount = 30;
+    const float sampleDrop = sampleCount - 1;
+    for (int i = 0; i < sampleCount; ++i)
+    {
+        vec4 sample = texSample2D(g_Texture0, vec2(0.5, 0.5));
+        albedo += sample * (i / sampleDrop);
+    }
+}
+)GLSL";
+    auto [sc_out, sc_ch] = RewriteShaderForMobile(
+        "shaders/effects/shine_cast.frag", cast_src, 0);
+    CHECK(sc_ch);
+    CHECK(sc_out.find("const int sampleCount = 30;") != std::string::npos);
+    CHECK(sc_out.find("const float sampleDrop = float(sampleCount - 1);") != std::string::npos);
+    CHECK(sc_out.find("for (int i = 0; i < sampleCount; ++i)") != std::string::npos);
+    CHECK(sc_out.find("albedo += _sample * (float(i) / sampleDrop);") != std::string::npos);
+
+    // Real bundled assets check (shine_cast.frag & godrays_cast.frag).
+    for (const auto& [rel_asset, shader_path] : {
+             std::pair{"shaders/effects/shine_cast.frag",
+                       "assets/effects/shine/shaders/effects/shine_cast.frag"},
+             std::pair{"shaders/effects/godrays_cast.frag",
+                       "assets/effects/godrays/shaders/effects/godrays_cast.frag"},
+         }) {
+        auto disk_path = std::filesystem::current_path() / shader_path;
+        if (std::filesystem::is_regular_file(disk_path)) {
+            auto raw_bytes = ReadFileBytes(disk_path);
+            std::string raw_src(raw_bytes.begin(), raw_bytes.end());
+            auto [rewritten, rw_ch] = RewriteShaderForMobile(rel_asset, raw_src, 0);
+            CHECK(rw_ch);
+            CHECK(rewritten.find("const int sampleCount =") != std::string::npos);
+            CHECK(rewritten.find("const float sampleCount") == std::string::npos);
+            CHECK(rewritten.find("for (int i = 0; i < sampleCount; ++i)") != std::string::npos);
+            CHECK(rewritten.find("const float sampleDrop = float(sampleCount - 1);") !=
+                  std::string::npos);
+            CHECK(rewritten.find("albedo += _sample * (float(i) / sampleDrop);") !=
+                  std::string::npos);
+        }
+    }
 }
 
 void TestEndToEndPipelinesAndSecurity() {
@@ -716,6 +842,7 @@ void TestEndToEndPipelinesAndSecurity() {
 
     // === Case 2: Loose project directory (no scene.pkg, no preview, crawler + decoys) ===
     auto dir2 = tmp.path() / "loose_scene";
+    WriteText(tmp.path() / "outside-secret.json", R"({"secret":true})");
     WriteText(
         dir2 / "project.json",
         R"({"file":"scene.json","title":"Loose Scene","type":"scene"})");
@@ -723,7 +850,7 @@ void TestEndToEndPipelinesAndSecurity() {
         "general": {"orthogonalprojection": {"width": 1920, "height": 1080}},
         "objects": [{
             "image": "models/hero.json",
-            "script": "engine.registerAsset(\"particles/spark.json\")"
+            "script": "engine.registerAsset(\"particles/spark-one.json\"); engine.registerAsset('particles/spark_two.json'); engine.registerAsset(\"particles/spark (3).json\"); engine.registerAsset(\"../outside-secret.json\");"
         }]
     })json");
     WriteText(dir2 / "models/hero.json", R"({"material":"materials/hero.json"})");
@@ -739,9 +866,15 @@ void TestEndToEndPipelinesAndSecurity() {
         "#include \"inc/helper.h\"\nvoid main() { gl_FragColor = vec4(1, 0, 0, 1); }\n");
     WriteText(dir2 / "shaders/inc/helper.h", "// helper\n");
     WriteText(dir2 / "shaders/blobsSM40/cache.dxs", "DXBC");
-    WriteText(dir2 / "particles/spark.json", R"({"material":"materials/spark.json"})");
-    WriteText(dir2 / "materials/spark.json", R"({"passes":[{"textures":["spark"]}]})");
-    WriteBytes(dir2 / "materials/spark.tex", tex64);
+    WriteText(dir2 / "particles/spark-one.json", R"({"material":"materials/spark-one.json"})");
+    WriteText(dir2 / "materials/spark-one.json", R"({"passes":[{"textures":["spark-one"]}]})");
+    WriteBytes(dir2 / "materials/spark-one.tex", tex64);
+    WriteText(dir2 / "particles/spark_two.json", R"({"material":"materials/spark_two.json"})");
+    WriteText(dir2 / "materials/spark_two.json", R"({"passes":[{"textures":["spark_two"]}]})");
+    WriteBytes(dir2 / "materials/spark_two.tex", tex64);
+    WriteText(dir2 / "particles/spark (3).json", R"({"material":"materials/spark (3).json"})");
+    WriteText(dir2 / "materials/spark (3).json", R"json({"passes":[{"textures":["spark (3)"]}]})json");
+    WriteBytes(dir2 / "materials/spark (3).tex", tex64);
 
     auto out2 = tmp.path() / "out2.mpkg";
     MirageSceneMobileExportOptions opt2{};
@@ -760,12 +893,19 @@ void TestEndToEndPipelinesAndSecurity() {
 
     auto mpkg2 = PkgIndex::Open(out2);
     CHECK(mpkg2.FindEntry("materials/hero.tex") != nullptr);
-    CHECK(mpkg2.FindEntry("materials/spark.tex") != nullptr);
+    CHECK(mpkg2.FindEntry("particles/spark-one.json") != nullptr);
+    CHECK(mpkg2.FindEntry("materials/spark-one.json") != nullptr);
+    CHECK(mpkg2.FindEntry("materials/spark-one.tex") != nullptr);
+    CHECK(mpkg2.FindEntry("particles/spark_two.json") != nullptr);
+    CHECK(mpkg2.FindEntry("materials/spark_two.tex") != nullptr);
+    CHECK(mpkg2.FindEntry("particles/spark (3).json") != nullptr);
+    CHECK(mpkg2.FindEntry("materials/spark (3).tex") != nullptr);
     CHECK(mpkg2.FindEntry("shaders/inc/helper.h") != nullptr);
     CHECK(mpkg2.FindEntry("nopreview.jpg") != nullptr);
     CHECK(mpkg2.FindEntry("materials/unused.tex") == nullptr);
     CHECK(mpkg2.FindEntry("materials/hero.png") == nullptr);
     CHECK(mpkg2.FindEntry("shaders/blobsSM40/cache.dxs") == nullptr);
+    CHECK(mpkg2.FindEntry("outside-secret.json") == nullptr);
 
     // === Case 3: Scene Preset export (wallpaper_dir != render_dir + overlay_dir) ===
     auto preset_dir = tmp.path() / "preset_case";
@@ -867,6 +1007,174 @@ void TestEndToEndPipelinesAndSecurity() {
     CHECK(MapPkgToMpkgVersion(16, true) == 20);
     CHECK(MapPkgToMpkgVersion(17, false) == 15);
     CHECK(MapPkgToMpkgVersion(24, false) == 20);
+
+    // === Case 5: Preset path provenance isolation (P1 fix) ===
+    auto outside_txt = tmp.path() / "outside_secret.txt";
+    WriteText(outside_txt, "OUTSIDE_SECRET_CONTENT");
+    auto bad_preset_abs = tmp.path() / "bad_preset_abs";
+    WriteText(
+        bad_preset_abs / "project.json",
+        std::string(R"({"title":"BadPresetAbs","preset":{"customtex":")") +
+            outside_txt.string() + R"("}})");
+    std::string bad_abs_s = bad_preset_abs.string();
+    const char* bad_abs_ov[] = {bad_abs_s.c_str()};
+    MirageSceneMobileExportOptions opt_bad_abs{};
+    opt_bad_abs.wallpaper_dir = bad_abs_s.c_str();
+    opt_bad_abs.render_dir = dir1_s.c_str();
+    opt_bad_abs.overlay_dirs = bad_abs_ov;
+    opt_bad_abs.overlay_dir_count = 1;
+    opt_bad_abs.output_path = prot_s.c_str();
+    auto r_bad_abs = MirageSceneMobileExport(&opt_bad_abs);
+    CHECK(r_bad_abs.status == MIRAGE_MOBILE_UNSAFE_PROJECT_PATH);
+    MirageSceneMobileFreeString(r_bad_abs.error_detail);
+    auto kept_after_abs = ReadFileBytes(protected_out);
+    CHECK(std::string(kept_after_abs.begin(), kept_after_abs.end()) == "EXISTING_OK");
+
+    // Traversal `..` in preset path is also rejected safely.
+    auto bad_preset_trav = tmp.path() / "bad_preset_trav";
+    WriteText(
+        bad_preset_trav / "project.json",
+        R"({"title":"BadPresetTrav","preset":{"customtex":"../outside_secret.txt"}})");
+    std::string bad_trav_s = bad_preset_trav.string();
+    const char* bad_trav_ov[] = {bad_trav_s.c_str()};
+    MirageSceneMobileExportOptions opt_bad_trav = opt_bad_abs;
+    opt_bad_trav.wallpaper_dir = bad_trav_s.c_str();
+    opt_bad_trav.overlay_dirs = bad_trav_ov;
+    auto r_bad_trav = MirageSceneMobileExport(&opt_bad_trav);
+    CHECK(r_bad_trav.status == MIRAGE_MOBILE_UNSAFE_PROJECT_PATH);
+    MirageSceneMobileFreeString(r_bad_trav.error_detail);
+
+    // Symlink inside preset escaping outside + stale Windows path in preset must never leak.
+    auto sym_preset = tmp.path() / "sym_preset";
+    std::filesystem::create_directories(sym_preset / "files");
+    std::filesystem::create_symlink(outside_txt, sym_preset / "files/sym_escape.txt");
+    WriteText(
+        sym_preset / "project.json",
+        R"({"title":"SymAndWinPreset","preset":{"customtex":"files/sym_escape.txt","missingtex":"C:\\Users\\Alice\\bg.png"}})");
+    auto out_sym = tmp.path() / "out_sym.mpkg";
+    std::string sym_s = sym_preset.string();
+    std::string out_sym_s = out_sym.string();
+    const char* sym_ov[] = {sym_s.c_str()};
+    MirageSceneMobileExportOptions opt_sym = opt_bad_abs;
+    opt_sym.wallpaper_dir = sym_s.c_str();
+    opt_sym.overlay_dirs = sym_ov;
+    opt_sym.output_path = out_sym_s.c_str();
+    auto r_sym = MirageSceneMobileExport(&opt_sym);
+    CHECK(r_sym.status == MIRAGE_MOBILE_OK);
+    MirageSceneMobileFreeString(r_sym.error_detail);
+    auto mpkg_sym = PkgIndex::Open(out_sym);
+    CHECK(mpkg_sym.FindEntry("files/sym_escape.txt") == nullptr);
+    auto pj_sym = ParseJsonLenient(mpkg_sym.ReadEntry(*mpkg_sym.FindEntry("project.json")));
+    CHECK(pj_sym.has_value());
+    CHECK(!pj_sym.value()["general"]["properties"].contains("customtex"));
+    CHECK(!pj_sym.value()["general"]["properties"].contains("missingtex"));
+
+    // Trusted user runtime override with absolute path overrides an unsafe preset entry.
+    auto user_picked_png = tmp.path() / "user_external_dir/picked_image.png";
+    auto user_picked_bytes = MakeDistinct1x1Png("USER_EXTERNAL_PICK");
+    WriteBytes(user_picked_png, user_picked_bytes);
+    std::string trusted_ov =
+        std::string(R"({"customtex":")") + user_picked_png.string() + R"("})";
+    auto out_trusted = tmp.path() / "out_trusted.mpkg";
+    std::string out_trusted_s = out_trusted.string();
+    MirageSceneMobileExportOptions opt_trusted = opt_bad_abs;
+    opt_trusted.output_path = out_trusted_s.c_str();
+    opt_trusted.property_overrides_json = trusted_ov.c_str();
+    auto r_trusted = MirageSceneMobileExport(&opt_trusted);
+    CHECK(r_trusted.status == MIRAGE_MOBILE_OK);
+    MirageSceneMobileFreeString(r_trusted.error_detail);
+    auto mpkg_trusted = PkgIndex::Open(out_trusted);
+    CHECK(mpkg_trusted.FindEntry("files/picked_image.png") != nullptr);
+    CHECK(mpkg_trusted.ReadEntry(*mpkg_trusted.FindEntry("files/picked_image.png")) ==
+          user_picked_bytes);
+
+    // === Case 6: Multi-property VFS image filename collision & case-insensitive dedup (P2 fix) ===
+    auto col_dir = tmp.path() / "collision_scene";
+    WriteRawPkg(col_dir / "scene.pkg", "PKGV0022", {
+        {"scene.json", BytesFromText(
+            R"({"general":{"orthogonalprojection":{"width":1920,"height":1080}}})")},
+    });
+    WriteText(col_dir / "project.json", R"({
+        "file": "scene.json",
+        "title": "Collision Scene",
+        "type": "scene",
+        "general": {
+            "properties": {
+                "a": { "type": "scenetexture", "value": "" },
+                "b": { "type": "scenetexture", "value": "" },
+                "c": { "type": "scenetexture", "value": "" },
+                "d": { "type": "scenetexture", "value": "" },
+                "sub/key": { "type": "scenetexture", "value": "" }
+            }
+        }
+    })");
+    auto ext_picks = tmp.path() / "ext_picks";
+    auto png_a = MakeDistinct1x1Png("IMG_A");
+    auto png_b = MakeDistinct1x1Png("IMG_B");
+    auto png_c = MakeDistinct1x1Png("IMG_C");
+    auto png_u = MakeDistinct1x1Png("IMG_UPPER");
+    auto path_a = ext_picks / "d1/c_bg.png";
+    auto path_b = ext_picks / "d2/bg.png";
+    auto path_c = ext_picks / "d3/bg.png";
+    auto path_u = ext_picks / "d4/BG.PNG";
+    WriteBytes(path_a, png_a);
+    WriteBytes(path_b, png_b);
+    WriteBytes(path_c, png_c);
+    WriteBytes(path_u, png_u);
+
+    std::string col_ov = std::string(R"({"a":")") + path_a.string() +
+                         R"(","b":")" + path_b.string() +
+                         R"(","c":")" + path_c.string() +
+                         R"(","d":")" + path_a.string() +
+                         R"(","sub/key":")" + path_u.string() + R"("})";
+    auto out_col = tmp.path() / "out_col.mpkg";
+    std::string col_dir_s = col_dir.string();
+    std::string out_col_s = out_col.string();
+    MirageSceneMobileExportOptions opt_col{};
+    opt_col.wallpaper_dir = col_dir_s.c_str();
+    opt_col.render_dir = col_dir_s.c_str();
+    opt_col.output_path = out_col_s.c_str();
+    opt_col.property_overrides_json = col_ov.c_str();
+    auto r_col = MirageSceneMobileExport(&opt_col);
+    CHECK(r_col.status == MIRAGE_MOBILE_OK);
+    MirageSceneMobileFreeString(r_col.error_detail);
+
+    auto mpkg_col = PkgIndex::Open(out_col);
+    auto pj_col_opt = ParseJsonLenient(mpkg_col.ReadEntry(*mpkg_col.FindEntry("project.json")));
+    CHECK(pj_col_opt.has_value());
+    const auto& col_props = pj_col_opt.value()["general"]["properties"];
+    std::string vfs_a = col_props["a"]["value"].get<std::string>();
+    std::string vfs_b = col_props["b"]["value"].get<std::string>();
+    std::string vfs_c = col_props["c"]["value"].get<std::string>();
+    std::string vfs_d = col_props["d"]["value"].get<std::string>();
+    std::string vfs_u = col_props["sub/key"]["value"].get<std::string>();
+
+    auto strip_vfs = [](const std::string& v) {
+        CHECK(v.starts_with("MPKG_VFS://files/"));
+        return v.substr(11);
+    };
+    std::string ent_a = strip_vfs(vfs_a);
+    std::string ent_b = strip_vfs(vfs_b);
+    std::string ent_c = strip_vfs(vfs_c);
+    std::string ent_d = strip_vfs(vfs_d);
+    std::string ent_u = strip_vfs(vfs_u);
+
+    // Distinct images never overwrite one another; identical file (`d` == `a`) is deduplicated.
+    CHECK(ent_a == "files/c_bg.png");
+    CHECK(ent_b == "files/bg.png");
+    CHECK(ent_c != ent_a && ent_c != ent_b);
+    CHECK(ent_d == ent_a);
+    CHECK(AsciiLower(ent_u) != AsciiLower(ent_a));
+    CHECK(AsciiLower(ent_u) != AsciiLower(ent_b));
+    CHECK(AsciiLower(ent_u) != AsciiLower(ent_c));
+    CHECK(mpkg_col.FindEntry(ent_a) != nullptr &&
+          mpkg_col.ReadEntry(*mpkg_col.FindEntry(ent_a)) == png_a);
+    CHECK(mpkg_col.FindEntry(ent_b) != nullptr &&
+          mpkg_col.ReadEntry(*mpkg_col.FindEntry(ent_b)) == png_b);
+    CHECK(mpkg_col.FindEntry(ent_c) != nullptr &&
+          mpkg_col.ReadEntry(*mpkg_col.FindEntry(ent_c)) == png_c);
+    CHECK(mpkg_col.FindEntry(ent_u) != nullptr &&
+          mpkg_col.ReadEntry(*mpkg_col.FindEntry(ent_u)) == png_u);
 }
 
 } // namespace
