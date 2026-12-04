@@ -23,8 +23,10 @@ enum MirageLockBridge {
     static let desktopFallbackNotification = notificationPrefix + ".desktopFallbackChanged"
     static let lockedNotification = notificationPrefix + ".locked"
     static let unlockedNotification = notificationPrefix + ".unlocked"
+    static let desktopReadyNotification = notificationPrefix + ".desktopReady"
     static let wakeNotification = notificationPrefix + ".wake"
     static let sleepNotification = notificationPrefix + ".sleep"
+    static let desktopHandoffTimeout: TimeInterval = 4
 
     static func containerURL() throws -> URL {
         guard let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID) else {
@@ -79,6 +81,27 @@ enum MirageLockBridge {
 
     static func runtimeDirectory(in container: URL) -> URL {
         container.appendingPathComponent("DynamicLockScreen/Runtime", isDirectory: true)
+    }
+
+    private static func desktopHandoffURL(in container: URL) -> URL {
+        runtimeDirectory(in: container).appendingPathComponent("desktop-handoff.json")
+    }
+
+    static func beginDesktopHandoff(in container: URL) throws {
+        try FileManager.default.createDirectory(at: runtimeDirectory(in: container), withIntermediateDirectories: true)
+        let deadline = Date().addingTimeInterval(desktopHandoffTimeout)
+        try JSONEncoder().encode(deadline).write(to: desktopHandoffURL(in: container), options: .atomic)
+    }
+
+    static func desktopHandoffRemaining(in container: URL) -> TimeInterval? {
+        guard let data = try? Data(contentsOf: desktopHandoffURL(in: container)),
+              let deadline = try? JSONDecoder().decode(Date.self, from: data) else { return nil }
+        let remaining = deadline.timeIntervalSinceNow
+        return remaining > 0 && remaining <= desktopHandoffTimeout ? remaining : nil
+    }
+
+    static func endDesktopHandoff(in container: URL) {
+        try? FileManager.default.removeItem(at: desktopHandoffURL(in: container))
     }
 
     static func readProbe(in container: URL) throws -> MirageLockProbe {

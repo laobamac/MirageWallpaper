@@ -67,11 +67,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             lockCenter.addObserver(forName: NSNotification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
+                    self.wallpaperViewModel.cancelExternalLockScreenHandoff()
                     let modeA = DynamicLockScreenManager.shared.isEnabled
                         && DynamicLockScreenManager.shared.isConfigured
                     let modeB = ScreenSaverDynamicLockScreenManager.shared.isEnabled
                         && ScreenSaverDynamicLockScreenManager.shared.isConfigured
                     guard modeA || modeB else { return }
+                    if modeA, let container = try? MirageLockBridge.containerURL() {
+                        MirageLockBridge.endDesktopHandoff(in: container)
+                    }
                     guard await self.wallpaperViewModel.prepareForExternalLockScreen() else { return }
                     if modeB && !ScreenSaverDynamicLockScreenManager.shared.enterLockedState() {
                         self.wallpaperViewModel.resumeAfterExternalLockScreen()
@@ -92,11 +96,20 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                         self.wallpaperViewModel.resumeAfterExternalLockScreen()
                         return
                     }
-                    if saverWasLocked {
-                        ScreenSaverDynamicLockScreenManager.shared.leaveLockedState()
+                    let container = modeA ? try? MirageLockBridge.containerURL() : nil
+                    if modeA {
+                        if let container { try? MirageLockBridge.beginDesktopHandoff(in: container) }
+                        self.postDynamicLockScreenState(locked: false)
                     }
-                    if modeA { self.postDynamicLockScreenState(locked: false) }
-                    self.wallpaperViewModel.resumeAfterExternalLockScreen()
+                    self.wallpaperViewModel.resumeAfterExternalLockScreen {
+                        if modeA {
+                            if let container { MirageLockBridge.endDesktopHandoff(in: container) }
+                            MirageLockBridge.post(MirageLockBridge.desktopReadyNotification)
+                        }
+                        if saverWasLocked && ScreenSaverDynamicLockScreenManager.shared.isLocked {
+                            ScreenSaverDynamicLockScreenManager.shared.leaveLockedState()
+                        }
+                    }
                 }
             }
         ]

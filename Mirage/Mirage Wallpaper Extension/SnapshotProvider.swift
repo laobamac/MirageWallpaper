@@ -12,11 +12,15 @@ import ImageIO
 enum MirageSnapshotProvider {
     static func makeSnapshot(from configuration: MirageLockConfiguration?, displayID: UInt32? = nil,
                              showWallpaper: Bool? = nil) -> AnyObject? {
-        guard let configuration,
-              let display = displayID.flatMap({ configuration.displays["display-\($0)"] })
-                ?? configuration.displays.values.sorted(by: { $0.displayID < $1.displayID }).first else { return nil }
+        guard let configuration else { return nil }
+        return makeSnapshot(for: configuration.display(for: displayID),
+                            showWallpaper: (showWallpaper ?? currentScreenLockState()) && configuration.enabled != false)
+    }
+
+    static func makeSnapshot(for display: MirageLockDisplayConfiguration?, showWallpaper: Bool) -> AnyObject? {
+        guard let display else { return nil }
         let image: CGImage?
-        if (showWallpaper ?? currentScreenLockState()) && configuration.enabled != false {
+        if showWallpaper {
             image = previewImage(for: display)
         } else {
             image = display.desktopFallbackPath.flatMap(loadImage)

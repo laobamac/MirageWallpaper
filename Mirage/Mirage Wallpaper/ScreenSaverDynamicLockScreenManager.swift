@@ -247,6 +247,7 @@ final class ScreenSaverDynamicLockScreenManager: ObservableObject {
               ScreenSaverManager.shared.configuredDynamicLockScreenWallpaperID() != nil else { return false }
         recoveryTask?.cancel()
         recoveryTask = nil
+        if isLocked && storeContainsMirageDesktopChoice() { return true }
         do {
             if !ScreenSaverManager.shared.isDynamicLockScreenInstalled {
                 try ScreenSaverManager.shared.installDynamicLockScreen()

@@ -65,9 +65,19 @@ private final class MirageSceneLibrary {
 }
 
 final class MirageLockRenderer {
+    private final class FrameSignal: @unchecked Sendable {
+        private(set) weak var renderer: MirageLockRenderer?
+
+        init(renderer: MirageLockRenderer) {
+            self.renderer = renderer
+        }
+    }
+
     let instanceID: UUID
     private var previousRenderer: MirageLockRenderer?
     private let rootLayer: CALayer
+    private let lockPreviewLayer = CALayer()
+    private var lockPreviewPath: String?
     private let configuration: MirageLockDisplayConfiguration
     private let renderSize: CGSize
     private var player: AVQueuePlayer?
@@ -84,20 +94,24 @@ final class MirageLockRenderer {
     private var sceneReady = false
     private var isPaused = false
     private var hasStartedRendering = false
+    private var needsWakeRecovery = false
 
     func matches(_ value: MirageLockDisplayConfiguration, enabled: Bool) -> Bool {
         dynamicEnabled == enabled && configuration.renderIdentity == value.renderIdentity
     }
     private var isLocked: Bool
+    private var holdsLockPreview = false
     private let dynamicEnabled: Bool
     private let isVideo: Bool
     private var sceneLibrary: MirageSceneLibrary?
     private var sceneEngine: UnsafeMutableRawPointer?
+    private var sceneStart: DispatchWorkItem?
+    private var sceneFrameSignal: FrameSignal?
     private let onStateChange: (String?) -> Void
 
     init(rootLayer: CALayer, size: CGSize, scale: CGFloat,
          configuration: MirageLockDisplayConfiguration, locked: Bool,
-         dynamicEnabled: Bool, prepareImmediately: Bool = true,
+         dynamicEnabled: Bool, holdsLockPreview: Bool = false, prepareImmediately: Bool = true,
          replacing previous: MirageLockRenderer? = nil, instanceID: UUID = UUID(),
          onStateChange: @escaping (String?) -> Void = { _ in }) {
         let contentLayer = CALayer()
@@ -122,9 +136,18 @@ final class MirageLockRenderer {
         rootLayer.frame = CGRect(origin: .zero, size: size)
         rootLayer.contentsScale = scale
         rootLayer.masksToBounds = true
-        if dynamicEnabled && prepareImmediately { startRendering() }
+        self.holdsLockPreview = holdsLockPreview && dynamicEnabled
+        lockPreviewLayer.frame = contentLayer.bounds
+        lockPreviewLayer.contentsScale = scale
+        lockPreviewLayer.contentsGravity = .resizeAspectFill
+        lockPreviewLayer.backgroundColor = NSColor.black.cgColor
+        lockPreviewLayer.zPosition = 1_000_001
+        contentLayer.addSublayer(lockPreviewLayer)
+        updateLockPreview(configuration)
         updateDesktopFallback(path: configuration.desktopFallbackPath)
-        setLocked(locked && dynamicEnabled)
+        updateLayerVisibility()
+        if dynamicEnabled && prepareImmediately && !holdsLockPreview { startRendering() }
+        setLocked(locked, holdsLockPreview: holdsLockPreview)
     }
 
     private func detachVisiblePredecessor() -> MirageLockRenderer {
@@ -151,7 +174,14 @@ final class MirageLockRenderer {
         hasStartedRendering = true
         switch configuration.kind {
         case "video": loadVideo(configuration)
-        case "scene": loadScene(configuration, size: renderSize)
+        case "scene":
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.sceneStart = nil
+                self.loadScene(self.configuration, size: self.renderSize)
+            }
+            sceneStart = work
+            DispatchQueue.main.async(execute: work)
         default: break
         }
     }
@@ -227,9 +257,12 @@ final class MirageLockRenderer {
                 self.looper = looper
                 self.memoryAssetLoader = loader
                 self.playerLayer = layer
-                self.readyObservation = layer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] layer, _ in
-                    guard layer.isReadyForDisplay else { return }
-                    DispatchQueue.main.async { self?.videoDidBecomeReady() }
+                let ready: @MainActor @Sendable () -> Void = { [signal = FrameSignal(renderer: self)] in
+                    guard let renderer = signal.renderer, renderer.videoLoadID == loadID else { return }
+                    renderer.videoDidBecomeReady()
+                }
+                self.readyObservation = layer.observe(\.isReadyForDisplay, options: [.initial, .new]) { layer, _ in
+                    if layer.isReadyForDisplay { DispatchQueue.main.async(execute: ready) }
                 }
                 if !self.isPaused { player.playImmediately(atRate: configuration.playbackSpeed) }
             }
@@ -240,7 +273,7 @@ final class MirageLockRenderer {
         guard !videoReady else { return }
         videoReady = true
         sceneReady = false
-        updateDesktopLayerVisibility()
+        updateLayerVisibility()
         finishReplacement()
         onStateChange(nil)
     }
@@ -292,7 +325,10 @@ final class MirageLockRenderer {
         }
         sceneLibrary = library
         sceneEngine = engine
-        let callbackPointer = Unmanaged.passUnretained(self).toOpaque()
+        library.setPaused(engine, isPaused ? 1 : 0)
+        let signal = FrameSignal(renderer: self)
+        sceneFrameSignal = signal
+        let callbackPointer = Unmanaged.passUnretained(signal).toOpaque()
         library.setFirstFrame(engine, Self.firstFrameCallback, callbackPointer)
     }
 
@@ -307,12 +343,9 @@ final class MirageLockRenderer {
     }
 
     func prepareForSleep() {
+        needsWakeRecovery = true
         pause()
-        if isLocked {
-            videoReady = false
-            sceneReady = false
-            updateDesktopLayerVisibility()
-        }
+        updateLayerVisibility()
     }
 
     func resume() {
@@ -321,36 +354,57 @@ final class MirageLockRenderer {
         if let sceneEngine { sceneLibrary?.setPaused(sceneEngine, 0) }
     }
 
-    func setLocked(_ locked: Bool) {
-        let effectiveLocked = locked && dynamicEnabled
-        isLocked = effectiveLocked
-        if effectiveLocked {
-            startRendering()
-            resume()
+    func setLocked(_ locked: Bool, holdsLockPreview: Bool = false) {
+        isLocked = locked && dynamicEnabled
+        self.holdsLockPreview = holdsLockPreview && dynamicEnabled
+        if isLocked {
+            if !needsWakeRecovery {
+                startRendering()
+                resume()
+            }
         } else {
             pause()
             finishReplacement()
+            if !self.holdsLockPreview && desktopLayer == nil {
+                enqueueDesktopFallback(force: false)
+            }
         }
-        updateDesktopLayerVisibility()
+        updateLayerVisibility()
     }
 
-    private func updateDesktopLayerVisibility() {
-        let dynamicReady = isVideo ? videoReady : sceneReady
+    private func updateLayerVisibility() {
+        let dynamicReady = !needsWakeRecovery && (isVideo ? videoReady : sceneReady)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        desktopLayer?.opacity = !isLocked || !dynamicReady ? 1 : 0
+        desktopLayer?.opacity = isLocked || holdsLockPreview ? 0 : 1
+        lockPreviewLayer.opacity = (holdsLockPreview || isLocked) && !dynamicReady ? 1 : 0
         CATransaction.commit()
         CATransaction.flush()
     }
 
-    func updateDesktopFallback(path: String?) {
-        guard desktopFallbackPath != path || desktopLayer == nil else { return }
-        enqueueDesktopFallback(path: path, force: false)
+    func updateLockPreview(_ entry: MirageLockDisplayConfiguration) {
+        guard lockPreviewLayer.contents == nil || lockPreviewPath != entry.renderedPreviewPath,
+              let image = MirageSnapshotProvider.previewImage(for: entry) else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        lockPreviewLayer.contents = image
+        CATransaction.commit()
+        lockPreviewPath = entry.renderedPreviewPath
     }
 
-    private func enqueueDesktopFallback(path: String?, force: Bool) {
-        if !force, desktopFallbackPath == path, desktopLayer != nil { return }
-        let image = path.flatMap(Self.loadImage) ?? Self.systemFallbackImage() ?? Self.solidImage()
+    func updateDesktopFallback(path: String?) {
+        guard desktopFallbackPath != path || desktopLayer == nil else { return }
+        desktopFallbackPath = path
+        guard !isLocked, !holdsLockPreview else {
+            desktopLayer?.removeFromSuperlayer()
+            desktopLayer = nil
+            return
+        }
+        enqueueDesktopFallback(force: false)
+    }
+
+    private func enqueueDesktopFallback(force: Bool) {
+        let image = desktopFallbackPath.flatMap(Self.loadImage) ?? Self.systemFallbackImage() ?? Self.solidImage()
         guard let image, let sample = Self.makeStillSampleBuffer(from: image) else { return }
         let layer: AVSampleBufferDisplayLayer
         if let existing = desktopLayer {
@@ -362,30 +416,35 @@ final class MirageLockRenderer {
             layer.videoGravity = .resizeAspectFill
             layer.isOpaque = true
             layer.zPosition = 1_000_000
-            let dynamicReady = isVideo ? videoReady : sceneReady
-            layer.opacity = !isLocked || !dynamicReady ? 1 : 0
+            layer.opacity = isLocked || holdsLockPreview ? 0 : 1
             rootLayer.addSublayer(layer)
             desktopLayer = layer
         }
         Self.setDisplayImmediately(sample)
         if force { layer.sampleBufferRenderer.flush() }
         layer.sampleBufferRenderer.enqueue(sample)
-        desktopFallbackPath = path
     }
 
-    func recoverAfterWake() {
-        guard dynamicEnabled, hasStartedRendering else { return }
-        enqueueDesktopFallback(path: desktopFallbackPath, force: true)
-        if isVideo {
-            resetVideoResources()
-            isPaused = !isLocked
-            loadVideo(configuration)
-        } else {
-            resetSceneResources()
-            sceneReady = false
-            loadScene(configuration, size: renderSize)
+    @discardableResult
+    func recoverAfterWake() -> Bool {
+        guard needsWakeRecovery else { return false }
+        needsWakeRecovery = false
+        if !isLocked && !holdsLockPreview {
+            enqueueDesktopFallback(force: true)
+        } else if let desktopLayer {
+            desktopLayer.removeFromSuperlayer()
+            self.desktopLayer = nil
         }
-        setLocked(isLocked)
+        if hasStartedRendering {
+            if isVideo {
+                resetVideoResources()
+            } else {
+                resetSceneResources()
+            }
+            hasStartedRendering = false
+        }
+        setLocked(isLocked, holdsLockPreview: holdsLockPreview)
+        return true
     }
 
     private func resetVideoResources() {
@@ -406,22 +465,25 @@ final class MirageLockRenderer {
     }
 
     private func resetSceneResources() {
+        sceneStart?.cancel()
+        sceneStart = nil
         if let sceneEngine {
             sceneLibrary?.setFirstFrame(sceneEngine, nil, nil)
             sceneLibrary?.destroy(sceneEngine)
         }
         sceneEngine = nil
         sceneLibrary = nil
+        sceneFrameSignal = nil
         sceneReady = false
     }
 
     private static let firstFrameCallback: MirageSceneLibrary.FirstFrameCallback = { pointer in
         guard let pointer else { return }
-        let renderer = Unmanaged<MirageLockRenderer>.fromOpaque(pointer).takeUnretainedValue()
+        let signal = Unmanaged<FrameSignal>.fromOpaque(pointer).takeUnretainedValue()
         DispatchQueue.main.async {
-            guard renderer.sceneEngine != nil else { return }
+            guard let renderer = signal.renderer, renderer.sceneFrameSignal === signal else { return }
             renderer.sceneReady = true
-            renderer.updateDesktopLayerVisibility()
+            renderer.updateLayerVisibility()
             renderer.finishReplacement()
             renderer.onStateChange(nil)
         }

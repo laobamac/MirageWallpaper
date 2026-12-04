@@ -183,6 +183,8 @@ class WallpaperViewModel: PlaylistPlayback {
     private var sessionPaused = false
     private var dynamicLockScreenPaused = false
     private var externalLockScreenSuspended = false
+    private var externalLockHandoff: (id: UUID, completion: () -> Void, deadline: DispatchWorkItem)?
+    private var externalLockHandoffWaiters: [CGDirectDisplayID: UUID] = [:]
     private var sessionMuted = false
 
     static var invalidWallpaper: WEWallpaper {
@@ -1094,6 +1096,7 @@ class WallpaperViewModel: PlaylistPlayback {
         rebuildCurrentByScreen(connected)
 
         DesktopOverrideService.shared.scheduleCaptureForAllScreens()
+        updateExternalLockScreenHandoff()
         stoppedByPlaybackPolicy = stoppedByPlaybackPolicy.intersection(connectedKeys)
         applyPlaybackPolicies(
             AppDelegate.shared.globalSettingsViewModel.effectivePlaybackActions,
@@ -1776,13 +1779,72 @@ class WallpaperViewModel: PlaylistPlayback {
         currentByScreen.removeAll()
     }
 
-    func resumeAfterExternalLockScreen() {
+    func resumeAfterExternalLockScreen(onSettled: (() -> Void)? = nil) {
         externalLockPreparation = nil
-        guard externalLockScreenSuspended, renderer.resumeAfterSuspension() else { return }
+        guard externalLockScreenSuspended, renderer.resumeAfterSuspension() else {
+            if externalLockHandoff == nil { onSettled?() }
+            return
+        }
         externalLockScreenSuspended = false
         UserDefaults.standard.set(false, forKey: "Mirage.DynamicLockScreen.Locked")
         UserDefaults.standard.synchronize()
+        if let onSettled {
+            let id = UUID()
+            let deadline = DispatchWorkItem { [weak self] in
+                guard let self, self.externalLockHandoff?.id == id else { return }
+                NSLog("[MirageLock] desktop handoff timed out")
+                self.finishExternalLockScreenHandoff()
+            }
+            externalLockHandoff = (id, onSettled, deadline)
+            DispatchQueue.main.asyncAfter(deadline: .now() + MirageLockBridge.desktopHandoffTimeout, execute: deadline)
+        }
+        DisplayRegistry.shared.invalidate()
         restoreAllDisplays()
+        updateExternalLockScreenHandoff()
+    }
+
+    private func updateExternalLockScreenHandoff() {
+        guard let id = externalLockHandoff?.id else { return }
+        let connected = DisplayRegistry.shared.connected
+        guard !connected.isEmpty else { return }
+        let waiting = Set(connected.compactMap { info -> CGDirectDisplayID? in
+            let displayID = info.displayID
+            guard currentPlaybackPolicy(for: info.key) != .stop,
+                  renderer.currentWallpaper(onDisplay: displayID) == nil,
+                  renderer.hasCoverageOrWork(onDisplay: displayID) else { return nil }
+            return displayID
+        })
+        for displayID in Set(externalLockHandoffWaiters.keys).subtracting(waiting) {
+            if let waiter = externalLockHandoffWaiters.removeValue(forKey: displayID) {
+                renderer.cancelCoverageOrWorkWaiter(waiter, onDisplay: displayID)
+            }
+        }
+        guard !waiting.isEmpty else {
+            finishExternalLockScreenHandoff()
+            return
+        }
+        for displayID in waiting where externalLockHandoffWaiters[displayID] == nil {
+            externalLockHandoffWaiters[displayID] = renderer.whenCoverageOrWorkSettles(onDisplay: displayID) { [weak self] in
+                guard let self, self.externalLockHandoff?.id == id else { return }
+                self.externalLockHandoffWaiters[displayID] = nil
+                self.updateExternalLockScreenHandoff()
+            }
+        }
+    }
+
+    func cancelExternalLockScreenHandoff() {
+        externalLockHandoff?.deadline.cancel()
+        externalLockHandoff = nil
+        for (displayID, waiter) in externalLockHandoffWaiters {
+            renderer.cancelCoverageOrWorkWaiter(waiter, onDisplay: displayID)
+        }
+        externalLockHandoffWaiters.removeAll()
+    }
+
+    private func finishExternalLockScreenHandoff() {
+        let completion = externalLockHandoff?.completion
+        cancelExternalLockScreenHandoff()
+        completion?()
     }
 
     private func clearSessionPlaybackOverrides() {

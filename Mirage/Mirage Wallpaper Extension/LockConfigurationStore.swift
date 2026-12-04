@@ -90,6 +90,22 @@ struct MirageLockConfiguration: Codable {
     let version: Int
     let enabled: Bool?
     let displays: [String: MirageLockDisplayConfiguration]
+
+    func display(for displayID: UInt32?, displayKey: String? = nil,
+                 selectedKey: String? = nil, isPreview: Bool = false) -> MirageLockDisplayConfiguration? {
+        let selected = selectedKey.flatMap { displays[$0] }
+        if isPreview, let selected { return selected }
+        let byID = displayID.flatMap { displays["display-\($0)"] }
+        let byDisplayID: (MirageLockDisplayConfiguration, MirageLockDisplayConfiguration) -> Bool = {
+            $0.displayID < $1.displayID
+        }
+        if let displayKey {
+            if let byID, byID.displayKey == displayKey { return byID }
+            if let byKey = displays.values.filter({ $0.displayKey == displayKey }).min(by: byDisplayID) { return byKey }
+        }
+        if let byID, displayKey == nil || byID.displayKey == nil { return byID }
+        return selected ?? displays.values.min(by: byDisplayID)
+    }
 }
 
 
