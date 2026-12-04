@@ -5,14 +5,16 @@
 //
 
 #include "PkgArchive.hpp"
+
 #include "MobileInternal.hpp"
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cstdio>
-#include <fcntl.h>
 #include <random>
-#include <sys/stat.h>
-#include <unistd.h>
 #include <unordered_set>
 
 namespace mirage::mobile {
@@ -21,9 +23,15 @@ namespace {
 
 constexpr uint64_t kMaxEntryCount = 100000ULL;
 constexpr uint64_t kMinEntryHeaderBytes = 13ULL;
-constexpr size_t kStreamChunkBytes = 1024 * 1024;
+constexpr size_t kStreamChunkBytes = size_t{1024} * 1024;
 
-void PreadExact(int fd, uint8_t* dst, size_t count, uint64_t offset, MirageMobileStatus eof_status, const std::string& label) {
+void PreadExact(
+    int fd,
+    uint8_t* dst,
+    size_t count,
+    uint64_t offset,
+    MirageMobileStatus eof_status,
+    const std::string& label) {
     size_t done = 0;
     while (done < count) {
         ssize_t n = ::pread(fd, dst + done, count - done, static_cast<off_t>(offset + done));
@@ -53,8 +61,8 @@ void WriteAllFd(int fd, const uint8_t* data, size_t count, const std::string& la
 bool IsValidMagic(std::string_view m, bool mobile_only) {
     if (m.size() != 8) return false;
     bool ok_prefix = mobile_only
-        ? (m.compare(0, 4, "PKGM") == 0)
-        : (m.compare(0, 4, "PKGV") == 0 || m.compare(0, 4, "PKGM") == 0);
+        ? m.starts_with("PKGM")
+        : (m.starts_with("PKGV") || m.starts_with("PKGM"));
     if (!ok_prefix) return false;
     for (size_t i = 4; i < 8; ++i) {
         if (m[i] < '0' || m[i] > '9') return false;
@@ -199,7 +207,7 @@ PkgIndex PkgIndex::Open(const std::filesystem::path& path) {
     return idx;
 }
 
-std::optional<uint32_t> PkgIndex::version_number() const noexcept {
+std::optional<uint32_t> PkgIndex::VersionNumber() const noexcept {
     if (magic_.size() != 8) return std::nullopt;
     uint32_t ver = 0;
     for (size_t i = 4; i < 8; ++i) {
@@ -307,7 +315,8 @@ uint64_t WriteMpkgArchive(
         }
     }
 
-    auto canon_dest_parent = CanonicalPath(dest_parent.empty() ? std::filesystem::path(".") : dest_parent);
+    auto canon_dest_parent = CanonicalPath(
+        dest_parent.empty() ? std::filesystem::path(".") : dest_parent);
     std::filesystem::path resolved_dest = canon_dest_parent
         ? (*canon_dest_parent / output_path.filename())
         : output_path;
@@ -339,7 +348,8 @@ uint64_t WriteMpkgArchive(
             throw ConvertError(MIRAGE_MOBILE_WALLPAPER_TOO_LARGE, entry.name);
         }
         if (entry.is_file) {
-            if (auto canon_src = CanonicalPath(entry.file_path); canon_src && *canon_src == resolved_dest) {
+            auto canon_src = CanonicalPath(entry.file_path);
+            if (canon_src && *canon_src == resolved_dest) {
                 throw ConvertError(MIRAGE_MOBILE_UNSAFE_PROJECT_PATH, entry.name);
             }
         }
@@ -352,7 +362,7 @@ uint64_t WriteMpkgArchive(
     for (const auto& folded : names) {
         size_t pos = folded.rfind('/');
         while (pos != std::string::npos) {
-            if (names.count(folded.substr(0, pos)) > 0) {
+            if (names.contains(folded.substr(0, pos))) {
                 throw ConvertError(MIRAGE_MOBILE_UNSAFE_PROJECT_PATH, folded);
             }
             pos = folded.rfind('/', pos == 0 ? 0 : pos - 1);
@@ -381,12 +391,21 @@ uint64_t WriteMpkgArchive(
     std::random_device rd;
     std::mt19937_64 gen(rd());
     uint64_t nonce = gen();
-    std::filesystem::path tmp_path = (dest_parent.empty() ? std::filesystem::path(".") : dest_parent) /
-        ("." + output_path.filename().string() + "." + std::to_string(::getpid()) + "." + std::to_string(nonce) + ".tmp");
+    std::string tmp_name = ".";
+    tmp_name += output_path.filename().string();
+    tmp_name += '.';
+    tmp_name += std::to_string(::getpid());
+    tmp_name += '.';
+    tmp_name += std::to_string(nonce);
+    tmp_name += ".tmp";
+    std::filesystem::path tmp_dir = dest_parent.empty() ? std::filesystem::path(".") : dest_parent;
+    std::filesystem::path tmp_path = tmp_dir / tmp_name;
 
     int out_fd = ::open(tmp_path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0644);
     if (out_fd < 0) {
-        throw ConvertError(MIRAGE_MOBILE_IO_ERROR, "cannot create temp output: " + tmp_path.string());
+        throw ConvertError(
+            MIRAGE_MOBILE_IO_ERROR,
+            "cannot create temp output: " + tmp_path.string());
     }
 
     struct TempCleanup {
@@ -410,7 +429,9 @@ uint64_t WriteMpkgArchive(
     int cached_fd = -1;
     struct CachedFdGuard {
         int& fd;
-        ~CachedFdGuard() { if (fd >= 0) ::close(fd); }
+        ~CachedFdGuard() {
+            if (fd >= 0) ::close(fd);
+        }
     } cached_guard{cached_fd};
 
     for (const auto& item : table) {
@@ -440,7 +461,8 @@ uint64_t WriteMpkgArchive(
                 uint64_t cur_off = entry.file_offset;
                 while (remaining > 0) {
                     CheckCancelled(cancel_flag);
-                    size_t chunk = static_cast<size_t>(std::min<uint64_t>(remaining, io_buf.size()));
+                    size_t chunk =
+                        static_cast<size_t>(std::min<uint64_t>(remaining, io_buf.size()));
                     PreadExact(cached_fd, io_buf.data(), chunk, cur_off,
                                MIRAGE_MOBILE_TRUNCATED_PACKAGE, entry.name);
                     WriteAllFd(out_fd, io_buf.data(), chunk, entry.name);

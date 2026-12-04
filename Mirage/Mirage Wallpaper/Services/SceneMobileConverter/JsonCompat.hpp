@@ -7,6 +7,7 @@
 #ifndef MIRAGE_SCENE_MOBILE_JSON_COMPAT_HPP
 #define MIRAGE_SCENE_MOBILE_JSON_COMPAT_HPP
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -38,4 +39,4 @@ std::string ToJsonCppStyledString(const Json& value);
 
 } // namespace mirage::mobile
 
-#endif /* MIRAGE_SCENE_MOBILE_JSON_COMPAT_HPP */
+#endif // MIRAGE_SCENE_MOBILE_JSON_COMPAT_HPP

@@ -5,6 +5,7 @@
 //
 
 #include "SceneMobileConverter.h"
+
 #include "JsonCompat.hpp"
 #include "MobileInternal.hpp"
 #include "PkgArchive.hpp"
@@ -15,18 +16,21 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <ImageIO/ImageIO.h>
+
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <condition_variable>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <unordered_set>
 #include <vector>
 
@@ -55,12 +59,12 @@ bool IsStrippedPcPropertyKey(std::string_view key) {
         "wec_hue",
         "rate",
     };
-    return kStripped.count(AsciiLower(key)) > 0;
+    return kStripped.contains(AsciiLower(key));
 }
 
 bool IsAudioEntry(std::string_view rel_path) {
     std::string lower = AsciiLower(rel_path);
-    if (lower == "sounds" || StartsWithIgnoreCase(lower, "sounds/")) {
+    if (lower == "sounds" || lower.starts_with("sounds/")) {
         return true;
     }
     if (size_t dot = lower.rfind('.'); dot != std::string::npos) {
@@ -78,25 +82,27 @@ std::string ParentDirLower(std::string_view rel_path) {
     return AsciiLower(rel_path.substr(0, slash));
 }
 
+std::optional<uint64_t> ParseUint64(std::string_view sv) noexcept {
+    if (sv.empty()) return std::nullopt;
+    uint64_t value = 0;
+    const char* first = sv.data();
+    const char* last = first + sv.size();
+    auto [ptr, ec] = std::from_chars(first, last, value);
+    if (ec != std::errc{} || ptr != last) return std::nullopt;
+    return value;
+}
+
 uint64_t ExtractWorkshopId(const Json& project_json, const std::filesystem::path& dir) {
     if (auto it = project_json.find("workshopid"); it != project_json.end()) {
         if (it->is_string()) {
             std::string trimmed = TrimAscii(it->get_ref<const std::string&>());
-            if (!trimmed.empty() && std::all_of(trimmed.begin(), trimmed.end(), [](unsigned char c) {
-                return std::isdigit(c) != 0;
-            })) {
-                try { return std::stoull(trimmed); } catch (...) {}
-            }
+            if (auto parsed = ParseUint64(trimmed)) return *parsed;
         } else if (it->is_number_unsigned()) {
             return it->get<uint64_t>();
         }
     }
     std::string folder = dir.filename().string();
-    if (!folder.empty() && std::all_of(folder.begin(), folder.end(), [](unsigned char c) {
-        return std::isdigit(c) != 0;
-    })) {
-        try { return std::stoull(folder); } catch (...) {}
-    }
+    if (auto parsed = ParseUint64(folder)) return *parsed;
     return 0;
 }
 
@@ -114,14 +120,10 @@ std::optional<uint64_t> ParseResolutionTagPixels(std::string_view tag) {
     if (x_pos == std::string::npos) return std::nullopt;
     std::string w_str = TrimAscii(std::string_view(cleaned).substr(0, x_pos));
     std::string h_str = TrimAscii(std::string_view(cleaned).substr(x_pos + 3));
-    if (w_str.empty() || h_str.empty()) return std::nullopt;
-    try {
-        uint64_t w = std::stoull(w_str);
-        uint64_t h = std::stoull(h_str);
-        return w * h;
-    } catch (...) {
-        return std::nullopt;
-    }
+    auto w = ParseUint64(w_str);
+    auto h = ParseUint64(h_str);
+    if (!w || !h) return std::nullopt;
+    return (*w) * (*h);
 }
 
 std::vector<uint8_t> ReadFilePrefix(const std::filesystem::path& path, size_t max_bytes) {
@@ -132,6 +134,15 @@ std::vector<uint8_t> ReadFilePrefix(const std::filesystem::path& path, size_t ma
     buf.resize(static_cast<size_t>(std::max<std::streamsize>(0, ifs.gcount())));
     return buf;
 }
+
+struct CfDeleter {
+    void operator()(CFTypeRef ref) const noexcept {
+        if (ref) CFRelease(ref);
+    }
+};
+
+template <typename Ref>
+using CfUniquePtr = std::unique_ptr<std::remove_pointer_t<Ref>, CfDeleter>;
 
 std::vector<uint8_t> GenerateFallbackPreviewJpeg() {
     constexpr size_t kSize = 360;
@@ -147,42 +158,37 @@ std::vector<uint8_t> GenerateFallbackPreviewJpeg() {
         }
     }
 
-    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-    CGDataProviderRef provider = CGDataProviderCreateWithData(
-        nullptr, rgba.data(), rgba.size(), nullptr);
-    CGImageRef img = CGImageCreate(
-        kSize, kSize, 8, 32, kSize * 4, cs,
+    CfUniquePtr<CGColorSpaceRef> cs(CGColorSpaceCreateDeviceRGB());
+    CfUniquePtr<CGDataProviderRef> provider(
+        CGDataProviderCreateWithData(nullptr, rgba.data(), rgba.size(), nullptr));
+    CfUniquePtr<CGImageRef> img(CGImageCreate(
+        kSize, kSize, 8, 32, kSize * 4, cs.get(),
         static_cast<CGBitmapInfo>(
             static_cast<uint32_t>(kCGBitmapByteOrderDefault) |
             static_cast<uint32_t>(kCGImageAlphaNoneSkipLast)),
-        provider, nullptr, false, kCGRenderingIntentDefault);
+        provider.get(), nullptr, false, kCGRenderingIntentDefault));
 
-    CFMutableDataRef jpeg_data = CFDataCreateMutable(kCFAllocatorDefault, 0);
+    CfUniquePtr<CFMutableDataRef> jpeg_data(CFDataCreateMutable(kCFAllocatorDefault, 0));
     CFStringRef jpeg_type = CFSTR("public.jpeg");
-    CGImageDestinationRef dest = CGImageDestinationCreateWithData(jpeg_data, jpeg_type, 1, nullptr);
+    CfUniquePtr<CGImageDestinationRef> dest(
+        CGImageDestinationCreateWithData(jpeg_data.get(), jpeg_type, 1, nullptr));
     std::vector<uint8_t> out;
     if (img && dest) {
         float quality = 0.75f;
-        CFNumberRef qnum = CFNumberCreate(kCFAllocatorDefault, kCFNumberFloatType, &quality);
+        CfUniquePtr<CFNumberRef> qnum(
+            CFNumberCreate(kCFAllocatorDefault, kCFNumberFloatType, &quality));
         const void* keys[] = {kCGImageDestinationLossyCompressionQuality};
-        const void* vals[] = {qnum};
-        CFDictionaryRef props = CFDictionaryCreate(
+        const void* vals[] = {qnum.get()};
+        CfUniquePtr<CFDictionaryRef> props(CFDictionaryCreate(
             kCFAllocatorDefault, keys, vals, 1,
-            &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-        CGImageDestinationAddImage(dest, img, props);
-        if (CGImageDestinationFinalize(dest)) {
-            const UInt8* ptr = CFDataGetBytePtr(jpeg_data);
-            CFIndex len = CFDataGetLength(jpeg_data);
+            &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
+        CGImageDestinationAddImage(dest.get(), img.get(), props.get());
+        if (CGImageDestinationFinalize(dest.get())) {
+            const UInt8* ptr = CFDataGetBytePtr(jpeg_data.get());
+            CFIndex len = CFDataGetLength(jpeg_data.get());
             if (ptr && len > 0) out.assign(ptr, ptr + len);
         }
-        CFRelease(props);
-        CFRelease(qnum);
     }
-    if (dest) CFRelease(dest);
-    if (jpeg_data) CFRelease(jpeg_data);
-    if (img) CGImageRelease(img);
-    if (provider) CGDataProviderRelease(provider);
-    if (cs) CGColorSpaceRelease(cs);
     if (out.empty()) {
         throw ConvertError(MIRAGE_MOBILE_INVALID_PROJECT, "failed to encode fallback preview");
     }
@@ -297,13 +303,13 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
     if (!base_pj_path) {
         throw ConvertError(MIRAGE_MOBILE_INVALID_PROJECT, "missing project.json");
     }
-    auto base_pj_opt = ParseJsonLenient(ReadFileBytes(*base_pj_path, 16 * 1024 * 1024));
+    auto base_pj_opt = ParseJsonLenient(ReadFileBytes(*base_pj_path, 16ULL * 1024ULL * 1024ULL));
     if (!base_pj_opt || !base_pj_opt->is_object()) {
         throw ConvertError(MIRAGE_MOBILE_INVALID_PROJECT, "malformed project.json");
     }
     Json project_doc = std::move(*base_pj_opt);
 
-    // Extract the base scene's workshop ID for zcompat shader rules BEFORE preset metadata overrides it.
+    // Extract base scene's workshop ID for zcompat rules BEFORE preset metadata overrides it.
     uint64_t workshop_id = opts.workshop_id_override != 0
         ? opts.workshop_id_override
         : ExtractWorkshopId(project_doc, *canon_render_dir);
@@ -314,7 +320,8 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
         if (!canon_ov || *canon_ov == *canon_render_dir) return;
         auto preset_pj_path = ResolveContainedFile(*canon_ov, "project.json");
         if (!preset_pj_path) return;
-        auto preset_doc = ParseJsonLenient(ReadFileBytes(*preset_pj_path, 16 * 1024 * 1024));
+        auto preset_doc =
+            ParseJsonLenient(ReadFileBytes(*preset_pj_path, 16ULL * 1024ULL * 1024ULL));
         if (!preset_doc || !preset_doc->is_object()) return;
         if (apply_metadata) {
             if (auto it = preset_doc->find("title"); it != preset_doc->end() && it->is_string()) {
@@ -353,14 +360,15 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
 
     std::string scene_name = "scene.json";
     if (auto it = project_doc.find("file"); it != project_doc.end() && it->is_string()) {
-        auto safe_scene = NormalizeSafeArchivePath(it->get_ref<const std::string&>());
+        const std::string& raw_file = it->get_ref<const std::string&>();
+        auto safe_scene = NormalizeSafeArchivePath(raw_file);
         if (!safe_scene) {
-            throw ConvertError(MIRAGE_MOBILE_UNSAFE_PROJECT_PATH, it->get_ref<const std::string&>());
+            throw ConvertError(MIRAGE_MOBILE_UNSAFE_PROJECT_PATH, raw_file);
         }
         scene_name = *safe_scene;
     }
 
-    // 2. Discover source entries: prefer `<file_stem>.pkg` or `scene.pkg`; else crawl loose project files.
+    // 2. Discover source entries: prefer `<stem>.pkg` / `scene.pkg`; else crawl loose files.
     std::optional<PkgIndex> pkg_index;
     std::string mpkg_magic = kDefaultMpkgMagic;
     std::map<std::string, SourceEntry> source_map; // keyed by lowercase rel_path
@@ -371,7 +379,7 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
         pkg_index = PkgIndex::Open(*pkg_path);
         if (pkg_index->is_mobile()) {
             mpkg_magic = pkg_index->magic();
-        } else if (auto ver = pkg_index->version_number()) {
+        } else if (auto ver = pkg_index->VersionNumber()) {
             mpkg_magic = FormatMpkgMagic(MapPkgToMpkgVersion(*ver, opts.force_legacy_pkg != 0));
         }
         for (const auto& e : pkg_index->entries()) {
@@ -425,14 +433,16 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
         return ReadFileBytes(se.disk_path);
     };
 
-    // 3. Parse scene.json & inspect texture headers for auto UHD / Pixel Art detection (if needed).
+    // 3. Parse scene.json & inspect texture headers for auto UHD / Pixel Art detection.
     std::vector<uint8_t> scene_bytes = read_source_bytes(scene_it->second);
     auto scene_json_opt = ParseJsonLenient(scene_bytes);
 
     auto detect_pixel_art = [&]() -> bool {
         if (scene_json_opt && scene_json_opt->is_object()) {
-            if (auto g = scene_json_opt->find("general"); g != scene_json_opt->end() && g->is_object()) {
-                if (auto ortho = g->find("orthogonalprojection"); ortho != g->end() && ortho->is_object()) {
+            auto g = scene_json_opt->find("general");
+            if (g != scene_json_opt->end() && g->is_object()) {
+                auto ortho = g->find("orthogonalprojection");
+                if (ortho != g->end() && ortho->is_object()) {
                     uint64_t w = ortho->value("width", 0ULL);
                     uint64_t h = ortho->value("height", 0ULL);
                     if (w > 0 && h > 0 && w * h < kPixelArtPixelThreshold) return true;
@@ -441,22 +451,27 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
         }
         if (auto tags = project_doc.find("tags"); tags != project_doc.end() && tags->is_array()) {
             for (const auto& t : *tags) {
-                if (t.is_string() && AsciiEqualsIgnoreCase(t.get_ref<const std::string&>(), "pixel art")) {
+                if (t.is_string() &&
+                    AsciiEqualsIgnoreCase(t.get_ref<const std::string&>(), "pixel art")) {
                     return true;
                 }
             }
         }
-        size_t total_tex = 0, nearest_tex = 0;
+        size_t total_tex = 0;
+        size_t nearest_tex = 0;
         for (const auto& [lower, se] : source_map) {
-            if (StartsWithIgnoreCase(lower, "materials/") && EndsWithIgnoreCase(lower, ".tex")) {
+            if (lower.starts_with("materials/") && lower.ends_with(".tex")) {
                 try {
                     auto hdr_bytes = se.from_pkg
                         ? pkg_index->ReadEntryPrefix(se.pkg_entry, 64)
                         : ReadFilePrefix(se.disk_path, 64);
-                    auto hdr = TexFile::ParseHeader(hdr_bytes.data(), hdr_bytes.size(), se.rel_path);
+                    auto hdr = TexFile::ParseHeader(
+                        hdr_bytes.data(), hdr_bytes.size(), se.rel_path);
                     ++total_tex;
                     if (hdr.flags & kTexFlagNoInterpolation) ++nearest_tex;
-                } catch (...) {}
+                } catch (const ConvertError&) {
+                    // Malformed textures are surfaced deterministically during transcoding.
+                }
             }
         }
         return total_tex > 0 && nearest_tex * 2 >= total_tex;
@@ -474,8 +489,10 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
             }
         }
         if (scene_json_opt && scene_json_opt->is_object()) {
-            if (auto g = scene_json_opt->find("general"); g != scene_json_opt->end() && g->is_object()) {
-                if (auto ortho = g->find("orthogonalprojection"); ortho != g->end() && ortho->is_object()) {
+            auto g = scene_json_opt->find("general");
+            if (g != scene_json_opt->end() && g->is_object()) {
+                auto ortho = g->find("orthogonalprojection");
+                if (ortho != g->end() && ortho->is_object()) {
                     uint64_t w = ortho->value("width", 0ULL);
                     uint64_t h = ortho->value("height", 0ULL);
                     if (w * h > kUhdPixelThreshold) return true;
@@ -483,16 +500,20 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
             }
         }
         for (const auto& [lower, se] : source_map) {
-            if (StartsWithIgnoreCase(lower, "materials/") && EndsWithIgnoreCase(lower, ".tex")) {
+            if (lower.starts_with("materials/") && lower.ends_with(".tex")) {
                 try {
                     auto hdr_bytes = se.from_pkg
                         ? pkg_index->ReadEntryPrefix(se.pkg_entry, 64)
                         : ReadFilePrefix(se.disk_path, 64);
-                    auto hdr = TexFile::ParseHeader(hdr_bytes.data(), hdr_bytes.size(), se.rel_path);
-                    if (static_cast<uint64_t>(hdr.image_width) * hdr.image_height > kUhdPixelThreshold) {
+                    auto hdr = TexFile::ParseHeader(
+                        hdr_bytes.data(), hdr_bytes.size(), se.rel_path);
+                    uint64_t tex_px = static_cast<uint64_t>(hdr.image_width) * hdr.image_height;
+                    if (tex_px > kUhdPixelThreshold) {
                         return true;
                     }
-                } catch (...) {}
+                } catch (const ConvertError&) {
+                    // Malformed textures are surfaced deterministically during transcoding.
+                }
             }
         }
         return false;
@@ -538,7 +559,8 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
     std::atomic<size_t> completed_steps{0};
     auto bump_progress = [&]() {
         size_t done = completed_steps.fetch_add(1, std::memory_order_relaxed) + 1;
-        report_progress(std::min(0.9, (static_cast<double>(done) / static_cast<double>(total_steps)) * 0.9));
+        double ratio = static_cast<double>(done) / static_cast<double>(total_steps);
+        report_progress(std::min(0.9, ratio * 0.9));
     };
 
     size_t entry_idx = 0;
@@ -552,19 +574,23 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
             continue;
         }
 
-        if (EndsWithIgnoreCase(lower, ".tex")) {
+        if (lower.ends_with(".tex")) {
             std::string parent = ParentDirLower(se.rel_path);
             bool is_forced_dir = (parent == "materials" || parent == "materials/masks");
-            bool force_etc2 = is_forced_dir && (compression == MIRAGE_MOBILE_COMPRESSION_HIGH_PERFORMANCE);
+            bool force_etc2 =
+                is_forced_dir && (compression == MIRAGE_MOBILE_COMPRESSION_HIGH_PERFORMANCE);
             uint64_t est_mem = std::max<uint64_t>(se.size * 6ULL, 8ULL * 1024ULL * 1024ULL);
             try {
                 auto hdr_bytes = se.from_pkg
                     ? pkg_index->ReadEntryPrefix(se.pkg_entry, 64)
                     : ReadFilePrefix(se.disk_path, 64);
                 auto hdr = TexFile::ParseHeader(hdr_bytes.data(), hdr_bytes.size(), se.rel_path);
-                uint64_t rgba_bytes = static_cast<uint64_t>(hdr.texture_width) * hdr.texture_height * 4ULL;
+                uint64_t rgba_bytes =
+                    static_cast<uint64_t>(hdr.texture_width) * hdr.texture_height * 4ULL;
                 est_mem = std::max<uint64_t>(rgba_bytes * 3ULL, 4ULL * 1024ULL * 1024ULL);
-            } catch (...) {}
+            } catch (const ConvertError&) {
+                // Fall back to compressed-size estimate when header cannot be pre-parsed.
+            }
 
             tex_jobs.push_back(TexJob{entry_idx, se, force_etc2, est_mem});
             continue;
@@ -590,7 +616,10 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
             if (!modified) {
                 if (se.from_pkg) {
                     output_entries[lower] = MpkgWriteEntry::FromFileSlice(
-                        se.rel_path, pkg_index->path(), se.pkg_entry.absolute_offset, se.pkg_entry.size);
+                        se.rel_path,
+                        pkg_index->path(),
+                        se.pkg_entry.absolute_offset,
+                        se.pkg_entry.size);
                 } else {
                     output_entries[lower] = MpkgWriteEntry::FromFile(se.rel_path, se.disk_path);
                 }
@@ -611,7 +640,10 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
                     se.rel_path, std::vector<uint8_t>(patched.begin(), patched.end()));
             } else if (se.from_pkg) {
                 output_entries[lower] = MpkgWriteEntry::FromFileSlice(
-                    se.rel_path, pkg_index->path(), se.pkg_entry.absolute_offset, se.pkg_entry.size);
+                    se.rel_path,
+                    pkg_index->path(),
+                    se.pkg_entry.absolute_offset,
+                    se.pkg_entry.size);
             } else {
                 output_entries[lower] = MpkgWriteEntry::FromFile(se.rel_path, se.disk_path);
             }
@@ -622,7 +654,10 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
         // Unchanged non-texture, non-shader entry: zero-copy file slice.
         if (se.from_pkg) {
             output_entries[lower] = MpkgWriteEntry::FromFileSlice(
-                se.rel_path, pkg_index->path(), se.pkg_entry.absolute_offset, se.pkg_entry.size);
+                se.rel_path,
+                pkg_index->path(),
+                se.pkg_entry.absolute_offset,
+                se.pkg_entry.size);
         } else {
             output_entries[lower] = MpkgWriteEntry::FromFile(se.rel_path, se.disk_path);
         }
@@ -638,10 +673,12 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
 
         unsigned hw = std::thread::hardware_concurrency();
         size_t default_workers = (hw > 2) ? std::min<size_t>(hw - 1, 16) : 1;
-        size_t max_workers = (opts.jobs > 0) ? static_cast<size_t>(std::clamp(opts.jobs, 1, 64)) : default_workers;
+        size_t max_workers = (opts.jobs > 0)
+            ? static_cast<size_t>(std::clamp(opts.jobs, 1, 64))
+            : default_workers;
         size_t worker_count = std::min(max_workers, tex_jobs.size());
 
-        // When only a few textures exist (e.g., 1 giant 4K/8K texture), let ETC2 parallelize rows inside each job.
+        // When only a few textures exist (e.g., 1 giant 4K/8K texture), parallelize ETC2 rows.
         size_t inner_threads = (worker_count < default_workers)
             ? std::max<size_t>(1, default_workers / std::max<size_t>(worker_count, 1))
             : 1;
@@ -685,7 +722,8 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
                         topts.inner_threads = inner_threads;
                         topts.cancel_flag = opts.cancel_flag;
 
-                        res = TranscodeTexBytesForMobile(raw.data(), raw.size(), job.source.rel_path, topts);
+                        res = TranscodeTexBytesForMobile(
+                            raw.data(), raw.size(), job.source.rel_path, topts);
                     }
                     MpkgWriteEntry out_entry;
                     if (!res.transcoded) {
@@ -697,27 +735,32 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
                                 job.source.pkg_entry.absolute_offset,
                                 job.source.pkg_entry.size);
                         } else {
-                            out_entry = MpkgWriteEntry::FromFile(job.source.rel_path, job.source.disk_path);
+                            out_entry = MpkgWriteEntry::FromFile(
+                                job.source.rel_path, job.source.disk_path);
                         }
                     } else {
                         transcoded_count.fetch_add(1, std::memory_order_relaxed);
                         if (res.bytes.size() >= kStageToDiskThresholdBytes) {
                             uint64_t seq = staged_seq.fetch_add(1, std::memory_order_relaxed);
-                            auto staged_file = staging.path() / ("tex-" + std::to_string(seq) + ".tex");
+                            auto staged_file =
+                                staging.path() / ("tex-" + std::to_string(seq) + ".tex");
                             std::ofstream ofs(staged_file, std::ios::binary);
                             if (!ofs) {
-                                throw ConvertError(MIRAGE_MOBILE_IO_ERROR, "cannot write staged texture");
+                                throw ConvertError(
+                                    MIRAGE_MOBILE_IO_ERROR, "cannot write staged texture");
                             }
                             ofs.write(reinterpret_cast<const char*>(res.bytes.data()),
                                       static_cast<std::streamsize>(res.bytes.size()));
                             if (!ofs) {
-                                throw ConvertError(MIRAGE_MOBILE_IO_ERROR, "failed writing staged texture");
+                                throw ConvertError(
+                                    MIRAGE_MOBILE_IO_ERROR, "failed writing staged texture");
                             }
                             ofs.close();
                             out_entry = MpkgWriteEntry::FromFileSlice(
                                 job.source.rel_path, std::move(staged_file), 0, res.bytes.size());
                         } else {
-                            out_entry = MpkgWriteEntry::FromMemory(job.source.rel_path, std::move(res.bytes));
+                            out_entry = MpkgWriteEntry::FromMemory(
+                                job.source.rel_path, std::move(res.bytes));
                         }
                     }
                     {
@@ -776,14 +819,10 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
     }
 
     if (preview_disk_path) {
-        std::string pkey = AsciiLower(preview_name);
-        if (output_entries.count(pkey) > 0) {
-            // Preview was already inside scene.pkg; keep the directory's copy cleanly.
-            output_entries[pkey] = MpkgWriteEntry::FromFile(preview_name, *preview_disk_path);
-        } else {
-            output_entries[pkey] = MpkgWriteEntry::FromFile(preview_name, *preview_disk_path);
-        }
-    } else if (!preview_name.empty() && output_entries.count(AsciiLower(preview_name)) > 0) {
+        // Directory preview supersedes any copy bundled inside scene.pkg.
+        output_entries[AsciiLower(preview_name)] =
+            MpkgWriteEntry::FromFile(preview_name, *preview_disk_path);
+    } else if (!preview_name.empty() && output_entries.contains(AsciiLower(preview_name))) {
         // Preview is already present inside the archive.
     } else {
         preview_name = "nopreview.jpg";
@@ -795,7 +834,8 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
 
     // 7. Patch project.json (preview, workshopurl, user property overrides, scenetexture VFS).
     if (preview_generated || !project_doc.contains("preview") ||
-        !project_doc["preview"].is_string() || TrimAscii(project_doc["preview"].get<std::string>()).empty()) {
+        !project_doc["preview"].is_string() ||
+        TrimAscii(project_doc["preview"].get<std::string>()).empty()) {
         project_doc["preview"] = preview_name;
     }
     if (opts.workshop_url_override && opts.workshop_url_override[0] != '\0') {
@@ -834,7 +874,8 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
             auto pit = props.find(prop_key);
             if (pit != props.end() && pit->is_object()) {
                 bool is_scene_tex = pit->contains("type") && (*pit)["type"].is_string() &&
-                    AsciiEqualsIgnoreCase((*pit)["type"].get_ref<const std::string&>(), "scenetexture");
+                    AsciiEqualsIgnoreCase(
+                        (*pit)["type"].get_ref<const std::string&>(), "scenetexture");
                 if (is_scene_tex) {
                     if (override_val.is_string()) {
                         std::string raw_p = override_val.get<std::string>();
@@ -873,11 +914,16 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
                     }
                     if (resolved_file) {
                         std::string fname = resolved_file->filename().string();
-                        std::string vfs_rel = "files/" + fname;
+                        std::string vfs_rel = "files/";
+                        vfs_rel += fname;
                         auto existing = output_entries.find(AsciiLower(vfs_rel));
                         if (existing != output_entries.end() &&
-                            (!existing->second.is_file || existing->second.file_path != *resolved_file)) {
-                            vfs_rel = "files/" + prop_key + "_" + fname;
+                            (!existing->second.is_file ||
+                             existing->second.file_path != *resolved_file)) {
+                            vfs_rel = "files/";
+                            vfs_rel += prop_key;
+                            vfs_rel += '_';
+                            vfs_rel += fname;
                         }
                         if (IsSafeEntryName(vfs_rel)) {
                             output_entries[AsciiLower(vfs_rel)] = MpkgWriteEntry::FromFile(
@@ -900,7 +946,7 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
         "project.json", ToJsonCppStyledBytes(project_doc));
     bump_progress();
 
-    // 8. Sort entries deterministically (case-insensitive order, tie-break lex) and stream atomically.
+    // 8. Sort entries deterministically (case-insensitive, tie-break lex) and stream atomically.
     std::vector<MpkgWriteEntry> final_entries;
     final_entries.reserve(output_entries.size());
     for (auto& [_, e] : output_entries) {
@@ -919,7 +965,9 @@ ExportStats RunSceneExport(const MirageSceneMobileExportOptions& opts) {
         mpkg_magic,
         output_path,
         [&](uint64_t written, uint64_t total) {
-            double frac = (total == 0) ? 1.0 : (static_cast<double>(written) / static_cast<double>(total));
+            double frac = (total == 0)
+                ? 1.0
+                : (static_cast<double>(written) / static_cast<double>(total));
             report_progress(0.9 + frac * 0.1);
         },
         opts.cancel_flag);

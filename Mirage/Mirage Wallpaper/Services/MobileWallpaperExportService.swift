@@ -1,31 +1,51 @@
-// Copyright © 2026 王孝慈. All rights reserved.
+//
+//  Mirage Wallpaper
+//
+//  Copyright © 2026 王孝慈. All rights reserved.
+//
+
 import Foundation
 
 /// Shared preparation for file exports and wireless transfers.
 enum MobileWallpaperExportService {
     private static let conversionQueue = DispatchQueue(
-        label: "cn.laobamac.Mirage.mobile-export", qos: .userInitiated, attributes: .concurrent)
+        label: "cn.laobamac.Mirage.mobile-export",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
 
     @MainActor
-    static func export(_ wallpaper: WEWallpaper, to output: URL,
-                       options: SceneMobileExportOptions, progressID: UUID) async throws {
+    static func export(
+        _ wallpaper: WEWallpaper,
+        to output: URL,
+        options: SceneMobileExportOptions,
+        progressID: UUID
+    ) async throws {
         let snapshot = wallpaper.kind == .scene && options.preRendered != nil
-            ? await WallpaperBakeService.mobileSnapshot(for: wallpaper) : nil
+            ? await WallpaperBakeService.mobileSnapshot(for: wallpaper)
+            : nil
         let propertyOverridesJSON = wallpaper.kind == .scene && options.preRendered == nil
-            ? serializedPropertyOverrides(for: wallpaper) : nil
+            ? serializedPropertyOverrides(for: wallpaper)
+            : nil
         let progress = MobileTransferProgressModel.shared
-        // Coordinate mobile pre-renders with desktop baking so large jobs do not compete for GPU memory.
+        // Coordinate mobile pre-renders with desktop baking to avoid GPU memory contention.
         let queue = wallpaper.kind == .scene && options.preRendered != nil
-            ? WallpaperBakeService.renderQueue : conversionQueue
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            ? WallpaperBakeService.renderQueue
+            : conversionQueue
+        try await withCheckedThrowingContinuation {
+            (continuation: CheckedContinuation<Void, Error>) in
             queue.async {
                 do {
-                    try FileManager.default.createDirectory(at: output.deletingLastPathComponent(),
-                                                            withIntermediateDirectories: true)
+                    try FileManager.default.createDirectory(
+                        at: output.deletingLastPathComponent(),
+                        withIntermediateDirectories: true
+                    )
                     switch wallpaper.kind {
                     case .video:
                         try MobileMPKGExporter.export(wallpaper, to: output) { completed, total in
-                            progress.updatePreparation(id: progressID, completedBytes: completed, totalBytes: total)
+                            progress.updatePreparation(
+                                id: progressID, completedBytes: completed, totalBytes: total
+                            )
                         }
                     case .scene:
                         try SceneMobileMPKGExporter.export(
@@ -41,7 +61,9 @@ enum MobileWallpaperExportService {
                         throw MobileMPKGExportError.unsupportedWallpaperType(wallpaper.kind)
                     }
                     continuation.resume()
-                } catch { continuation.resume(throwing: error) }
+                } catch {
+                    continuation.resume(throwing: error)
+                }
             }
         }
     }
@@ -62,7 +84,9 @@ enum MobileWallpaperExportService {
         }
         guard !payload.isEmpty,
               JSONSerialization.isValidJSONObject(payload),
-              let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
+              let data = try? JSONSerialization.data(
+                  withJSONObject: payload, options: [.sortedKeys]
+              ),
               let json = String(data: data, encoding: .utf8) else {
             return nil
         }

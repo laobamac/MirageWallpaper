@@ -58,4 +58,4 @@ std::array<std::array<uint8_t, 3>, 16> DecodeEtc2RgbBlock(uint64_t word) noexcep
 
 } // namespace mirage::mobile
 
-#endif /* MIRAGE_SCENE_MOBILE_ETC2_CODEC_HPP */
+#endif // MIRAGE_SCENE_MOBILE_ETC2_CODEC_HPP

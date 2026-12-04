@@ -40,4 +40,4 @@ std::pair<std::vector<uint8_t>, bool> CompressTexMipIfBeneficial(
 
 } // namespace mirage::mobile
 
-#endif /* MIRAGE_SCENE_MOBILE_LZ4_CODEC_HPP */
+#endif // MIRAGE_SCENE_MOBILE_LZ4_CODEC_HPP

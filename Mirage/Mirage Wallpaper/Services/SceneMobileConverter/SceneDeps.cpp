@@ -5,6 +5,7 @@
 //
 
 #include "SceneDeps.hpp"
+
 #include "JsonCompat.hpp"
 #include "MobileInternal.hpp"
 
@@ -47,8 +48,7 @@ std::vector<CollectedFile> WalkDirSafe(const std::filesystem::path& root) {
         auto canon_file = CanonicalPath(it->path());
         if (!canon_file) continue;
         std::string fstr = canon_file->string();
-        if (fstr.size() <= root_prefix.size() ||
-            fstr.compare(0, root_prefix.size(), root_prefix) != 0) {
+        if (fstr.size() <= root_prefix.size() || !fstr.starts_with(root_prefix)) {
             continue;
         }
         std::string rel = fstr.substr(root_prefix.size());
@@ -68,7 +68,7 @@ const std::regex& ReInclude() {
 }
 
 const std::regex& ReRegisterAsset() {
-    static const std::regex re(R"(engine\.registerAsset[\s]*\([\s]*\\?["']([\s\w\d\.\\/]+)\\?["'])");
+    static const std::regex re(R"(engine\.registerAsset\s*\(\s*\\?["']([\s\w.\\/]+)\\?["'])");
     return re;
 }
 
@@ -78,11 +78,25 @@ const std::regex& ReMdlMaterial() {
 }
 
 bool IsExcludedEditorFile(std::string_view lower) {
-    return EndsWithIgnoreCase(lower, ".pkg") ||
-           EndsWithIgnoreCase(lower, ".mpkg") ||
-           EndsWithIgnoreCase(lower, ".tex-json") ||
-           EndsWithIgnoreCase(lower, ".dxs") ||
-           StartsWithIgnoreCase(lower, "shaders/blobssm");
+    return lower.ends_with(".pkg") ||
+           lower.ends_with(".mpkg") ||
+           lower.ends_with(".tex-json") ||
+           lower.ends_with(".dxs") ||
+           lower.starts_with("shaders/blobssm");
+}
+
+std::optional<std::string> ReadTextFileBounded(
+    const std::filesystem::path& path,
+    uint64_t max_bytes) {
+    std::error_code ec;
+    auto sz = std::filesystem::file_size(path, ec);
+    if (ec || sz == 0 || sz > max_bytes) return std::nullopt;
+    try {
+        auto bytes = ReadFileBytes(path, max_bytes);
+        return std::string(bytes.begin(), bytes.end());
+    } catch (const ConvertError&) {
+        return std::nullopt;
+    }
 }
 
 class SceneDepCrawler {
@@ -130,7 +144,7 @@ public:
             std::vector<CollectedFile> pending;
             for (const auto& [rel, full] : collected_) {
                 std::string lower = AsciiLower(rel);
-                if (EndsWithIgnoreCase(lower, ".json") && scanned_jsons.count(lower) == 0) {
+                if (lower.ends_with(".json") && !scanned_jsons.contains(lower)) {
                     pending.push_back(CollectedFile{rel, full});
                 }
             }
@@ -139,13 +153,10 @@ public:
             std::vector<std::string> discovered;
             for (const auto& item : pending) {
                 scanned_jsons.insert(AsciiLower(item.rel_path));
-                std::error_code ec;
-                auto sz = std::filesystem::file_size(item.full_path, ec);
-                if (ec || sz > 32ULL * 1024ULL * 1024ULL) continue;
-                std::ifstream ifs(item.full_path, std::ios::binary);
-                if (!ifs) continue;
-                std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-                for (std::sregex_iterator it(text.begin(), text.end(), ReRegisterAsset()), end; it != end; ++it) {
+                auto text = ReadTextFileBounded(item.full_path, 32ULL * 1024ULL * 1024ULL);
+                if (!text) continue;
+                for (std::sregex_iterator it(text->begin(), text->end(), ReRegisterAsset()), end;
+                     it != end; ++it) {
                     if (it->size() > 1) {
                         if (auto ref = NormalizeRelativeAssetRef((*it)[1].str())) {
                             discovered.push_back(std::move(*ref));
@@ -194,7 +205,7 @@ private:
         try {
             auto bytes = ReadFileBytes(p, 32ULL * 1024ULL * 1024ULL);
             return ParseJsonLenient(bytes);
-        } catch (...) {
+        } catch (const ConvertError&) {
             return std::nullopt;
         }
     }
@@ -209,7 +220,10 @@ private:
         };
 
         if (auto s = get_str("model")) CrawlModel(*s, 0);
-        if (auto s = get_str("skin")) { CrawlMaterial(*s, 0); AddFile(*s); }
+        if (auto s = get_str("skin")) {
+            CrawlMaterial(*s, 0);
+            AddFile(*s);
+        }
         if (auto s = get_str("particle")) CrawlParticle(*s, 0);
 
         if (auto it = obj.find("dependencies"); it != obj.end() && it->is_array()) {
@@ -320,15 +334,10 @@ private:
                 AddFile(stem + ".mdl");
             }
         } else if (EndsWithIgnoreCase(added->rel_path, ".mdl")) {
-            std::error_code ec;
-            auto sz = std::filesystem::file_size(added->full_path, ec);
-            if (!ec && sz > 0 && sz <= 32ULL * 1024ULL * 1024ULL) {
-                std::ifstream ifs(added->full_path, std::ios::binary);
-                if (ifs) {
-                    std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-                    for (std::sregex_iterator it(raw.begin(), raw.end(), ReMdlMaterial()), end; it != end; ++it) {
-                        CrawlMaterial(it->str(), depth + 1);
-                    }
+            if (auto raw = ReadTextFileBounded(added->full_path, 32ULL * 1024ULL * 1024ULL)) {
+                for (std::sregex_iterator it(raw->begin(), raw->end(), ReMdlMaterial()), end;
+                     it != end; ++it) {
+                    CrawlMaterial(it->str(), depth + 1);
                 }
             }
         }
@@ -478,19 +487,16 @@ private:
         if (!norm || !visited_shaders_.insert(AsciiLower(*norm)).second) return;
         auto added = AddFile(*norm);
         if (!added) return;
-        std::error_code ec;
-        auto sz = std::filesystem::file_size(added->full_path, ec);
-        if (ec || sz == 0 || sz > 8ULL * 1024ULL * 1024ULL) return;
-        std::ifstream ifs(added->full_path, std::ios::binary);
-        if (!ifs) return;
-        std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        auto text = ReadTextFileBounded(added->full_path, 8ULL * 1024ULL * 1024ULL);
+        if (!text) return;
 
         std::string parent_dir;
         if (size_t slash = added->rel_path.rfind('/'); slash != std::string::npos) {
             parent_dir = added->rel_path.substr(0, slash);
         }
 
-        for (std::sregex_iterator it(text.begin(), text.end(), ReInclude()), end; it != end; ++it) {
+        for (std::sregex_iterator it(text->begin(), text->end(), ReInclude()), end;
+             it != end; ++it) {
             if (it->size() <= 1) continue;
             auto inc_norm = NormalizeRelativeAssetRef((*it)[1].str());
             if (!inc_norm) continue;
@@ -564,7 +570,7 @@ std::vector<CollectedFile> CollectAllNonEditorFiles(const std::filesystem::path&
     std::set<std::string> compiled_tex_stems;
     for (const auto& f : all) {
         std::string lower = AsciiLower(f.rel_path);
-        if (EndsWithIgnoreCase(lower, ".tex") && lower.size() > 4) {
+        if (lower.ends_with(".tex") && lower.size() > 4) {
             compiled_tex_stems.insert(lower.substr(0, lower.size() - 4));
         }
     }
@@ -575,7 +581,10 @@ std::vector<CollectedFile> CollectAllNonEditorFiles(const std::filesystem::path&
         bool hidden = false;
         size_t pos = 0;
         while (pos < f.rel_path.size()) {
-            if (f.rel_path[pos] == '.') { hidden = true; break; }
+            if (f.rel_path[pos] == '.') {
+                hidden = true;
+                break;
+            }
             size_t slash = f.rel_path.find('/', pos);
             if (slash == std::string::npos) break;
             pos = slash + 1;
@@ -584,24 +593,25 @@ std::vector<CollectedFile> CollectAllNonEditorFiles(const std::filesystem::path&
 
         std::string lower = AsciiLower(f.rel_path);
         if (IsExcludedEditorFile(lower) ||
-            EndsWithIgnoreCase(lower, ".psd") ||
-            EndsWithIgnoreCase(lower, ".xcf") ||
-            EndsWithIgnoreCase(lower, ".blend") ||
-            EndsWithIgnoreCase(lower, ".fbx") ||
-            EndsWithIgnoreCase(lower, ".3ds") ||
-            EndsWithIgnoreCase(lower, ".dae") ||
-            EndsWithIgnoreCase(lower, ".obj")) {
+            lower.ends_with(".psd") ||
+            lower.ends_with(".xcf") ||
+            lower.ends_with(".blend") ||
+            lower.ends_with(".fbx") ||
+            lower.ends_with(".3ds") ||
+            lower.ends_with(".dae") ||
+            lower.ends_with(".obj")) {
             continue;
         }
-        if (lower.find('/') == std::string::npos && StartsWithIgnoreCase(lower, "preview.")) {
+        if (lower.find('/') == std::string::npos && lower.starts_with("preview.")) {
             continue;
         }
-        if (StartsWithIgnoreCase(lower, "materials/")) {
+        if (lower.starts_with("materials/")) {
             if (size_t dot = lower.rfind('.'); dot != std::string::npos) {
                 std::string_view ext = std::string_view(lower).substr(dot + 1);
                 bool raw_img = (ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "tga" ||
-                                ext == "bmp" || ext == "gif" || ext == "webp" || ext == "tif" || ext == "tiff");
-                if (raw_img && compiled_tex_stems.count(lower.substr(0, dot)) > 0) {
+                                ext == "bmp" || ext == "gif" || ext == "webp" ||
+                                ext == "tif" || ext == "tiff");
+                if (raw_img && compiled_tex_stems.contains(lower.substr(0, dot))) {
                     continue;
                 }
             }
@@ -633,7 +643,9 @@ std::vector<CollectedFile> CollectLooseProjectFiles(
     std::string_view scene_file_rel,
     bool include_all_non_editor) {
     if (!include_all_non_editor) {
-        std::string rel = scene_file_rel.empty() ? std::string("scene.json") : std::string(scene_file_rel);
+        std::string rel = scene_file_rel.empty()
+            ? std::string("scene.json")
+            : std::string(scene_file_rel);
         if (ResolveContainedFile(project_dir, rel).has_value()) {
             auto crawled = CrawlSceneDependencies(project_dir, rel);
             if (!crawled.empty()) return crawled;

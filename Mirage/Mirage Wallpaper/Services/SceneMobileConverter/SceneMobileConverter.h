@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-typedef enum MirageMobileStatus : int32_t {
+typedef enum MirageMobileStatus {
     MIRAGE_MOBILE_OK = 0,
     MIRAGE_MOBILE_CANCELLED = 1,
     MIRAGE_MOBILE_INVALID_PROJECT = 2,
@@ -26,12 +26,12 @@ typedef enum MirageMobileStatus : int32_t {
     MIRAGE_MOBILE_UNSUPPORTED_TEXTURE_LAYOUT = 8,
     MIRAGE_MOBILE_UNSUPPORTED_TEXTURE_FORMAT = 9,
     MIRAGE_MOBILE_WALLPAPER_TOO_LARGE = 10,
-    MIRAGE_MOBILE_IO_ERROR = 11,
+    MIRAGE_MOBILE_IO_ERROR = 11
 } MirageMobileStatus;
 
-typedef enum MirageMobileCompressionMode : int32_t {
+typedef enum MirageMobileCompressionMode {
     MIRAGE_MOBILE_COMPRESSION_HIGH_QUALITY = 0,
-    MIRAGE_MOBILE_COMPRESSION_HIGH_PERFORMANCE = 1,
+    MIRAGE_MOBILE_COMPRESSION_HIGH_PERFORMANCE = 1
 } MirageMobileCompressionMode;
 
 typedef void (*MirageMobileProgressCallback)(double fraction, void* context);

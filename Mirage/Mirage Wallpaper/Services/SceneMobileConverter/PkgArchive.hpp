@@ -39,8 +39,8 @@ public:
 
     const std::filesystem::path& path() const noexcept { return path_; }
     const std::string& magic() const noexcept { return magic_; }
-    bool is_mobile() const noexcept { return magic_.rfind("PKGM", 0) == 0; }
-    std::optional<uint32_t> version_number() const noexcept;
+    bool is_mobile() const noexcept { return magic_.starts_with("PKGM"); }
+    std::optional<uint32_t> VersionNumber() const noexcept;
     const std::vector<PkgIndexEntry>& entries() const noexcept { return entries_; }
 
     const PkgIndexEntry* FindEntry(std::string_view rel_path) const noexcept;
@@ -56,7 +56,7 @@ private:
 
 struct MpkgWriteEntry {
     std::string name;
-    // Either in-memory bytes or a file slice (zero-copy streaming from source pkg / disk / staging).
+    // Either in-memory bytes or a file slice (zero-copy streaming from source pkg or staging).
     bool is_file = false;
     std::vector<uint8_t> memory_data;
     std::filesystem::path file_path;
@@ -92,4 +92,4 @@ uint64_t WriteMpkgArchive(
 
 } // namespace mirage::mobile
 
-#endif /* MIRAGE_SCENE_MOBILE_PKG_ARCHIVE_HPP */
+#endif // MIRAGE_SCENE_MOBILE_PKG_ARCHIVE_HPP

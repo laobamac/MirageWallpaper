@@ -5,6 +5,7 @@
 //
 
 #include "DxtDecoder.hpp"
+
 #include "MobileInternal.hpp"
 
 #include <algorithm>
@@ -51,9 +52,12 @@ void DecodeBc1ColorBlock(
     auto rgb0 = Rgb565ToRgb8(c0);
     auto rgb1 = Rgb565ToRgb8(c1);
 
-    uint8_t palette[4][4];
-    palette[0][0] = rgb0[0]; palette[0][1] = rgb0[1]; palette[0][2] = rgb0[2]; palette[0][3] = 255;
-    palette[1][0] = rgb1[0]; palette[1][1] = rgb1[1]; palette[1][2] = rgb1[2]; palette[1][3] = 255;
+    uint8_t palette[4][4] = {
+        {rgb0[0], rgb0[1], rgb0[2], 255},
+        {rgb1[0], rgb1[1], rgb1[2], 255},
+        {0, 0, 0, 255},
+        {0, 0, 0, 255},
+    };
 
     if (force_four_color || c0 > c1) {
         palette[2][0] = static_cast<uint8_t>((2 * rgb0[0] + rgb1[0] + 1) / 3);

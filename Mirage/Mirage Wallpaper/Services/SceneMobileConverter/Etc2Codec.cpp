@@ -5,6 +5,7 @@
 //
 
 #include "Etc2Codec.hpp"
+
 #include "MobileInternal.hpp"
 
 #include <algorithm>
@@ -63,15 +64,31 @@ inline int32_t SignExt3(uint8_t v) noexcept {
     return (v & 0x04U) ? (static_cast<int32_t>(v) - 8) : static_cast<int32_t>(v);
 }
 
-inline uint8_t Extend4To8(uint8_t v) noexcept { return static_cast<uint8_t>((v << 4) | v); }
-inline uint8_t Extend5To8(uint8_t v) noexcept { return static_cast<uint8_t>((v << 3) | (v >> 2)); }
-inline uint8_t Extend6To8(uint8_t v) noexcept { return static_cast<uint8_t>((v << 2) | (v >> 4)); }
-inline uint8_t Extend7To8(uint8_t v) noexcept { return static_cast<uint8_t>((v << 1) | (v >> 6)); }
+inline uint8_t Extend4To8(uint8_t v) noexcept {
+    return static_cast<uint8_t>((v << 4) | v);
+}
+inline uint8_t Extend5To8(uint8_t v) noexcept {
+    return static_cast<uint8_t>((v << 3) | (v >> 2));
+}
+inline uint8_t Extend6To8(uint8_t v) noexcept {
+    return static_cast<uint8_t>((v << 2) | (v >> 4));
+}
+inline uint8_t Extend7To8(uint8_t v) noexcept {
+    return static_cast<uint8_t>((v << 1) | (v >> 6));
+}
 
-inline uint8_t Quantize4(uint8_t v) noexcept { return static_cast<uint8_t>((static_cast<uint32_t>(v) * 15U + 127U) / 255U); }
-inline uint8_t Quantize5(uint8_t v) noexcept { return static_cast<uint8_t>((static_cast<uint32_t>(v) * 31U + 127U) / 255U); }
-inline uint8_t Quantize6(uint8_t v) noexcept { return static_cast<uint8_t>((static_cast<uint32_t>(v) * 63U + 127U) / 255U); }
-inline uint8_t Quantize7(uint8_t v) noexcept { return static_cast<uint8_t>((static_cast<uint32_t>(v) * 127U + 127U) / 255U); }
+inline uint8_t Quantize4(uint8_t v) noexcept {
+    return static_cast<uint8_t>((static_cast<uint32_t>(v) * 15U + 127U) / 255U);
+}
+inline uint8_t Quantize5(uint8_t v) noexcept {
+    return static_cast<uint8_t>((static_cast<uint32_t>(v) * 31U + 127U) / 255U);
+}
+inline uint8_t Quantize6(uint8_t v) noexcept {
+    return static_cast<uint8_t>((static_cast<uint32_t>(v) * 63U + 127U) / 255U);
+}
+inline uint8_t Quantize7(uint8_t v) noexcept {
+    return static_cast<uint8_t>((static_cast<uint32_t>(v) * 127U + 127U) / 255U);
+}
 
 inline uint32_t SqDiff3(const Rgb3& a, const Rgb3& b) noexcept {
     int32_t dr = static_cast<int32_t>(a[0]) - static_cast<int32_t>(b[0]);
@@ -211,7 +228,12 @@ uint64_t PackPlanarWord(
     return w;
 }
 
-uint64_t PackTWord(const Rgb3& c1, const Rgb3& c2, uint8_t dist_idx, uint16_t msb, uint16_t lsb) noexcept {
+uint64_t PackTWord(
+    const Rgb3& c1,
+    const Rgb3& c2,
+    uint8_t dist_idx,
+    uint16_t msb,
+    uint16_t lsb) noexcept {
     uint8_t r1a = (c1[0] >> 2) & 0x03U;
     uint8_t r1b = c1[0] & 0x03U;
     uint64_t w = (static_cast<uint64_t>(r1a) << 59) |
@@ -234,7 +256,12 @@ uint64_t PackTWord(const Rgb3& c1, const Rgb3& c2, uint8_t dist_idx, uint16_t ms
     return w;
 }
 
-uint64_t PackHWord(const Rgb3& c1, const Rgb3& c2, uint8_t dist_idx, uint16_t msb, uint16_t lsb) noexcept {
+uint64_t PackHWord(
+    const Rgb3& c1,
+    const Rgb3& c2,
+    uint8_t dist_idx,
+    uint16_t msb,
+    uint16_t lsb) noexcept {
     uint8_t g1a = (c1[1] >> 1) & 0x07U;
     uint8_t g1b = c1[1] & 0x01U;
     uint8_t b1a = (c1[2] >> 3) & 0x01U;
@@ -290,7 +317,11 @@ SubblockFit FitSubblock(
         const int32_t deltas[4] = {small, large, -small, -large};
         Rgb3 cands[4];
         for (int k = 0; k < 4; ++k) {
-            cands[k] = {ClampU8(br + deltas[k]), ClampU8(bg + deltas[k]), ClampU8(bb + deltas[k])};
+            cands[k] = {
+                ClampU8(br + deltas[k]),
+                ClampU8(bg + deltas[k]),
+                ClampU8(bb + deltas[k]),
+            };
         }
 
         uint16_t msb_bits = 0;
@@ -307,9 +338,18 @@ SubblockFit FitSubblock(
 
             uint32_t best_code = 0;
             uint32_t best_e = e0;
-            if (e1 < best_e) { best_e = e1; best_code = 1; }
-            if (e2 < best_e) { best_e = e2; best_code = 2; }
-            if (e3 < best_e) { best_e = e3; best_code = 3; }
+            if (e1 < best_e) {
+                best_e = e1;
+                best_code = 1;
+            }
+            if (e2 < best_e) {
+                best_e = e2;
+                best_code = 2;
+            }
+            if (e3 < best_e) {
+                best_e = e3;
+                best_code = 3;
+            }
 
             err += best_e;
             if (err >= best.err) break;
@@ -348,9 +388,12 @@ void SubblockResidual(
         bool lsb = ((fit.lsb >> p) & 1U) != 0;
         int32_t mag = lsb ? l : s;
         int32_t delta = msb ? -mag : mag;
-        out_res[0] += static_cast<int32_t>(rgb[p][0]) - static_cast<int32_t>(ClampU8(base[0] + delta));
-        out_res[1] += static_cast<int32_t>(rgb[p][1]) - static_cast<int32_t>(ClampU8(base[1] + delta));
-        out_res[2] += static_cast<int32_t>(rgb[p][2]) - static_cast<int32_t>(ClampU8(base[2] + delta));
+        out_res[0] += static_cast<int32_t>(rgb[p][0]) -
+                      static_cast<int32_t>(ClampU8(base[0] + delta));
+        out_res[1] += static_cast<int32_t>(rgb[p][1]) -
+                      static_cast<int32_t>(ClampU8(base[1] + delta));
+        out_res[2] += static_cast<int32_t>(rgb[p][2]) -
+                      static_cast<int32_t>(ClampU8(base[2] + delta));
         ++out_count;
     }
 }
@@ -389,9 +432,13 @@ uint64_t EncodeConstantRgbBlock(const Rgb3& c) noexcept {
         return best_px_err;
     };
 
-    uint8_t r5 = Quantize5(c[0]), g5 = Quantize5(c[1]), b5 = Quantize5(c[2]);
-    uint32_t cw_d = 0, code_d = 0;
-    uint32_t diff_err = 16U * fit_uniform({Extend5To8(r5), Extend5To8(g5), Extend5To8(b5)}, cw_d, code_d);
+    uint8_t r5 = Quantize5(c[0]);
+    uint8_t g5 = Quantize5(c[1]);
+    uint8_t b5 = Quantize5(c[2]);
+    uint32_t cw_d = 0;
+    uint32_t code_d = 0;
+    uint32_t diff_err =
+        16U * fit_uniform({Extend5To8(r5), Extend5To8(g5), Extend5To8(b5)}, cw_d, code_d);
     if (diff_err < best_err) {
         uint64_t msb = (code_d & 2U) ? 0xffffULL : 0ULL;
         uint64_t lsb = (code_d & 1U) ? 0xffffULL : 0ULL;
@@ -407,9 +454,13 @@ uint64_t EncodeConstantRgbBlock(const Rgb3& c) noexcept {
         if (best_err == 0) return best_word;
     }
 
-    uint8_t r4 = Quantize4(c[0]), g4 = Quantize4(c[1]), b4 = Quantize4(c[2]);
-    uint32_t cw_i = 0, code_i = 0;
-    uint32_t indiv_err = 16U * fit_uniform({Extend4To8(r4), Extend4To8(g4), Extend4To8(b4)}, cw_i, code_i);
+    uint8_t r4 = Quantize4(c[0]);
+    uint8_t g4 = Quantize4(c[1]);
+    uint8_t b4 = Quantize4(c[2]);
+    uint32_t cw_i = 0;
+    uint32_t code_i = 0;
+    uint32_t indiv_err =
+        16U * fit_uniform({Extend4To8(r4), Extend4To8(g4), Extend4To8(b4)}, cw_i, code_i);
     if (indiv_err < best_err) {
         uint64_t msb = (code_i & 2U) ? 0xffffULL : 0ULL;
         uint64_t lsb = (code_i & 1U) ? 0xffffULL : 0ULL;
@@ -449,9 +500,12 @@ void TryEncodeSubblockModes(
         uint8_t r0 = Quantize5(avg0[0]);
         uint8_t g0 = Quantize5(avg0[1]);
         uint8_t b0 = Quantize5(avg0[2]);
-        int32_t dr = std::clamp(static_cast<int32_t>(Quantize5(avg1[0])) - static_cast<int32_t>(r0), -4, 3);
-        int32_t dg = std::clamp(static_cast<int32_t>(Quantize5(avg1[1])) - static_cast<int32_t>(g0), -4, 3);
-        int32_t db = std::clamp(static_cast<int32_t>(Quantize5(avg1[2])) - static_cast<int32_t>(b0), -4, 3);
+        int32_t dr = std::clamp(
+            static_cast<int32_t>(Quantize5(avg1[0])) - static_cast<int32_t>(r0), -4, 3);
+        int32_t dg = std::clamp(
+            static_cast<int32_t>(Quantize5(avg1[1])) - static_cast<int32_t>(g0), -4, 3);
+        int32_t db = std::clamp(
+            static_cast<int32_t>(Quantize5(avg1[2])) - static_cast<int32_t>(b0), -4, 3);
 
         uint8_t r1 = static_cast<uint8_t>(static_cast<int32_t>(r0) + dr);
         uint8_t g1 = static_cast<uint8_t>(static_cast<int32_t>(g0) + dg);
@@ -463,16 +517,17 @@ void TryEncodeSubblockModes(
         if (f0.err < best_err) {
             SubblockFit f1 = FitSubblock(rgb, sub1_idx, q1, visible_mask, best_err - f0.err);
             if (f1.err < best_err - f0.err) {
-                // Residual-guided 1-step refinement independently per subblock (respecting 3-bit delta).
+                // Residual-guided 1-step refinement per subblock (respecting 3-bit delta).
                 auto refine_sub = [&](const uint8_t* idxs, uint8_t& qr, uint8_t& qg, uint8_t& qb,
                                       int32_t lo_r, int32_t hi_r, int32_t lo_g, int32_t hi_g,
                                       int32_t lo_b, int32_t hi_b, SubblockFit& fit) {
                     if (fit.err <= 32) return;
-                    int32_t res[3], cnt = 0;
+                    int32_t res[3];
+                    int32_t cnt = 0;
                     Rgb3 cur = {Extend5To8(qr), Extend5To8(qg), Extend5To8(qb)};
                     SubblockResidual(rgb, idxs, cur, fit, visible_mask, res, cnt);
                     if (cnt == 0) return;
-                    // Subtract mean residual across RGB so we nudge chromaticity, not gray luminance.
+                    // Subtract mean residual across RGB so we nudge chromaticity, not gray.
                     int32_t lum = (res[0] + res[1] + res[2]) / 3;
                     int32_t thresh = cnt * 3;
                     auto step = [&](int32_t q, int32_t r, int32_t lo, int32_t hi) -> uint8_t {
@@ -489,23 +544,33 @@ void TryEncodeSubblockModes(
                         nb = step(qb, res[2], lo_b, hi_b);
                     }
                     if (nr == qr && ng == qg && nb == qb) return;
-                    SubblockFit cand = FitSubblock(rgb, idxs, {Extend5To8(nr), Extend5To8(ng), Extend5To8(nb)},
-                                                   visible_mask, fit.err);
+                    Rgb3 cand_rgb = {Extend5To8(nr), Extend5To8(ng), Extend5To8(nb)};
+                    SubblockFit cand = FitSubblock(rgb, idxs, cand_rgb, visible_mask, fit.err);
                     if (cand.err < fit.err) {
-                        qr = nr; qg = ng; qb = nb;
+                        qr = nr;
+                        qg = ng;
+                        qb = nb;
                         fit = cand;
                     }
                 };
-                refine_sub(sub0_idx, r0, g0, b0,
-                           std::max<int32_t>(0, static_cast<int32_t>(r1) - 3), std::min<int32_t>(31, static_cast<int32_t>(r1) + 4),
-                           std::max<int32_t>(0, static_cast<int32_t>(g1) - 3), std::min<int32_t>(31, static_cast<int32_t>(g1) + 4),
-                           std::max<int32_t>(0, static_cast<int32_t>(b1) - 3), std::min<int32_t>(31, static_cast<int32_t>(b1) + 4),
-                           f0);
-                refine_sub(sub1_idx, r1, g1, b1,
-                           std::max<int32_t>(0, static_cast<int32_t>(r0) - 4), std::min<int32_t>(31, static_cast<int32_t>(r0) + 3),
-                           std::max<int32_t>(0, static_cast<int32_t>(g0) - 4), std::min<int32_t>(31, static_cast<int32_t>(g0) + 3),
-                           std::max<int32_t>(0, static_cast<int32_t>(b0) - 4), std::min<int32_t>(31, static_cast<int32_t>(b0) + 3),
-                           f1);
+                refine_sub(
+                    sub0_idx, r0, g0, b0,
+                    std::max<int32_t>(0, static_cast<int32_t>(r1) - 3),
+                    std::min<int32_t>(31, static_cast<int32_t>(r1) + 4),
+                    std::max<int32_t>(0, static_cast<int32_t>(g1) - 3),
+                    std::min<int32_t>(31, static_cast<int32_t>(g1) + 4),
+                    std::max<int32_t>(0, static_cast<int32_t>(b1) - 3),
+                    std::min<int32_t>(31, static_cast<int32_t>(b1) + 4),
+                    f0);
+                refine_sub(
+                    sub1_idx, r1, g1, b1,
+                    std::max<int32_t>(0, static_cast<int32_t>(r0) - 4),
+                    std::min<int32_t>(31, static_cast<int32_t>(r0) + 3),
+                    std::max<int32_t>(0, static_cast<int32_t>(g0) - 4),
+                    std::min<int32_t>(31, static_cast<int32_t>(g0) + 3),
+                    std::max<int32_t>(0, static_cast<int32_t>(b0) - 4),
+                    std::min<int32_t>(31, static_cast<int32_t>(b0) + 3),
+                    f1);
 
                 dr = static_cast<int32_t>(r1) - static_cast<int32_t>(r0);
                 dg = static_cast<int32_t>(g1) - static_cast<int32_t>(g0);
@@ -529,7 +594,7 @@ void TryEncodeSubblockModes(
         }
     }
 
-    // 2. Individual mode (4-bit independent bases — shines when subblock delta overflows 3 bits).
+    // 2. Individual mode (4-bit independent bases when subblock delta overflows 3 bits).
     {
         uint8_t r0 = Quantize4(avg0[0]);
         uint8_t g0 = Quantize4(avg0[1]);
@@ -538,15 +603,20 @@ void TryEncodeSubblockModes(
         uint8_t g1 = Quantize4(avg1[1]);
         uint8_t b1 = Quantize4(avg1[2]);
 
-        SubblockFit f0 = FitSubblock(rgb, sub0_idx, {Extend4To8(r0), Extend4To8(g0), Extend4To8(b0)}, visible_mask, best_err);
+        Rgb3 q0 = {Extend4To8(r0), Extend4To8(g0), Extend4To8(b0)};
+        Rgb3 q1 = {Extend4To8(r1), Extend4To8(g1), Extend4To8(b1)};
+        SubblockFit f0 = FitSubblock(rgb, sub0_idx, q0, visible_mask, best_err);
         if (f0.err >= best_err) return;
-        SubblockFit f1 = FitSubblock(rgb, sub1_idx, {Extend4To8(r1), Extend4To8(g1), Extend4To8(b1)}, visible_mask, best_err - f0.err);
+        SubblockFit f1 = FitSubblock(rgb, sub1_idx, q1, visible_mask, best_err - f0.err);
         if (f1.err >= best_err - f0.err) return;
 
-        auto refine_indiv = [&](const uint8_t* idxs, uint8_t& qr, uint8_t& qg, uint8_t& qb, SubblockFit& fit) {
+        auto refine_indiv = [&](const uint8_t* idxs, uint8_t& qr, uint8_t& qg, uint8_t& qb,
+                                SubblockFit& fit) {
             if (fit.err <= 48) return;
-            int32_t res[3], cnt = 0;
-            SubblockResidual(rgb, idxs, {Extend4To8(qr), Extend4To8(qg), Extend4To8(qb)}, fit, visible_mask, res, cnt);
+            int32_t res[3];
+            int32_t cnt = 0;
+            Rgb3 cur = {Extend4To8(qr), Extend4To8(qg), Extend4To8(qb)};
+            SubblockResidual(rgb, idxs, cur, fit, visible_mask, res, cnt);
             if (cnt == 0) return;
             int32_t lum = (res[0] + res[1] + res[2]) / 3;
             int32_t thresh = cnt * 6;
@@ -559,9 +629,12 @@ void TryEncodeSubblockModes(
             uint8_t ng = step4(qg, res[1] - lum);
             uint8_t nb = step4(qb, res[2] - lum);
             if (nr == qr && ng == qg && nb == qb) return;
-            SubblockFit cand = FitSubblock(rgb, idxs, {Extend4To8(nr), Extend4To8(ng), Extend4To8(nb)}, visible_mask, fit.err);
+            Rgb3 cand_rgb = {Extend4To8(nr), Extend4To8(ng), Extend4To8(nb)};
+            SubblockFit cand = FitSubblock(rgb, idxs, cand_rgb, visible_mask, fit.err);
             if (cand.err < fit.err) {
-                qr = nr; qg = ng; qb = nb;
+                qr = nr;
+                qg = ng;
+                qb = nb;
                 fit = cand;
             }
         };
@@ -669,15 +742,15 @@ std::pair<uint64_t, uint32_t> TryEncodePlanar(const RgbBlock& rgb, uint16_t visi
         }
     }
 
-    uint8_t ro = Quantize6(static_cast<uint8_t>(co_f[0] + 0.5f));
-    uint8_t go = Quantize7(static_cast<uint8_t>(co_f[1] + 0.5f));
-    uint8_t bo = Quantize6(static_cast<uint8_t>(co_f[2] + 0.5f));
-    uint8_t rh = Quantize6(static_cast<uint8_t>(ch_f[0] + 0.5f));
-    uint8_t gh = Quantize7(static_cast<uint8_t>(ch_f[1] + 0.5f));
-    uint8_t bh = Quantize6(static_cast<uint8_t>(ch_f[2] + 0.5f));
-    uint8_t rv = Quantize6(static_cast<uint8_t>(cv_f[0] + 0.5f));
-    uint8_t gv = Quantize7(static_cast<uint8_t>(cv_f[1] + 0.5f));
-    uint8_t bv = Quantize6(static_cast<uint8_t>(cv_f[2] + 0.5f));
+    uint8_t ro = Quantize6(static_cast<uint8_t>(std::lround(co_f[0])));
+    uint8_t go = Quantize7(static_cast<uint8_t>(std::lround(co_f[1])));
+    uint8_t bo = Quantize6(static_cast<uint8_t>(std::lround(co_f[2])));
+    uint8_t rh = Quantize6(static_cast<uint8_t>(std::lround(ch_f[0])));
+    uint8_t gh = Quantize7(static_cast<uint8_t>(std::lround(ch_f[1])));
+    uint8_t bh = Quantize6(static_cast<uint8_t>(std::lround(ch_f[2])));
+    uint8_t rv = Quantize6(static_cast<uint8_t>(std::lround(cv_f[0])));
+    uint8_t gv = Quantize7(static_cast<uint8_t>(std::lround(cv_f[1])));
+    uint8_t bv = Quantize6(static_cast<uint8_t>(std::lround(cv_f[2])));
 
     uint64_t word = PackPlanarWord(ro, go, bo, rh, gh, bh, rv, gv, bv);
     int32_t er0 = Extend6To8(ro);
@@ -728,9 +801,18 @@ bool MatchPalette4(
 
         uint32_t best_k = 0;
         uint32_t best_e = e0;
-        if (e1 < best_e) { best_e = e1; best_k = 1; }
-        if (e2 < best_e) { best_e = e2; best_k = 2; }
-        if (e3 < best_e) { best_e = e3; best_k = 3; }
+        if (e1 < best_e) {
+            best_e = e1;
+            best_k = 1;
+        }
+        if (e2 < best_e) {
+            best_e = e2;
+            best_k = 2;
+        }
+        if (e3 < best_e) {
+            best_e = e3;
+            best_k = 3;
+        }
 
         err += best_e;
         if (err >= limit) return false;
@@ -761,16 +843,22 @@ std::pair<uint64_t, uint32_t> TryEncodeTAndH(
     if (max_c[2] - min_c[2] > max_c[axis] - min_c[axis]) axis = 2;
     uint8_t split = static_cast<uint8_t>((static_cast<uint32_t>(min_c[axis]) + max_c[axis]) / 2U);
 
-    uint32_t sum_lo[3] = {0, 0, 0}, cnt_lo = 0;
-    uint32_t sum_hi[3] = {0, 0, 0}, cnt_hi = 0;
+    uint32_t sum_lo[3] = {0, 0, 0};
+    uint32_t cnt_lo = 0;
+    uint32_t sum_hi[3] = {0, 0, 0};
+    uint32_t cnt_hi = 0;
     for (int p = 0; p < 16; ++p) {
         if (!((visible_mask >> p) & 1U)) continue;
         if (rgb[p][axis] <= split) {
             ++cnt_lo;
-            sum_lo[0] += rgb[p][0]; sum_lo[1] += rgb[p][1]; sum_lo[2] += rgb[p][2];
+            sum_lo[0] += rgb[p][0];
+            sum_lo[1] += rgb[p][1];
+            sum_lo[2] += rgb[p][2];
         } else {
             ++cnt_hi;
-            sum_hi[0] += rgb[p][0]; sum_hi[1] += rgb[p][1]; sum_hi[2] += rgb[p][2];
+            sum_hi[0] += rgb[p][0];
+            sum_hi[1] += rgb[p][1];
+            sum_hi[2] += rgb[p][2];
         }
     }
     if (cnt_lo == 0 || cnt_hi == 0) {
@@ -789,16 +877,22 @@ std::pair<uint64_t, uint32_t> TryEncodeTAndH(
     };
 
     // 1 refinement pass of 2-means clustering in full 3D RGB space.
-    uint32_t r_lo[3] = {0, 0, 0}, rc_lo = 0;
-    uint32_t r_hi[3] = {0, 0, 0}, rc_hi = 0;
+    uint32_t r_lo[3] = {0, 0, 0};
+    uint32_t rc_lo = 0;
+    uint32_t r_hi[3] = {0, 0, 0};
+    uint32_t rc_hi = 0;
     for (int p = 0; p < 16; ++p) {
         if (!((visible_mask >> p) & 1U)) continue;
         if (SqDiff3(rgb[p], mean_lo) <= SqDiff3(rgb[p], mean_hi)) {
             ++rc_lo;
-            r_lo[0] += rgb[p][0]; r_lo[1] += rgb[p][1]; r_lo[2] += rgb[p][2];
+            r_lo[0] += rgb[p][0];
+            r_lo[1] += rgb[p][1];
+            r_lo[2] += rgb[p][2];
         } else {
             ++rc_hi;
-            r_hi[0] += rgb[p][0]; r_hi[1] += rgb[p][1]; r_hi[2] += rgb[p][2];
+            r_hi[0] += rgb[p][0];
+            r_hi[1] += rgb[p][1];
+            r_hi[2] += rgb[p][2];
         }
     }
     if (rc_lo > 0 && rc_hi > 0) {
@@ -887,7 +981,11 @@ RgbBlock DecodeSubblocks(uint64_t word, bool flip, const Rgb3& base1, const Rgb3
             bool lsb = ((word >> p) & 1ULL) != 0;
             int32_t mag = kEtc1ModTable[cw][lsb ? 1 : 0];
             int32_t delta = msb ? -mag : mag;
-            out[p] = {ClampU8(base[0] + delta), ClampU8(base[1] + delta), ClampU8(base[2] + delta)};
+            out[p] = {
+                ClampU8(base[0] + delta),
+                ClampU8(base[1] + delta),
+                ClampU8(base[2] + delta),
+            };
         }
     }
     return out;
@@ -1267,7 +1365,8 @@ std::vector<uint8_t> EncodeEtc2Rgba8(
                 }
             }
             uint64_t alpha_word = EncodeEacAlphaBlock(alpha);
-            uint64_t rgb_word = EncodeEtc2RgbBlock(rgb, visible_mask == 0 ? 0xFFFFU : visible_mask);
+            uint64_t rgb_word = EncodeEtc2RgbBlock(
+                rgb, visible_mask == 0 ? 0xFFFFU : visible_mask);
             uint8_t* dst = out.data() + (by * bw + bx) * 16;
             WriteU64BE(dst, alpha_word);
             WriteU64BE(dst + 8, rgb_word);

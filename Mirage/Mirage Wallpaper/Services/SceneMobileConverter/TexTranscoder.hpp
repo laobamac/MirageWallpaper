@@ -120,7 +120,7 @@ struct TexTranscodeResult {
     uint32_t actual_shrink = 1;
     bool lz4_compressed = false;
     std::string skip_reason;
-    std::vector<uint8_t> bytes; // Empty when transcoded == false (caller streams original zero-copy)
+    std::vector<uint8_t> bytes; // Empty when !transcoded (caller streams original zero-copy)
 };
 
 // Transcodes a `.tex` byte buffer for mobile OpenGL ES 3.0.
@@ -148,4 +148,4 @@ DecodedTexImage DecodeTexMip0Rgba(
 
 } // namespace mirage::mobile
 
-#endif /* MIRAGE_SCENE_MOBILE_TEX_TRANSCODER_HPP */
+#endif // MIRAGE_SCENE_MOBILE_TEX_TRANSCODER_HPP

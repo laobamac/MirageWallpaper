@@ -10,7 +10,6 @@
 #include <filesystem>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 namespace mirage::mobile {
@@ -36,4 +35,4 @@ std::vector<CollectedFile> CrawlSceneDependencies(
 
 } // namespace mirage::mobile
 
-#endif /* MIRAGE_SCENE_MOBILE_SCENE_DEPS_HPP */
+#endif // MIRAGE_SCENE_MOBILE_SCENE_DEPS_HPP

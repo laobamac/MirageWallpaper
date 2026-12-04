@@ -10,14 +10,15 @@
 import AVFoundation
 import Foundation
 
-private typealias SceneMobileProgressTrampoline = @convention(c) (Double, UnsafeMutableRawPointer?) -> Void
+private typealias SceneMobileProgressTrampoline =
+    @convention(c) (Double, UnsafeMutableRawPointer?) -> Void
 
 @_silgen_name("MirageSceneMobileExportFlat")
 private func MirageSceneMobileExportFlat(
     _ wallpaperDir: UnsafePointer<CChar>,
     _ renderDir: UnsafePointer<CChar>,
     _ overlayDirs: UnsafePointer<UnsafePointer<CChar>?>?,
-    _ overlayDirCount: Int,
+    _ overlayDirCount: UInt,
     _ outputPath: UnsafePointer<CChar>,
     _ zcompatDir: UnsafePointer<CChar>?,
     _ propertyOverridesJSON: UnsafePointer<CChar>?,
@@ -36,6 +37,7 @@ private func MirageSceneMobileExportFlat(
 private func MirageSceneMobileFreeString(_ value: UnsafeMutablePointer<CChar>?)
 
 enum SceneMobileMPKGExporter {
+    // Must stay synchronized with MirageMobileStatus in SceneMobileConverter.h.
     private static let statusOK: Int32 = 0
     private static let statusCancelled: Int32 = 1
     private static let statusInvalidProject: Int32 = 2
@@ -47,6 +49,7 @@ enum SceneMobileMPKGExporter {
     private static let statusUnsupportedTextureLayout: Int32 = 8
     private static let statusUnsupportedTextureFormat: Int32 = 9
     private static let statusWallpaperTooLarge: Int32 = 10
+    private static let statusIOError: Int32 = 11
 
     private struct PackageEntry {
         let name: String
@@ -91,11 +94,13 @@ enum SceneMobileMPKGExporter {
 
         let progressBox = progress.map(ProgressBox.init)
         let progressContext = progressBox.map { Unmanaged.passUnretained($0).toOpaque() }
-        let progressCallback: SceneMobileProgressTrampoline? = progressBox == nil ? nil : { fraction, ctx in
-            guard let ctx else { return }
-            let box = Unmanaged<ProgressBox>.fromOpaque(ctx).takeUnretainedValue()
-            box.handler(fraction)
-        }
+        let progressCallback: SceneMobileProgressTrampoline? = progressBox == nil
+            ? nil
+            : { fraction, ctx in
+                guard let ctx else { return }
+                let box = Unmanaged<ProgressBox>.fromOpaque(ctx).takeUnretainedValue()
+                box.handler(fraction)
+            }
 
         var detailInt: Int32 = 0
         var errorDetailPtr: UnsafeMutablePointer<CChar>?
@@ -160,7 +165,8 @@ enum SceneMobileMPKGExporter {
         guard let scene = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let general = scene["general"] as? [String: Any],
               let projection = general["orthogonalprojection"] as? [String: Any],
-              let width = projection["width"] as? Int, let height = projection["height"] as? Int else {
+              let width = projection["width"] as? Int,
+              let height = projection["height"] as? Int else {
             throw SceneMobileExportError.invalidProject
         }
         let result = MobileScreenResolution(width: width, height: height)
@@ -168,14 +174,21 @@ enum SceneMobileMPKGExporter {
         return result
     }
 
-    static func automaticDuration(_ wallpaper: WEWallpaper, fps: Int, speed: Double) throws -> Double {
+    static func automaticDuration(
+        _ wallpaper: WEWallpaper,
+        fps: Int,
+        speed: Double
+    ) throws -> Double {
         let fileManager = FileManager.default
         let source = wallpaper.resolvedEntryURL
-        let package = source.pathExtension.lowercased() == "pkg" ? try readPackage(at: source).entries : []
+        let package = source.pathExtension.lowercased() == "pkg"
+            ? try readPackage(at: source).entries
+            : []
         let entries = Dictionary(uniqueKeysWithValues: package.map { ($0.name.lowercased(), $0) })
         let assets = resolveAssetsDirectory()
         let roots = wallpaper.assetOverlayDirectories + [wallpaper.renderDirectory, assets]
-        let staging = fileManager.temporaryDirectory.appending(path: "Mirage-Mobile-Timing-\(UUID().uuidString)")
+        let staging = fileManager.temporaryDirectory
+            .appending(path: "Mirage-Mobile-Timing-\(UUID().uuidString)")
         try fileManager.createDirectory(at: staging, withIntermediateDirectories: true)
         defer { try? fileManager.removeItem(at: staging) }
 
@@ -185,22 +198,30 @@ enum SceneMobileMPKGExporter {
             let candidates: [String]
             if suffix == "tex" {
                 candidates = name.hasPrefix("materials/") ? [name] : [name, "materials/\(name)"]
-            } else if ["json", "mp4", "mov", "m4v"].contains(suffix) { candidates = [name] }
-            else { candidates = ["materials/\(name).tex"] }
+            } else if ["json", "mp4", "mov", "m4v"].contains(suffix) {
+                candidates = [name]
+            } else {
+                candidates = ["materials/\(name).tex"]
+            }
             for candidate in candidates {
                 if let entry = entries[candidate.lowercased()] {
                     return .init(url: source, offset: entry.absoluteOffset, size: entry.size)
                 }
                 for root in roots {
                     if let file = containedFile(candidate, in: root),
-                       let values = try? file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
-                       values.isRegularFile == true, let size = values.fileSize, size >= 0 {
+                       let values = try? file.resourceValues(
+                           forKeys: [.fileSizeKey, .isRegularFileKey]
+                       ),
+                       values.isRegularFile == true,
+                       let size = values.fileSize,
+                       size >= 0 {
                         return .init(url: file, offset: 0, size: UInt64(size))
                     }
                 }
             }
             return nil
         }
+
         func copy(_ asset: SceneMobileTiming.TextureSource, suffix: String) throws -> URL {
             let input = try FileHandle(forReadingFrom: asset.url)
             defer { try? input.close() }
@@ -218,18 +239,26 @@ enum SceneMobileMPKGExporter {
             }
             return destination
         }
-        var loops: [Double] = [], oneShots: [Double] = []
+
+        var loops: [Double] = []
+        var oneShots: [Double] = []
         var cameraDuration = 0.0
         func inspectVideo(_ url: URL) {
             let duration = CMTimeGetSeconds(AVURLAsset(url: url).duration)
-            if duration.isFinite, duration > 0 { loops.append(duration) }
+            if duration.isFinite, duration > 0 {
+                loops.append(duration)
+            }
         }
-        var pending = [wallpaper.project.file], visited = Set<String>()
+
+        var pending = [wallpaper.project.file]
+        var visited = Set<String>()
         var inspected = Set<SceneMobileTiming.TextureSource>()
         while !pending.isEmpty, visited.count < 2048 {
             let name = pending.removeLast()
-            guard visited.insert(name.lowercased()).inserted, let asset = resolve(name),
-                  asset.size <= 512 * 1024 * 1024, inspected.insert(asset).inserted else { continue }
+            guard visited.insert(name.lowercased()).inserted,
+                  let asset = resolve(name),
+                  asset.size <= 512 * 1024 * 1024,
+                  inspected.insert(asset).inserted else { continue }
             let suffix = (name as NSString).pathExtension.lowercased()
             if suffix == "json", asset.size <= 8 * 1024 * 1024 {
                 let handle = try FileHandle(forReadingFrom: asset.url)
@@ -238,11 +267,14 @@ enum SceneMobileMPKGExporter {
                 let data = try readExactly(Int(asset.size), from: handle)
                 guard let json = try? JSONSerialization.jsonObject(with: data) else { continue }
                 let summary = SceneMobileTiming.summary(of: json)
-                loops += summary.loops; oneShots += summary.oneShots
+                loops += summary.loops
+                oneShots += summary.oneShots
                 cameraDuration += summary.cameraDuration
                 pending += summary.references.sorted()
             } else if ["mp4", "mov", "m4v"].contains(suffix) {
-                let url = asset.offset == 0 && asset.url != source ? asset.url : try copy(asset, suffix: suffix)
+                let url = asset.offset == 0 && asset.url != source
+                    ? asset.url
+                    : try copy(asset, suffix: suffix)
                 inspectVideo(url)
                 if url != asset.url { try? fileManager.removeItem(at: url) }
             } else if let timing = try? SceneMobileTiming.textureTiming(asset, in: staging) {
@@ -254,7 +286,9 @@ enum SceneMobileMPKGExporter {
             }
         }
         if cameraDuration > 0 { loops.append(cameraDuration) }
-        return SceneMobileTiming.duration(loops: loops, oneShots: oneShots, fps: fps, speed: speed)
+        return SceneMobileTiming.duration(
+            loops: loops, oneShots: oneShots, fps: fps, speed: speed
+        )
     }
 
     private static func resolveAssetsDirectory() -> URL {
@@ -269,7 +303,8 @@ enum SceneMobileMPKGExporter {
     private static func resolveZCompatShadersDirectory() -> URL? {
         let dir = resolveAssetsDirectory().appending(path: "zcompat/scene/shaders")
         var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else {
+        guard FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir),
+              isDir.boolValue else {
             return nil
         }
         return dir
@@ -297,19 +332,24 @@ enum SceneMobileMPKGExporter {
             return SceneMobileExportError.unsupportedTextureFormat(detailInt, detail)
         case statusWallpaperTooLarge:
             return SceneMobileExportError.wallpaperTooLarge
+        case statusIOError:
+            return SceneMobileExportError.toolFailed(detail.isEmpty ? "I/O error" : detail)
         default:
             return SceneMobileExportError.toolFailed(detail.isEmpty ? "status \(status)" : detail)
         }
     }
 
-    private static func withOptionalCString<R>(_ string: String?, _ body: (UnsafePointer<CChar>?) -> R) -> R {
+    private static func withOptionalCString<R>(
+        _ string: String?,
+        _ body: (UnsafePointer<CChar>?) -> R
+    ) -> R {
         guard let string else { return body(nil) }
         return string.withCString { body($0) }
     }
 
     private static func withCStringArray<R>(
         _ strings: [String],
-        _ body: (UnsafePointer<UnsafePointer<CChar>?>?, Int) -> R
+        _ body: (UnsafePointer<UnsafePointer<CChar>?>?, UInt) -> R
     ) -> R {
         guard !strings.isEmpty else { return body(nil, 0) }
         let duplicated = strings.map { strdup($0) }
@@ -318,11 +358,13 @@ enum SceneMobileMPKGExporter {
         }
         let constPtrs: [UnsafePointer<CChar>?] = duplicated.map { $0.map { UnsafePointer($0) } }
         return constPtrs.withUnsafeBufferPointer { buffer in
-            body(buffer.baseAddress, buffer.count)
+            body(buffer.baseAddress, UInt(buffer.count))
         }
     }
 
-    private static func readPackage(at url: URL) throws -> (version: String, entries: [PackageEntry]) {
+    private static func readPackage(
+        at url: URL
+    ) throws -> (version: String, entries: [PackageEntry]) {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
@@ -344,8 +386,11 @@ enum SceneMobileMPKGExporter {
         var foldedNames = Set<String>()
         for _ in 0..<count {
             let nameLength = Int(try readUInt32(from: handle))
-            guard (1...1024).contains(nameLength),
-                  let name = String(data: try readExactly(nameLength, from: handle), encoding: .utf8),
+            guard (1...1024).contains(nameLength) else {
+                throw SceneMobileExportError.invalidPackage
+            }
+            let nameData = try readExactly(nameLength, from: handle)
+            guard let name = String(data: nameData, encoding: .utf8),
                   isSafeEntryName(name),
                   foldedNames.insert(name.lowercased()).inserted else {
                 throw SceneMobileExportError.invalidPackage
@@ -376,7 +421,10 @@ enum SceneMobileMPKGExporter {
         return (version, entries)
     }
 
-    private static func readPackageEntry(_ entry: PackageEntry, from packageURL: URL) throws -> Data {
+    private static func readPackageEntry(
+        _ entry: PackageEntry,
+        from packageURL: URL
+    ) throws -> Data {
         guard entry.size <= UInt64(Int.max) else {
             throw SceneMobileExportError.wallpaperTooLarge
         }
@@ -393,7 +441,10 @@ enum SceneMobileMPKGExporter {
     private static func containedFile(_ name: String, in directory: URL) -> URL? {
         guard isSafeEntryName(name) else { return nil }
         let root = directory.standardizedFileURL.resolvingSymlinksInPath()
-        let candidate = directory.appending(path: name).standardizedFileURL.resolvingSymlinksInPath()
+        let candidate = directory
+            .appending(path: name)
+            .standardizedFileURL
+            .resolvingSymlinksInPath()
         let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
         guard candidate.path.hasPrefix(prefix),
               FileManager.default.fileExists(atPath: candidate.path) else { return nil }
@@ -418,7 +469,6 @@ enum SceneMobileMPKGExporter {
 
 enum SceneMobileExportError: LocalizedError {
     case unsupportedWallpaperType(WallpaperKind)
-    case scenePresetNotSupported
     case invalidProject
     case unsafeProjectPath
     case invalidPackage
@@ -434,8 +484,6 @@ enum SceneMobileExportError: LocalizedError {
         switch self {
         case .unsupportedWallpaperType(let kind):
             return L("暂不支持将%@壁纸转换到移动设备。", kind.displayName)
-        case .scenePresetNotSupported:
-            return L("暂不支持直接转换场景预设，请发送基础场景壁纸。")
         case .invalidProject:
             return L("场景壁纸的 project.json 无效。")
         case .unsafeProjectPath:

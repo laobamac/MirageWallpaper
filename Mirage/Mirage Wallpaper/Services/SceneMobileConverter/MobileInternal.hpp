@@ -9,7 +9,9 @@
 
 #include "SceneMobileConverter.h"
 
-#include <atomic>
+#include <unistd.h>
+
+#include <bit>
 #include <cctype>
 #include <cerrno>
 #include <cstdint>
@@ -23,7 +25,6 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <unistd.h>
 #include <vector>
 
 namespace mirage::mobile {
@@ -117,29 +118,29 @@ inline bool IsSafeEntryName(std::string_view name) {
     return true;
 }
 
-// Normalizes Windows/relative archive paths safely without allowing traversal above root.
-// Returns std::nullopt if the path attempts to escape via `..` or contains NUL or is empty.
-inline std::optional<std::string> NormalizeSafeArchivePath(std::string_view raw) {
-    if (raw.empty()) return std::nullopt;
-    std::string replaced;
-    replaced.reserve(raw.size());
-    for (char c : raw) {
+inline std::optional<std::string> NormalizeArchivePathImpl(
+    std::string_view raw,
+    bool trim_ascii,
+    bool collapse_parent) {
+    std::string normalized = trim_ascii ? TrimAscii(raw) : std::string(raw);
+    if (normalized.empty()) return std::nullopt;
+    for (char& c : normalized) {
         if (c == '\0') return std::nullopt;
-        replaced.push_back(c == '\\' ? '/' : c);
+        if (c == '\\') c = '/';
     }
-    if (!replaced.empty() && replaced.front() == '/') return std::nullopt;
+    if (normalized.front() == '/') return std::nullopt;
 
     std::vector<std::string_view> parts;
     size_t start = 0;
-    while (start <= replaced.size()) {
-        size_t slash = replaced.find('/', start);
+    while (start <= normalized.size()) {
+        size_t slash = normalized.find('/', start);
         std::string_view seg = (slash == std::string::npos)
-            ? std::string_view(replaced).substr(start)
-            : std::string_view(replaced).substr(start, slash - start);
+            ? std::string_view(normalized).substr(start)
+            : std::string_view(normalized).substr(start, slash - start);
         if (seg == "..") {
-            return std::nullopt;
-        }
-        if (!seg.empty() && seg != ".") {
+            if (!collapse_parent || parts.empty()) return std::nullopt;
+            parts.pop_back();
+        } else if (!seg.empty() && seg != ".") {
             parts.push_back(seg);
         }
         if (slash == std::string::npos) break;
@@ -156,41 +157,16 @@ inline std::optional<std::string> NormalizeSafeArchivePath(std::string_view raw)
     return out;
 }
 
+// Normalizes Windows/relative archive paths safely without allowing traversal above root.
+// Returns std::nullopt if the path attempts to escape via `..` or contains NUL or is empty.
+inline std::optional<std::string> NormalizeSafeArchivePath(std::string_view raw) {
+    return NormalizeArchivePathImpl(raw, false, false);
+}
+
 // Permissive relative-path normalization for internal shader/asset references (collapses `.` and
 // internal `a/../b`, still rejects escaping root or NUL).
 inline std::optional<std::string> NormalizeRelativeAssetRef(std::string_view raw) {
-    std::string trimmed = TrimAscii(raw);
-    if (trimmed.empty()) return std::nullopt;
-    for (char& c : trimmed) {
-        if (c == '\0') return std::nullopt;
-        if (c == '\\') c = '/';
-    }
-    if (!trimmed.empty() && trimmed.front() == '/') return std::nullopt;
-
-    std::vector<std::string_view> parts;
-    size_t start = 0;
-    while (start <= trimmed.size()) {
-        size_t slash = trimmed.find('/', start);
-        std::string_view seg = (slash == std::string::npos)
-            ? std::string_view(trimmed).substr(start)
-            : std::string_view(trimmed).substr(start, slash - start);
-        if (seg == "..") {
-            if (parts.empty()) return std::nullopt;
-            parts.pop_back();
-        } else if (!seg.empty() && seg != ".") {
-            parts.push_back(seg);
-        }
-        if (slash == std::string::npos) break;
-        start = slash + 1;
-    }
-    if (parts.empty()) return std::nullopt;
-    std::string out;
-    for (size_t i = 0; i < parts.size(); ++i) {
-        if (i > 0) out.push_back('/');
-        out.append(parts[i]);
-    }
-    if (!IsSafeEntryName(out)) return std::nullopt;
-    return out;
+    return NormalizeArchivePathImpl(raw, true, true);
 }
 
 inline std::optional<std::filesystem::path> CanonicalPath(const std::filesystem::path& p) {
@@ -219,8 +195,7 @@ inline std::optional<std::filesystem::path> ResolveContainedFile(
     if (!root_str.empty() && root_str.back() != '/') {
         root_str.push_back('/');
     }
-    if (cand_str.size() <= root_str.size() ||
-        cand_str.compare(0, root_str.size(), root_str) != 0) {
+    if (cand_str.size() <= root_str.size() || !cand_str.starts_with(root_str)) {
         return std::nullopt;
     }
 
@@ -240,7 +215,9 @@ inline std::vector<uint8_t> ReadFileBytes(
         throw ConvertError(MIRAGE_MOBILE_IO_ERROR, "cannot stat file: " + path.string());
     }
     if (fsize > max_bytes) {
-        throw ConvertError(MIRAGE_MOBILE_WALLPAPER_TOO_LARGE, "file exceeds size limit: " + path.string());
+        throw ConvertError(
+            MIRAGE_MOBILE_WALLPAPER_TOO_LARGE,
+            "file exceeds size limit: " + path.string());
     }
     std::ifstream ifs(path, std::ios::binary);
     if (!ifs) {
@@ -290,7 +267,8 @@ private:
 
 // Little-endian helpers
 inline uint16_t ReadU16LE(const uint8_t* p) noexcept {
-    return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
+    return static_cast<uint16_t>(
+        static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8));
 }
 
 inline uint32_t ReadU32LE(const uint8_t* p) noexcept {
@@ -301,17 +279,11 @@ inline uint32_t ReadU32LE(const uint8_t* p) noexcept {
 }
 
 inline int32_t ReadI32LE(const uint8_t* p) noexcept {
-    uint32_t u = ReadU32LE(p);
-    int32_t v = 0;
-    std::memcpy(&v, &u, sizeof(v));
-    return v;
+    return std::bit_cast<int32_t>(ReadU32LE(p));
 }
 
 inline float ReadF32LE(const uint8_t* p) noexcept {
-    uint32_t u = ReadU32LE(p);
-    float f = 0.0f;
-    std::memcpy(&f, &u, sizeof(f));
-    return f;
+    return std::bit_cast<float>(ReadU32LE(p));
 }
 
 inline uint64_t ReadU64LE(const uint8_t* p) noexcept {
@@ -349,15 +321,11 @@ inline void AppendU32LE(std::vector<uint8_t>& out, uint32_t v) {
 }
 
 inline void AppendI32LE(std::vector<uint8_t>& out, int32_t v) {
-    uint32_t u = 0;
-    std::memcpy(&u, &v, sizeof(u));
-    AppendU32LE(out, u);
+    AppendU32LE(out, std::bit_cast<uint32_t>(v));
 }
 
 inline void AppendF32LE(std::vector<uint8_t>& out, float f) {
-    uint32_t u = 0;
-    std::memcpy(&u, &f, sizeof(u));
-    AppendU32LE(out, u);
+    AppendU32LE(out, std::bit_cast<uint32_t>(f));
 }
 
 inline void AppendStamp9(std::vector<uint8_t>& out, const char stamp[8]) {
@@ -367,4 +335,4 @@ inline void AppendStamp9(std::vector<uint8_t>& out, const char stamp[8]) {
 
 } // namespace mirage::mobile
 
-#endif /* MIRAGE_SCENE_MOBILE_INTERNAL_HPP */
+#endif // MIRAGE_SCENE_MOBILE_INTERNAL_HPP

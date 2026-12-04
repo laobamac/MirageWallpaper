@@ -5,15 +5,18 @@
 //
 
 #include "TexTranscoder.hpp"
+
 #include "DxtDecoder.hpp"
 #include "Etc2Codec.hpp"
 #include "Lz4Codec.hpp"
 #include "MobileInternal.hpp"
 
 #include <Accelerate/Accelerate.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <memory>
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Weverything"
@@ -28,7 +31,12 @@ namespace {
 
 constexpr uint64_t kMaxRgbaImageBytes = 512ULL * 1024ULL * 1024ULL;
 
-uint32_t ReadMagic9(const uint8_t* bytes, size_t len, size_t& cursor, const char prefix[4], const std::string& label) {
+uint32_t ReadMagic9(
+    const uint8_t* bytes,
+    size_t len,
+    size_t& cursor,
+    const char prefix[4],
+    const std::string& label) {
     if (cursor + 9 > len) {
         throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
     }
@@ -92,9 +100,14 @@ enum class SniffedContainer {
 // where free_image_format is declared as -1 even though the mip payload is an embedded image/video.
 SniffedContainer SniffEmbeddedContainer(const uint8_t* data, size_t size) noexcept {
     if (!data || size < 4) return SniffedContainer::None;
-    if (size >= 8 && std::memcmp(data, "\x89PNG\r\n\x1a\n", 8) == 0) return SniffedContainer::Image;
-    if (size >= 3 && data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff) return SniffedContainer::Image;
-    if (size >= 6 && (std::memcmp(data, "GIF87a", 6) == 0 || std::memcmp(data, "GIF89a", 6) == 0)) {
+    if (size >= 8 && std::memcmp(data, "\x89PNG\r\n\x1a\n", 8) == 0) {
+        return SniffedContainer::Image;
+    }
+    if (size >= 3 && data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff) {
+        return SniffedContainer::Image;
+    }
+    if (size >= 6 &&
+        (std::memcmp(data, "GIF87a", 6) == 0 || std::memcmp(data, "GIF89a", 6) == 0)) {
         return SniffedContainer::Image;
     }
     if (size >= 2 && data[0] == 'B' && data[1] == 'M') return SniffedContainer::Image;
@@ -161,10 +174,12 @@ std::vector<uint8_t> ResizeRgbaBilinearFallback(
             int32_t x1 = std::min<int32_t>(x0 + 1, static_cast<int32_t>(src_w) - 1);
             x0 = std::clamp<int32_t>(x0, 0, static_cast<int32_t>(src_w) - 1);
 
-            const uint8_t* p00 = src + (static_cast<size_t>(y0) * src_w + static_cast<size_t>(x0)) * 4;
-            const uint8_t* p10 = src + (static_cast<size_t>(y0) * src_w + static_cast<size_t>(x1)) * 4;
-            const uint8_t* p01 = src + (static_cast<size_t>(y1) * src_w + static_cast<size_t>(x0)) * 4;
-            const uint8_t* p11 = src + (static_cast<size_t>(y1) * src_w + static_cast<size_t>(x1)) * 4;
+            size_t row0 = static_cast<size_t>(y0) * src_w;
+            size_t row1 = static_cast<size_t>(y1) * src_w;
+            const uint8_t* p00 = src + (row0 + static_cast<size_t>(x0)) * 4;
+            const uint8_t* p10 = src + (row0 + static_cast<size_t>(x1)) * 4;
+            const uint8_t* p01 = src + (row1 + static_cast<size_t>(x0)) * 4;
+            const uint8_t* p11 = src + (row1 + static_cast<size_t>(x1)) * 4;
             uint8_t* dst = out.data() + (static_cast<size_t>(y) * dst_w + x) * 4;
 
             float w00 = (1.0f - wx) * (1.0f - wy);
@@ -173,7 +188,7 @@ std::vector<uint8_t> ResizeRgbaBilinearFallback(
             float w11 = wx * wy;
             for (int c = 0; c < 4; ++c) {
                 float v = p00[c] * w00 + p10[c] * w10 + p01[c] * w01 + p11[c] * w11;
-                dst[c] = static_cast<uint8_t>(std::clamp(static_cast<int>(v + 0.5f), 0, 255));
+                dst[c] = static_cast<uint8_t>(std::clamp(std::lround(v), 0L, 255L));
             }
         }
     }
@@ -315,7 +330,8 @@ DecodedTexImage DecodeSingleMipRgba(
     const uint8_t* raw_ptr = mip.data.data();
     size_t raw_size = mip.data.size();
     if (mip.is_lz4) {
-        decompressed = Lz4DecompressBlock(mip.data.data(), mip.data.size(), mip.uncompressed_size, label);
+        decompressed = Lz4DecompressBlock(
+            mip.data.data(), mip.data.size(), mip.uncompressed_size, label);
         raw_ptr = decompressed.data();
         raw_size = decompressed.size();
     }
@@ -330,28 +346,23 @@ DecodedTexImage DecodeSingleMipRgba(
         if (raw_size > static_cast<size_t>(std::numeric_limits<int>::max())) {
             throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
         }
-        int iw = 0, ih = 0, comp = 0;
-        stbi_uc* pixels = stbi_load_from_memory(
-            raw_ptr,
-            static_cast<int>(raw_size),
-            &iw,
-            &ih,
-            &comp,
-            4);
+        int iw = 0;
+        int ih = 0;
+        int comp = 0;
+        std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels(
+            stbi_load_from_memory(raw_ptr, static_cast<int>(raw_size), &iw, &ih, &comp, 4),
+            &stbi_image_free);
         if (!pixels || iw <= 0 || ih <= 0) {
-            if (pixels) stbi_image_free(pixels);
             throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
         }
         uint64_t byte_count = static_cast<uint64_t>(iw) * static_cast<uint64_t>(ih) * 4ULL;
         if (byte_count > kMaxRgbaImageBytes) {
-            stbi_image_free(pixels);
             throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
         }
         DecodedTexImage res;
         res.width = static_cast<uint32_t>(iw);
         res.height = static_cast<uint32_t>(ih);
-        res.rgba.assign(pixels, pixels + static_cast<size_t>(byte_count));
-        stbi_image_free(pixels);
+        res.rgba.assign(pixels.get(), pixels.get() + static_cast<size_t>(byte_count));
         return res;
     }
 
@@ -406,80 +417,74 @@ DecodedTexImage DecodeSingleMipRgba(
     return DecodedTexImage{mip.width, mip.height, std::move(rgba)};
 }
 
-} // namespace
-
-TexHeader TexFile::ParseHeader(const uint8_t* bytes, size_t size, const std::string& label) {
-    size_t cursor = 0;
+TexHeader ParseHeaderAt(
+    const uint8_t* data,
+    size_t size,
+    size_t& cursor,
+    const std::string& label) {
     TexHeader hdr;
-    hdr.texv_version = ReadMagic9(bytes, size, cursor, "TEXV", label);
+    hdr.texv_version = ReadMagic9(data, size, cursor, "TEXV", label);
     if (hdr.texv_version < 1 || hdr.texv_version > 5) {
         throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
     }
-    hdr.texi_version = ReadMagic9(bytes, size, cursor, "TEXI", label);
+    hdr.texi_version = ReadMagic9(data, size, cursor, "TEXI", label);
     if (hdr.texi_version != 1) {
         throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
     }
-    hdr.format_raw = ReadU32(bytes, size, cursor, label);
-    hdr.flags = ReadU32(bytes, size, cursor, label);
-    hdr.texture_width = ReadU32(bytes, size, cursor, label);
-    hdr.texture_height = ReadU32(bytes, size, cursor, label);
-    hdr.image_width = ReadU32(bytes, size, cursor, label);
-    hdr.image_height = ReadU32(bytes, size, cursor, label);
+    hdr.format_raw = ReadU32(data, size, cursor, label);
+    hdr.flags = ReadU32(data, size, cursor, label);
+    hdr.texture_width = ReadU32(data, size, cursor, label);
+    hdr.texture_height = ReadU32(data, size, cursor, label);
+    hdr.image_width = ReadU32(data, size, cursor, label);
+    hdr.image_height = ReadU32(data, size, cursor, label);
     if (hdr.flags & kTexFlagIs3D) {
-        hdr.depth = ReadU32(bytes, size, cursor, label);
+        hdr.depth = ReadU32(data, size, cursor, label);
     }
-    hdr.unk_int0 = ReadU32(bytes, size, cursor, label);
+    hdr.unk_int0 = ReadU32(data, size, cursor, label);
     return hdr;
 }
 
-TexFile TexFile::FromBytes(const uint8_t* bytes, size_t size, const std::string& label) {
-    if (!bytes || size < 18) {
+} // namespace
+
+TexHeader TexFile::ParseHeader(const uint8_t* data, size_t size, const std::string& label) {
+    if (!data || size < 18) {
+        throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
+    }
+    size_t cursor = 0;
+    return ParseHeaderAt(data, size, cursor, label);
+}
+
+TexFile TexFile::FromBytes(const uint8_t* data, size_t size, const std::string& label) {
+    if (!data || size < 18) {
         throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
     }
     size_t cursor = 0;
     TexFile tex;
-    tex.header.texv_version = ReadMagic9(bytes, size, cursor, "TEXV", label);
-    if (tex.header.texv_version < 1 || tex.header.texv_version > 5) {
-        throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
-    }
-    tex.header.texi_version = ReadMagic9(bytes, size, cursor, "TEXI", label);
-    if (tex.header.texi_version != 1) {
-        throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
-    }
-    tex.header.format_raw = ReadU32(bytes, size, cursor, label);
-    tex.header.flags = ReadU32(bytes, size, cursor, label);
-    tex.header.texture_width = ReadU32(bytes, size, cursor, label);
-    tex.header.texture_height = ReadU32(bytes, size, cursor, label);
-    tex.header.image_width = ReadU32(bytes, size, cursor, label);
-    tex.header.image_height = ReadU32(bytes, size, cursor, label);
-    if (tex.header.flags & kTexFlagIs3D) {
-        tex.header.depth = ReadU32(bytes, size, cursor, label);
-    }
-    tex.header.unk_int0 = ReadU32(bytes, size, cursor, label);
+    tex.header = ParseHeaderAt(data, size, cursor, label);
 
-    tex.texb_version = ReadMagic9(bytes, size, cursor, "TEXB", label);
+    tex.texb_version = ReadMagic9(data, size, cursor, "TEXB", label);
     if (tex.texb_version < 1 || tex.texb_version > 4) {
         throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
     }
-    uint32_t image_count = ReadU32(bytes, size, cursor, label);
+    uint32_t image_count = ReadU32(data, size, cursor, label);
     if (image_count > 4096) {
         throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
     }
-    tex.free_image_format = (tex.texb_version >= 3) ? ReadI32(bytes, size, cursor, label) : -1;
-    uint32_t param_count = (tex.texb_version >= 4) ? ReadU32(bytes, size, cursor, label) : 0;
+    tex.free_image_format = (tex.texb_version >= 3) ? ReadI32(data, size, cursor, label) : -1;
+    uint32_t param_count = (tex.texb_version >= 4) ? ReadU32(data, size, cursor, label) : 0;
     if (param_count > 4096) {
         throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
     }
     for (uint32_t p = 0; p < param_count; ++p) {
-        (void)ReadU32(bytes, size, cursor, label);
-        (void)ReadU32(bytes, size, cursor, label);
-        (void)ReadU32(bytes, size, cursor, label);
-        SkipCString(bytes, size, cursor, label);
+        (void)ReadU32(data, size, cursor, label);
+        (void)ReadU32(data, size, cursor, label);
+        (void)ReadU32(data, size, cursor, label);
+        SkipCString(data, size, cursor, label);
     }
 
     tex.images.reserve(image_count);
     for (uint32_t img_i = 0; img_i < image_count; ++img_i) {
-        uint32_t mip_count = ReadU32(bytes, size, cursor, label);
+        uint32_t mip_count = ReadU32(data, size, cursor, label);
         if (mip_count == 0 || mip_count > 64) {
             throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
         }
@@ -487,23 +492,23 @@ TexFile TexFile::FromBytes(const uint8_t* bytes, size_t size, const std::string&
         img.mips.reserve(mip_count);
         for (uint32_t m = 0; m < mip_count; ++m) {
             TexMip mip;
-            mip.width = ReadU32(bytes, size, cursor, label);
-            mip.height = ReadU32(bytes, size, cursor, label);
+            mip.width = ReadU32(data, size, cursor, label);
+            mip.height = ReadU32(data, size, cursor, label);
             if (mip.width == 0 || mip.height == 0) {
                 throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
             }
             if (tex.header.flags & kTexFlagIs3D) {
-                mip.depth = ReadU32(bytes, size, cursor, label);
+                mip.depth = ReadU32(data, size, cursor, label);
             }
             if (tex.texb_version >= 2) {
-                mip.is_lz4 = ReadU32(bytes, size, cursor, label) != 0;
-                mip.uncompressed_size = ReadU32(bytes, size, cursor, label);
+                mip.is_lz4 = ReadU32(data, size, cursor, label) != 0;
+                mip.uncompressed_size = ReadU32(data, size, cursor, label);
             }
-            uint32_t byte_count = ReadU32(bytes, size, cursor, label);
+            uint32_t byte_count = ReadU32(data, size, cursor, label);
             if (cursor + byte_count > size || byte_count == 0) {
                 throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
             }
-            mip.data.assign(bytes + cursor, bytes + cursor + byte_count);
+            mip.data.assign(data + cursor, data + cursor + byte_count);
             cursor += byte_count;
             img.mips.push_back(std::move(mip));
         }
@@ -511,26 +516,26 @@ TexFile TexFile::FromBytes(const uint8_t* bytes, size_t size, const std::string&
     }
 
     if (tex.header.flags & kTexFlagIsGif) {
-        if (cursor + 9 <= size && std::memcmp(bytes + cursor, "TEXS", 4) != 0) {
+        if (cursor + 9 <= size && std::memcmp(data + cursor, "TEXS", 4) != 0) {
             const uint8_t needle[4] = {'T', 'E', 'X', 'S'};
-            const uint8_t* found = std::search(bytes + cursor, bytes + size, needle, needle + 4);
-            if (found != bytes + size) {
-                cursor = static_cast<size_t>(found - bytes);
+            const uint8_t* found = std::search(data + cursor, data + size, needle, needle + 4);
+            if (found != data + size) {
+                cursor = static_cast<size_t>(found - data);
             }
         }
-        uint32_t texs_ver = ReadMagic9(bytes, size, cursor, "TEXS", label);
+        uint32_t texs_ver = ReadMagic9(data, size, cursor, "TEXS", label);
         if (texs_ver < 1 || texs_ver > 3) {
             throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
         }
-        uint32_t frame_count = ReadU32(bytes, size, cursor, label);
+        uint32_t frame_count = ReadU32(data, size, cursor, label);
         if (frame_count > 1000000) {
             throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
         }
         TexSpriteSection sp;
         sp.version = texs_ver;
         if (texs_ver >= 3) {
-            sp.gif_width = ReadU32(bytes, size, cursor, label);
-            sp.gif_height = ReadU32(bytes, size, cursor, label);
+            sp.gif_width = ReadU32(data, size, cursor, label);
+            sp.gif_height = ReadU32(data, size, cursor, label);
         } else {
             sp.gif_width = tex.header.image_width;
             sp.gif_height = tex.header.image_height;
@@ -538,22 +543,22 @@ TexFile TexFile::FromBytes(const uint8_t* bytes, size_t size, const std::string&
         sp.frames.reserve(frame_count);
         for (uint32_t f = 0; f < frame_count; ++f) {
             TexSpriteFrame fr;
-            fr.image_id = ReadU32(bytes, size, cursor, label);
-            fr.frametime = ReadF32(bytes, size, cursor, label);
+            fr.image_id = ReadU32(data, size, cursor, label);
+            fr.frametime = ReadF32(data, size, cursor, label);
             if (texs_ver == 1) {
-                fr.x = static_cast<float>(ReadI32(bytes, size, cursor, label));
-                fr.y = static_cast<float>(ReadI32(bytes, size, cursor, label));
-                fr.width = static_cast<float>(ReadI32(bytes, size, cursor, label));
-                fr.width_y = static_cast<float>(ReadI32(bytes, size, cursor, label));
-                fr.height_x = static_cast<float>(ReadI32(bytes, size, cursor, label));
-                fr.height = static_cast<float>(ReadI32(bytes, size, cursor, label));
+                fr.x = static_cast<float>(ReadI32(data, size, cursor, label));
+                fr.y = static_cast<float>(ReadI32(data, size, cursor, label));
+                fr.width = static_cast<float>(ReadI32(data, size, cursor, label));
+                fr.width_y = static_cast<float>(ReadI32(data, size, cursor, label));
+                fr.height_x = static_cast<float>(ReadI32(data, size, cursor, label));
+                fr.height = static_cast<float>(ReadI32(data, size, cursor, label));
             } else {
-                fr.x = ReadF32(bytes, size, cursor, label);
-                fr.y = ReadF32(bytes, size, cursor, label);
-                fr.width = ReadF32(bytes, size, cursor, label);
-                fr.width_y = ReadF32(bytes, size, cursor, label);
-                fr.height_x = ReadF32(bytes, size, cursor, label);
-                fr.height = ReadF32(bytes, size, cursor, label);
+                fr.x = ReadF32(data, size, cursor, label);
+                fr.y = ReadF32(data, size, cursor, label);
+                fr.width = ReadF32(data, size, cursor, label);
+                fr.width_y = ReadF32(data, size, cursor, label);
+                fr.height_x = ReadF32(data, size, cursor, label);
+                fr.height = ReadF32(data, size, cursor, label);
             }
             sp.frames.push_back(fr);
         }
@@ -640,8 +645,10 @@ DecodedTexImage DecodeTexMip0Rgba(
             tex.header.texture_height > tex.header.image_height) {
             uint64_t tw = std::max<uint32_t>(tex.header.texture_width, 1);
             uint64_t th = std::max<uint32_t>(tex.header.texture_height, 1);
-            uint32_t est_w = static_cast<uint32_t>(std::max<uint64_t>((static_cast<uint64_t>(res.width) * tex.header.image_width) / tw, 1));
-            uint32_t est_h = static_cast<uint32_t>(std::max<uint64_t>((static_cast<uint64_t>(res.height) * tex.header.image_height) / th, 1));
+            uint32_t est_w = static_cast<uint32_t>(std::max<uint64_t>(
+                (static_cast<uint64_t>(res.width) * tex.header.image_width) / tw, 1ULL));
+            uint32_t est_h = static_cast<uint32_t>(std::max<uint64_t>(
+                (static_cast<uint64_t>(res.height) * tex.header.image_height) / th, 1ULL));
             cw = std::min(est_w, res.width);
             ch = std::min(est_h, res.height);
         } else if (res.width > tex.header.image_width || res.height > tex.header.image_height) {
@@ -760,12 +767,14 @@ TexTranscodeResult TranscodeTexBytesForMobile(
             auto padded = PadRgbaForBlockCompression(frame_rgba.data(), shrunk_w, shrunk_h);
             mip_w = static_cast<uint32_t>(padded.width);
             mip_h = static_cast<uint32_t>(padded.height);
-            raw_encoded = EncodeEtc2Rgba8(padded.ptr, padded.width, padded.height, opts.inner_threads, opts.cancel_flag);
+            raw_encoded = EncodeEtc2Rgba8(
+                padded.ptr, padded.width, padded.height, opts.inner_threads, opts.cancel_flag);
         } else if (fmt_out == TexFormat::Etc2Rgb8) {
             auto padded = PadRgbaForBlockCompression(frame_rgba.data(), shrunk_w, shrunk_h);
             mip_w = static_cast<uint32_t>(padded.width);
             mip_h = static_cast<uint32_t>(padded.height);
-            raw_encoded = EncodeEtc2Rgb8(padded.ptr, padded.width, padded.height, opts.inner_threads, opts.cancel_flag);
+            raw_encoded = EncodeEtc2Rgb8(
+                padded.ptr, padded.width, padded.height, opts.inner_threads, opts.cancel_flag);
         } else {
             raw_encoded = std::move(frame_rgba);
         }
@@ -774,10 +783,12 @@ TexTranscodeResult TranscodeTexBytesForMobile(
         // Exact TEXI0001 virtual texture_width / texture_height calculation.
         if (idx == 0 && use_etc2 && !has_sprites) {
             if (actual_shrink > 1) {
-                final_tex_w = static_cast<uint32_t>(
-                    (static_cast<float>(mip_w) * static_cast<float>(orig_img_w)) / static_cast<float>(shrunk_w));
-                final_tex_h = static_cast<uint32_t>(
-                    (static_cast<float>(mip_h) * static_cast<float>(orig_img_h)) / static_cast<float>(shrunk_h));
+                float scale_w =
+                    static_cast<float>(orig_img_w) / static_cast<float>(shrunk_w);
+                float scale_h =
+                    static_cast<float>(orig_img_h) / static_cast<float>(shrunk_h);
+                final_tex_w = static_cast<uint32_t>(static_cast<float>(mip_w) * scale_w);
+                final_tex_h = static_cast<uint32_t>(static_cast<float>(mip_h) * scale_h);
             } else {
                 final_tex_w = mip_w;
                 final_tex_h = mip_h;
@@ -824,12 +835,12 @@ TexTranscodeResult TranscodeTexBytesForMobile(
         if (frame_shrink > 1 && mips.size() > 1 && !opts.pixel_art) {
             for (size_t mi = 1; mi < mips.size(); ++mi) {
                 const TexMip& cand = mips[mi];
+                uint64_t bw_denom = std::max<uint32_t>(base_mip.width, 1U);
+                uint64_t bh_denom = std::max<uint32_t>(base_mip.height, 1U);
                 uint32_t cw = static_cast<uint32_t>(std::max<uint64_t>(
-                    (static_cast<uint64_t>(base_active_w) * cand.width) / std::max<uint32_t>(base_mip.width, 1U),
-                    1ULL));
+                    (static_cast<uint64_t>(base_active_w) * cand.width) / bw_denom, 1ULL));
                 uint32_t ch = static_cast<uint32_t>(std::max<uint64_t>(
-                    (static_cast<uint64_t>(base_active_h) * cand.height) / std::max<uint32_t>(base_mip.height, 1U),
-                    1ULL));
+                    (static_cast<uint64_t>(base_active_h) * cand.height) / bh_denom, 1ULL));
                 if (cw >= target_w && ch >= target_h &&
                     cw <= chosen_crop_w && ch <= chosen_crop_h &&
                     cw <= cand.width && ch <= cand.height) {
@@ -841,7 +852,8 @@ TexTranscodeResult TranscodeTexBytesForMobile(
         }
 
         bool is_embedded_video = false;
-        DecodedTexImage dec = DecodeSingleMipRgba(tex, mips[chosen_mip_idx], label, &is_embedded_video);
+        DecodedTexImage dec = DecodeSingleMipRgba(
+            tex, mips[chosen_mip_idx], label, &is_embedded_video);
         if (is_embedded_video) {
             return skip("video_texture");
         }
@@ -925,7 +937,8 @@ TexTranscodeResult TranscodeTexBytesForMobile(
     if (two_pass_opacity) {
         target_fmt = all_opaque ? TexFormat::Etc2Rgb8 : TexFormat::Etc2Rgba8;
         for (size_t idx = 0; idx < prepared.size(); ++idx) {
-            encode_and_store_frame(idx, prepared[idx].w, prepared[idx].h, prepared[idx].rgba, target_fmt);
+            encode_and_store_frame(
+                idx, prepared[idx].w, prepared[idx].h, prepared[idx].rgba, target_fmt);
         }
         std::vector<PreparedFrame>().swap(prepared);
     }

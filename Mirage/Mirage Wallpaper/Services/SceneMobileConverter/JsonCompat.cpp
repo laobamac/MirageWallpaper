@@ -43,7 +43,7 @@ std::string SanitizeJsonCpp(std::string_view src) {
             while (i < src.size() && src[i] != '\n') ++i;
         } else if (c == '/' && i + 1 < src.size() && src[i + 1] == '*') {
             i += 2;
-            while (i + 1 < src.size() && !(src[i] == '*' && src[i + 1] == '/')) ++i;
+            while (i + 1 < src.size() && (src[i] != '*' || src[i + 1] != '/')) ++i;
             i = std::min(i + 2, src.size());
         } else {
             no_comments.push_back(c);
@@ -172,7 +172,7 @@ std::string FormatJsonCppF64(double f) {
         return res;
     }
     if (exp >= 0 && exp < 8) {
-        size_t int_len = static_cast<size_t>(exp + 1);
+        size_t int_len = static_cast<size_t>(exp) + 1;
         std::string_view int_part = std::string_view(digits).substr(0, int_len);
         std::string_view frac_part = trim_trailing_zeros(std::string_view(digits).substr(int_len));
         std::string res = sign;

@@ -15,17 +15,14 @@
 #include "ShaderRewriter.hpp"
 #include "TexTranscoder.hpp"
 
-#include <atomic>
 #include <chrono>
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <map>
-#include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 using namespace mirage::mobile;
@@ -111,16 +108,22 @@ std::vector<uint8_t> MakeMinimal1x1Png() {
     return std::vector<uint8_t>(std::begin(kPng), std::end(kPng));
 }
 
+std::vector<uint8_t> BytesFromText(std::string_view text) {
+    return std::vector<uint8_t>(text.begin(), text.end());
+}
+
 void WriteBytes(const std::filesystem::path& p, const std::vector<uint8_t>& data) {
     std::filesystem::create_directories(p.parent_path());
     std::ofstream ofs(p, std::ios::binary);
     CHECK(ofs.good());
-    ofs.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    ofs.write(
+        reinterpret_cast<const char*>(data.data()),
+        static_cast<std::streamsize>(data.size()));
     CHECK(ofs.good());
 }
 
 void WriteText(const std::filesystem::path& p, std::string_view text) {
-    WriteBytes(p, std::vector<uint8_t>(text.begin(), text.end()));
+    WriteBytes(p, BytesFromText(text));
 }
 
 void WriteRawPkg(
@@ -155,21 +158,24 @@ void TestJsonCompat() {
                       "}";
     auto parsed = ParseJsonLenient(raw);
     CHECK(parsed.has_value());
-    CHECK((*parsed)["url"] == "https://example.com//keep/*this*/,}");
-    CHECK((*parsed)["items"][0] == "a");
-    CHECK((*parsed)["items"][1] == "b");
-    CHECK((*parsed)["escaped"] == "quote\"inside,//still string");
+    const Json& parsed_doc = parsed.value();
+    CHECK(parsed_doc["url"] == "https://example.com//keep/*this*/,}");
+    CHECK(parsed_doc["items"][0] == "a");
+    CHECK(parsed_doc["items"][1] == "b");
+    CHECK(parsed_doc["escaped"] == "quote\"inside,//still string");
 
     auto doc = ParseJsonLenient(R"({
         "title": "Test",
         "tags": ["Landscape"],
-        "long_arr": ["sounds/very_long_utf8_filename_exceeding_seventy_four_bytes_threshold_here.mp3"],
+        "long_arr": [
+            "sounds/very_long_utf8_filename_exceeding_seventy_four_bytes_threshold_here.mp3"
+        ],
         "empty_obj": {},
         "empty_arr": [],
         "general": { "texturereduction": 2, "zoom": 1.0, "width": 1080 }
     })");
     CHECK(doc.has_value());
-    std::string styled = ToJsonCppStyledString(*doc);
+    std::string styled = ToJsonCppStyledString(doc.value());
     std::string expected =
         "{\r\n"
         "\t\"empty_arr\" : [],\r\n"
@@ -228,7 +234,7 @@ void TestLz4CodecAndBombs() {
     // Decompression bomb guard: rejects > 256x expansion ratio and > 512 MiB.
     bool bomb_rejected = false;
     try {
-        (void)Lz4DecompressBlock(comp.data(), 10, 10 * 300, "bomb");
+        (void)Lz4DecompressBlock(comp.data(), size_t{10}, size_t{10} * 300, "bomb");
     } catch (const ConvertError& e) {
         bomb_rejected = (e.status() == MIRAGE_MOBILE_INVALID_TEXTURE);
     }
@@ -239,9 +245,12 @@ void TestDxtDecoders() {
     uint8_t raw[16] = {};
     raw[0] = 200;
     raw[1] = 50;
-    raw[8] = 0x00; raw[9] = 0xf8; // pure red
-    raw[10] = 0x1f; raw[11] = 0x00; // pure blue
-    raw[12] = 0x00; raw[13] = 0x55; // row 0 = 0, row 1 = 1
+    raw[8] = 0x00;
+    raw[9] = 0xf8; // pure red
+    raw[10] = 0x1f;
+    raw[11] = 0x00; // pure blue
+    raw[12] = 0x00;
+    raw[13] = 0x55; // row 0 = 0, row 1 = 1
     auto rgba = DecodeBc3(raw, sizeof(raw), 4, 4, "bc3");
     CHECK(rgba[0] == 255 && rgba[1] == 0 && rgba[2] == 0 && rgba[3] == 200);
     CHECK(rgba[16] == 0 && rgba[17] == 0 && rgba[18] == 255 && rgba[19] == 200);
@@ -269,19 +278,30 @@ void TestEtc2QualityAndDeterminism() {
                 bool line = (std::abs((dx * 3 - dy * 2) % 41) <= 1) ||
                             (std::abs((dx + dy * 2) % 53) <= 1);
                 if (dx > 400 && dy < 100) {
-                    r = (dx * 17) & 255; g = (dy * 31) & 255; b = 200; a = 0;
+                    r = (dx * 17) & 255;
+                    g = (dy * 31) & 255;
+                    b = 200;
+                    a = 0;
                 } else if (line) {
-                    r = 25; g = 20; b = 35; a = 255;
+                    r = 25;
+                    g = 20;
+                    b = 35;
+                    a = 255;
                 } else {
-                    r = 245; g = 210; b = 195; a = 255;
+                    r = 245;
+                    g = 210;
+                    b = 195;
+                    a = 255;
                 }
             } else if (x < 512 && y >= 512) {
-                double v1 = std::sin(x * 0.23) * std::cos(y * 0.19);
-                double v2 = std::sin((x + y) * 0.47);
+                double fx = static_cast<double>(x);
+                double fy = static_cast<double>(y);
+                double v1 = std::sin(fx * 0.23) * std::cos(fy * 0.19);
+                double v2 = std::sin((fx + fy) * 0.47);
                 r = static_cast<int>(127 + 90 * v1 + 35 * v2);
-                g = static_cast<int>(127 + 80 * std::cos(x * 0.17 - y * 0.29) + 40 * v2);
-                b = static_cast<int>(127 + 100 * std::sin(y * 0.31) - 25 * v1);
-                a = static_cast<int>(128 + 127 * std::sin(x * 0.11 + y * 0.13));
+                g = static_cast<int>(127 + 80 * std::cos(fx * 0.17 - fy * 0.29) + 40 * v2);
+                b = static_cast<int>(127 + 100 * std::sin(fy * 0.31) - 25 * v1);
+                a = static_cast<int>(128 + 127 * std::sin(fx * 0.11 + fy * 0.13));
             } else {
                 bool edge = ((x + y) % 19) < 7;
                 r = edge ? 240 : 18;
@@ -320,8 +340,9 @@ void TestEtc2QualityAndDeterminism() {
             ++vis_px;
         }
     }
-    double psnr_vis = 10.0 * std::log10((255.0 * 255.0) / (mse_vis / (vis_px * 3.0)));
-    double psnr_a = 10.0 * std::log10((255.0 * 255.0) / (mse_a / (kW * kH)));
+    double vis_channels = static_cast<double>(vis_px) * 3.0;
+    double psnr_vis = 10.0 * std::log10((255.0 * 255.0) / (mse_vis / vis_channels));
+    double psnr_a = 10.0 * std::log10((255.0 * 255.0) / (mse_a / static_cast<double>(kW * kH)));
     double ms_st = std::chrono::duration<double, std::milli>(t1 - t0).count();
     double ms_mt = std::chrono::duration<double, std::milli>(t2 - t1).count();
     std::cout << "[ETC2 1024x1024] 1T=" << ms_st << " ms | 4T=" << ms_mt
@@ -329,8 +350,8 @@ void TestEtc2QualityAndDeterminism() {
     CHECK(psnr_vis > 36.4);
     CHECK(psnr_a > 47.0);
 
-    // 2. Alpha-aware boundary test: a block with 8 solid red opaque pixels and 8 transparent green garbage pixels
-    //    must reconstruct the visible red pixels cleanly without green bleeding.
+    // 2. Alpha-aware boundary test: 8 solid red opaque pixels and 8 transparent green garbage
+    //    pixels must reconstruct the visible red pixels cleanly without green bleeding.
     std::array<std::array<uint8_t, 3>, 16> rgb{};
     uint16_t mask = 0;
     for (int p = 0; p < 16; ++p) {
@@ -344,15 +365,16 @@ void TestEtc2QualityAndDeterminism() {
     uint64_t w = EncodeEtc2RgbBlock(rgb, mask);
     auto out_rgb = DecodeEtc2RgbBlock(w);
     for (int p = 0; p < 8; ++p) {
-        CHECK(std::abs(int(out_rgb[p][0]) - 220) <= 3);
-        CHECK(std::abs(int(out_rgb[p][1]) - 40) <= 3);
-        CHECK(std::abs(int(out_rgb[p][2]) - 30) <= 3);
+        CHECK(std::abs(static_cast<int>(out_rgb[p][0]) - 220) <= 3);
+        CHECK(std::abs(static_cast<int>(out_rgb[p][1]) - 40) <= 3);
+        CHECK(std::abs(static_cast<int>(out_rgb[p][2]) - 30) <= 3);
     }
 }
 
 void TestTexTranscoder() {
-    // 1. Virtual vs physical dimensions on non-multiple-of-4 shrink (500x300 / 2 -> 250x150 -> padded 252x152).
-    auto raw = MakeRawTex(TexFormat::Rgba8888, kTexFlagClearOnMobile, 500, 300, 500, 300, MakeSolidRgba(500, 300));
+    // 1. Virtual vs physical dimensions on non-multiple-of-4 shrink (500x300 / 2 -> 252x152).
+    auto raw = MakeRawTex(
+        TexFormat::Rgba8888, kTexFlagClearOnMobile, 500, 300, 500, 300, MakeSolidRgba(500, 300));
     TexTranscodeOptions opts;
     opts.force_etc2 = true;
     opts.shrink = 2;
@@ -377,56 +399,82 @@ void TestTexTranscoder() {
     sp.gif_width = 500;
     sp.gif_height = 300;
     sp.frames.push_back(TexSpriteFrame{0, 0.08f, 100.0f, 50.0f, 200.0f, 0.0f, 0.0f, 120.0f});
-    auto sp_raw = MakeRawTex(TexFormat::Rgba8888, kTexFlagIsGif, 500, 300, 500, 300, MakeSolidRgba(500, 300), sp);
+    auto sp_raw = MakeRawTex(
+        TexFormat::Rgba8888, kTexFlagIsGif, 500, 300, 500, 300, MakeSolidRgba(500, 300), sp);
     auto sp_res = TranscodeTexBytesForMobile(sp_raw.data(), sp_raw.size(), "sprite.tex", opts);
     auto sp_out = TexFile::FromBytes(sp_res.bytes.data(), sp_res.bytes.size(), "sprite_out.tex");
     CHECK(sp_out.header.texture_width == 500 && sp_out.header.texture_height == 300);
     CHECK(sp_out.sprites.has_value());
-    CHECK(sp_out.sprites->gif_width == 500 && sp_out.sprites->gif_height == 300);
-    CHECK(std::fabs(sp_out.sprites->frames[0].x - 50.0f) < 1e-4f);
-    CHECK(std::fabs(sp_out.sprites->frames[0].y - 25.0f) < 1e-4f);
-    CHECK(std::fabs(sp_out.sprites->frames[0].width - 100.0f) < 1e-4f);
-    CHECK(std::fabs(sp_out.sprites->frames[0].height - 60.0f) < 1e-4f);
+    const auto& out_sprites = sp_out.sprites.value();
+    CHECK(out_sprites.gif_width == 500 && out_sprites.gif_height == 300);
+    CHECK(std::fabs(out_sprites.frames[0].x - 50.0f) < 1e-4f);
+    CHECK(std::fabs(out_sprites.frames[0].y - 25.0f) < 1e-4f);
+    CHECK(std::fabs(out_sprites.frames[0].width - 100.0f) < 1e-4f);
+    CHECK(std::fabs(out_sprites.frames[0].height - 60.0f) < 1e-4f);
 
     // 3. Magic-byte sniffing: fif == -1 with embedded PNG bytes decodes cleanly!
-    auto png_tex = MakeRawTex(TexFormat::Rgba8888, 0, 1, 1, 1, 1, MakeMinimal1x1Png(), std::nullopt, -1);
+    auto png_tex = MakeRawTex(
+        TexFormat::Rgba8888, 0, 1, 1, 1, 1, MakeMinimal1x1Png(), std::nullopt, -1);
     TexTranscodeOptions hq_opts;
     hq_opts.force_etc2 = false;
     hq_opts.shrink = 1;
-    auto png_res = TranscodeTexBytesForMobile(png_tex.data(), png_tex.size(), "embedded_png.tex", hq_opts);
+    auto png_res = TranscodeTexBytesForMobile(
+        png_tex.data(), png_tex.size(), "embedded_png.tex", hq_opts);
     CHECK(png_res.transcoded);
-    auto png_parsed = TexFile::FromBytes(png_res.bytes.data(), png_res.bytes.size(), "embedded_png_out.tex");
+    auto png_parsed = TexFile::FromBytes(
+        png_res.bytes.data(), png_res.bytes.size(), "embedded_png_out.tex");
     CHECK(png_parsed.header.format_raw == static_cast<uint32_t>(TexFormat::Rgba8888));
     CHECK(png_parsed.images[0].mips[0].data.size() == 4);
 
     // 4. Magic-byte sniffing: embedded MP4 video without 0x20 flag passes through untouched!
-    std::vector<uint8_t> fake_mp4 = {0, 0, 0, 24, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 0, 0};
+    std::vector<uint8_t> fake_mp4 = {
+        0, 0, 0, 24, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 0, 0,
+    };
     auto vid_tex = MakeRawTex(TexFormat::Rgba8888, 0, 64, 64, 64, 64, fake_mp4, std::nullopt, -1);
     auto vid_res = TranscodeTexBytesForMobile(vid_tex.data(), vid_tex.size(), "vid.tex", opts);
     CHECK(!vid_res.transcoded);
     CHECK(vid_res.skip_reason == "video_texture");
 
     // 5. Skip rules: RG88, R8, HDR floats, 3D LUT, existing ETC2.
-    auto mask_tex = MakeRawTex(TexFormat::Rg88, 0, 32, 32, 32, 32, std::vector<uint8_t>(32 * 32 * 2, 128));
-    CHECK(!TranscodeTexBytesForMobile(mask_tex.data(), mask_tex.size(), "mask.tex", opts).transcoded);
-    auto hdr_tex = MakeRawTex(TexFormat::Rgba16161616f, 0, 8, 8, 8, 8, std::vector<uint8_t>(8 * 8 * 8, 0));
+    auto mask_tex = MakeRawTex(
+        TexFormat::Rg88, 0, 32, 32, 32, 32, std::vector<uint8_t>(size_t{32} * 32 * 2, 128));
+    CHECK(!TranscodeTexBytesForMobile(
+        mask_tex.data(), mask_tex.size(), "mask.tex", opts).transcoded);
+    auto hdr_tex = MakeRawTex(
+        TexFormat::Rgba16161616f, 0, 8, 8, 8, 8, std::vector<uint8_t>(size_t{8} * 8 * 8, 0));
     CHECK(!TranscodeTexBytesForMobile(hdr_tex.data(), hdr_tex.size(), "hdr.tex", opts).transcoded);
-    auto lut_tex = MakeRawTex(TexFormat::Rgba8888, kTexFlagIs3D, 4, 4, 4, 4, std::vector<uint8_t>(4 * 4 * 4 * 4, 0), std::nullopt, -1, 4);
+    auto lut_tex = MakeRawTex(
+        TexFormat::Rgba8888,
+        kTexFlagIs3D,
+        4, 4, 4, 4,
+        std::vector<uint8_t>(size_t{4} * 4 * 4 * 4, 0),
+        std::nullopt,
+        -1,
+        4);
     CHECK(!TranscodeTexBytesForMobile(lut_tex.data(), lut_tex.size(), "lut.tex", opts).transcoded);
 
-    // 6. Existing mipmap reuse on 2x shrink: mip1 is solid blue, mip0 is red -> reusing mip1 gives blue!
-    std::vector<uint8_t> red256(256 * 256 * 4, 0);
-    for (size_t i = 0; i < red256.size(); i += 4) { red256[i] = 255; red256[i + 3] = 255; }
-    std::vector<uint8_t> blue128(128 * 128 * 4, 0);
-    for (size_t i = 0; i < blue128.size(); i += 4) { blue128[i + 2] = 255; blue128[i + 3] = 255; }
+    // 6. Existing mipmap reuse on 2x shrink: mip1 is solid blue, mip0 is red -> reusing mip1!
+    std::vector<uint8_t> red256(size_t{256} * 256 * 4, 0);
+    for (size_t i = 0; i < red256.size(); i += 4) {
+        red256[i] = 255;
+        red256[i + 3] = 255;
+    }
+    std::vector<uint8_t> blue128(size_t{128} * 128 * 4, 0);
+    for (size_t i = 0; i < blue128.size(); i += 4) {
+        blue128[i + 2] = 255;
+        blue128[i + 3] = 255;
+    }
     TexMip m1{128, 128, std::nullopt, false, static_cast<uint32_t>(blue128.size()), blue128};
-    auto multi_tex = MakeRawTex(TexFormat::Rgba8888, 0, 256, 256, 256, 256, red256, std::nullopt, -1, std::nullopt, m1);
+    auto multi_tex = MakeRawTex(
+        TexFormat::Rgba8888, 0, 256, 256, 256, 256, red256, std::nullopt, -1, std::nullopt, m1);
     TexTranscodeOptions reuse_opts;
     reuse_opts.force_etc2 = false;
     reuse_opts.shrink = 2;
     reuse_opts.pixel_art = false;
-    auto reuse_res = TranscodeTexBytesForMobile(multi_tex.data(), multi_tex.size(), "multi.tex", reuse_opts);
-    auto reuse_parsed = TexFile::FromBytes(reuse_res.bytes.data(), reuse_res.bytes.size(), "multi_out.tex");
+    auto reuse_res = TranscodeTexBytesForMobile(
+        multi_tex.data(), multi_tex.size(), "multi.tex", reuse_opts);
+    auto reuse_parsed = TexFile::FromBytes(
+        reuse_res.bytes.data(), reuse_res.bytes.size(), "multi_out.tex");
     CHECK((reuse_parsed.header.flags & kTexFlagNoMipmaps) == 0); // had 2 mips originally
     auto reuse_dec = DecodeTexMip0Rgba(reuse_parsed, 0, false, "multi_out.tex");
     CHECK(reuse_dec.width == 128 && reuse_dec.height == 128);
@@ -455,7 +503,8 @@ void main() {
 })GLSL";
     auto [out, changed] = RewriteShaderForMobile("shaders/effects/test.frag", src, 0);
     CHECK(changed);
-    CHECK(out.find("uniform sampler2D g_Texture0;\r\n#include \"common_blur.h\"") != std::string::npos);
+    CHECK(out.find("uniform sampler2D g_Texture0;\r\n#include \"common_blur.h\"") !=
+          std::string::npos);
     CHECK(out.find("#define FOO 1\r\n") != std::string::npos);
     CHECK(out.find("// 1 sample comment stays intact\r\n") != std::string::npos);
     CHECK(out.find("float _deprFn_0(") != std::string::npos);
@@ -468,15 +517,20 @@ void main() {
     CHECK(out.find("float eps = 1e-5 + 2.0;") != std::string::npos);
     CHECK(out.find("float v = arr[0] + 3.0;") != std::string::npos);
     CHECK(out.find("for (float i = 0.0; i < sampleCount; ++i)") != std::string::npos);
-    CHECK(out.find("mix(_sample.rgb,BlendScreen(_sample.rgb,vec3(1.0, 0.0, 0.0)),0.5)") != std::string::npos);
+    CHECK(out.find("mix(_sample.rgb,BlendScreen(_sample.rgb,vec3(1.0, 0.0, 0.0)),0.5)") !=
+          std::string::npos);
 
     // 2. Non-byte-0 common_blur.h must NOT relocate g_Texture0.
-    std::string non_byte0 = "\n#include \"common_blur.h\"\nuniform sampler2D g_Texture0; // {\"hidden\":true}\nvoid main() {}\n";
-    auto [nb_out, _] = RewriteShaderForMobile("shaders/effects/godrays_gaussian.frag", non_byte0, 0);
+    std::string non_byte0 =
+        "\n#include \"common_blur.h\"\n"
+        "uniform sampler2D g_Texture0; // {\"hidden\":true}\n"
+        "void main() {}\n";
+    auto [nb_out, _] = RewriteShaderForMobile(
+        "shaders/effects/godrays_gaussian.frag", non_byte0, 0);
     CHECK(nb_out.find("uniform sampler2D g_Texture0; // {\"hidden\":true}") != std::string::npos);
     CHECK(nb_out.rfind("uniform sampler2D g_Texture0;\r\n", 0) != 0);
 
-    // 3. Stem patches: xray.vert clean single semicolon, blend, perspective, skew, shift_hue, foliagesway.
+    // 3. Stem patches: xray.vert single semicolon, blend, perspective, skew, shift_hue.
     std::string xray_vert =
         "uniform mat4 g_ModelViewProjectionMatrixInverse;\n"
         "void main() {\n"
@@ -490,7 +544,7 @@ void main() {
     CHECK(xv_out.find(";;") == std::string::npos);
     CHECK(xv_out.find("v_PointerUV.xy *= 0.5;") != std::string::npos);
 
-    // 4. zcompat workshop overrides (2078835426 & 2084198056 maximumprojectid + real repo assets dir).
+    // 4. zcompat workshop overrides (2078835426 & 2084198056 maximumprojectid + repo assets dir).
     auto [zc1, zc1_ch] = RewriteShaderForMobile(
         "shaders/workshop/2078835426/effects/pixelate.frag", "// stub", 2500000000ULL);
     CHECK(zc1_ch && zc1.find("v_PixelCoord") != std::string::npos);
@@ -498,13 +552,19 @@ void main() {
         "shaders/workshop/2084198056/effects/Simple_Audio_Bars.frag", "// stub", 2000000000ULL);
     CHECK(zc2_ch && zc2.find("u_AudioSpectrumLeft") != std::string::npos);
     auto [zc3, _zc3] = RewriteShaderForMobile(
-        "shaders/workshop/2084198056/effects/Simple_Audio_Bars.frag", "void main() { float a = 1; }", 3000000000ULL);
+        "shaders/workshop/2084198056/effects/Simple_Audio_Bars.frag",
+        "void main() { float a = 1; }",
+        3000000000ULL);
     CHECK(zc3.find("u_AudioSpectrumLeft") == std::string::npos);
     CHECK(zc3.find("float a = 1.0;") != std::string::npos);
-    std::filesystem::path repo_zcompat = std::filesystem::current_path() / "assets/zcompat/scene/shaders";
+    std::filesystem::path repo_zcompat =
+        std::filesystem::current_path() / "assets/zcompat/scene/shaders";
     if (std::filesystem::is_directory(repo_zcompat)) {
         auto [zc_ext, zc_ext_ch] = RewriteShaderForMobile(
-            "shaders/workshop/2078835426/effects/pixelate.frag", "// stub", 2500000000ULL, repo_zcompat);
+            "shaders/workshop/2078835426/effects/pixelate.frag",
+            "// stub",
+            2500000000ULL,
+            repo_zcompat);
         CHECK(zc_ext_ch && zc_ext.find("v_PixelCoord") != std::string::npos);
     }
 
@@ -546,29 +606,38 @@ float calc(float volume, float x, float lower, float upper, vec2 pointer, int sh
     CHECK(rg_out.find("vec4(pointer * 2.0 - 1.0, 0.0, 1.0)") != std::string::npos);
     CHECK(rg_out.find("cubicStep(0.0, upper, x)") != std::string::npos);
     CHECK(rg_out.find("(shape != int(0) ? 0.159 : 1.0)") != std::string::npos);
-    CHECK(rg_out.find("pow(saturate((x - lower) / (upper - lower)) - 1.0, 2.0)") != std::string::npos);
-    CHECK(rg_out.find("return min(1.0, 1.0 - sqrt(1.0 - pow(volume, 2.0)));") != std::string::npos);
+    CHECK(rg_out.find("pow(saturate((x - lower) / (upper - lower)) - 1.0, 2.0)") !=
+          std::string::npos);
+    CHECK(rg_out.find("return min(1.0, 1.0 - sqrt(1.0 - pow(volume, 2.0)));") !=
+          std::string::npos);
 }
 
 void TestEndToEndPipelinesAndSecurity() {
     ScopedTempDir tmp("Mirage-SMC-Test");
 
-    // === Case 1: Full scene.pkg -> .mpkg with overrides, VFS scenetexture, sounds strip, progress ===
+    // === Case 1: Full scene.pkg -> .mpkg with overrides, VFS scenetexture, sounds strip ===
     auto dir1 = tmp.path() / "scene_pkg_case";
     std::filesystem::create_directories(dir1);
 
     TexSpriteSection sp{3, 256, 256, {TexSpriteFrame{0, 0.1f, 128, 64, 128, 0, 0, 64}}};
-    auto hero_tex = MakeRawTex(TexFormat::Rgba8888, kTexFlagIsGif | kTexFlagClearOnMobile,
-                               256, 256, 256, 256, MakeSolidRgba(256, 256), sp);
-    auto mask_tex = MakeRawTex(TexFormat::Rg88, 0, 16, 16, 16, 16, std::vector<uint8_t>(16 * 16 * 2, 128));
+    auto hero_tex = MakeRawTex(
+        TexFormat::Rgba8888,
+        kTexFlagIsGif | kTexFlagClearOnMobile,
+        256, 256, 256, 256,
+        MakeSolidRgba(256, 256),
+        sp);
+    auto mask_tex = MakeRawTex(
+        TexFormat::Rg88, 0, 16, 16, 16, 16, std::vector<uint8_t>(size_t{16} * 16 * 2, 128));
     auto blend_frag = std::string(
-        "void main() { vec2 m = step(0, uv) * step(uv, 1); gl_FragColor.rgb = BlendOpacity(a, b, BlendAdd, 0.5); }");
+        "void main() { vec2 m = step(0, uv) * step(uv, 1); "
+        "gl_FragColor.rgb = BlendOpacity(a, b, BlendAdd, 0.5); }");
 
     WriteRawPkg(dir1 / "scene.pkg", "PKGV0022", {
-        {"scene.json", std::vector<uint8_t>{'{' , '"', 'g', 'e', 'n', 'e', 'r', 'a', 'l', '"', ':', '{', '"', 'o', 'r', 't', 'h', 'o', 'g', 'o', 'n', 'a', 'l', 'p', 'r', 'o', 'j', 'e', 'c', 't', 'i', 'o', 'n', '"', ':', '{', '"', 'w', 'i', 'd', 't', 'h', '"', ':', '1', '9', '2', '0', ',', '"', 'h', 'e', 'i', 'g', 'h', 't', '"', ':', '1', '0', '8', '0', '}', '}', '}'}},
+        {"scene.json", BytesFromText(
+            R"({"general":{"orthogonalprojection":{"width":1920,"height":1080}}})")},
         {"materials/hero.tex", hero_tex},
         {"materials/masks/flow.tex", mask_tex},
-        {"shaders/effects/blend.frag", std::vector<uint8_t>(blend_frag.begin(), blend_frag.end())},
+        {"shaders/effects/blend.frag", BytesFromText(blend_frag)},
         {"sounds/bgm.mp3", std::vector<uint8_t>(64, 0)},
     });
     WriteBytes(dir1 / "preview.png", MakeMinimal1x1Png());
@@ -591,7 +660,8 @@ void TestEndToEndPipelinesAndSecurity() {
     })");
 
     std::string overrides = std::string("{\"customtex\":\"") + (dir1 / "user_bg.png").string() +
-                            "\",\"missingtex\":\"/nonexistent/file.png\",\"alignment\":\"left\",\"sliderval\":42}";
+                            "\",\"missingtex\":\"/nonexistent/file.png\","
+                            "\"alignment\":\"left\",\"sliderval\":42}";
     auto out1 = tmp.path() / "out1.mpkg";
 
     double last_prog = -1.0;
@@ -634,29 +704,39 @@ void TestEndToEndPipelinesAndSecurity() {
     auto pj1_bytes = mpkg1.ReadEntry(*mpkg1.FindEntry("project.json"));
     auto pj1 = ParseJsonLenient(pj1_bytes);
     CHECK(pj1.has_value());
-    CHECK((*pj1)["general"]["properties"]["customtex"]["value"] == "MPKG_VFS://files/user_bg.png");
-    CHECK(!(*pj1)["general"]["properties"].contains("missingtex"));
-    CHECK((*pj1)["general"]["properties"]["alignment"]["value"] == "center");
-    CHECK((*pj1)["general"]["properties"]["sliderval"]["value"] == 42);
+    const Json& pj1_doc = pj1.value();
+    CHECK(pj1_doc["general"]["properties"]["customtex"]["value"] == "MPKG_VFS://files/user_bg.png");
+    CHECK(!pj1_doc["general"]["properties"].contains("missingtex"));
+    CHECK(pj1_doc["general"]["properties"]["alignment"]["value"] == "center");
+    CHECK(pj1_doc["general"]["properties"]["sliderval"]["value"] == 42);
 
     auto sj1_bytes = mpkg1.ReadEntry(*mpkg1.FindEntry("scene.json"));
     auto sj1 = ParseJsonLenient(sj1_bytes);
-    CHECK(sj1.has_value() && (*sj1)["general"]["texturereduction"] == 2);
+    CHECK(sj1.has_value() && sj1.value()["general"]["texturereduction"] == 2);
 
-    // === Case 2: Loose project directory (no scene.pkg, no preview, dependency crawler + decoys) ===
+    // === Case 2: Loose project directory (no scene.pkg, no preview, crawler + decoys) ===
     auto dir2 = tmp.path() / "loose_scene";
-    WriteText(dir2 / "project.json", R"({"file":"scene.json","title":"Loose Scene","type":"scene"})");
+    WriteText(
+        dir2 / "project.json",
+        R"({"file":"scene.json","title":"Loose Scene","type":"scene"})");
     WriteText(dir2 / "scene.json", R"json({
         "general": {"orthogonalprojection": {"width": 1920, "height": 1080}},
-        "objects": [{"image": "models/hero.json", "script": "engine.registerAsset(\"particles/spark.json\")"}]
+        "objects": [{
+            "image": "models/hero.json",
+            "script": "engine.registerAsset(\"particles/spark.json\")"
+        }]
     })json");
     WriteText(dir2 / "models/hero.json", R"({"material":"materials/hero.json"})");
-    WriteText(dir2 / "materials/hero.json", R"({"passes":[{"shader":"custom","textures":["hero"]}]})");
+    WriteText(
+        dir2 / "materials/hero.json",
+        R"({"passes":[{"shader":"custom","textures":["hero"]}]})");
     auto tex64 = MakeRawTex(TexFormat::Rgba8888, 0, 64, 64, 64, 64, MakeSolidRgba(64, 64));
     WriteBytes(dir2 / "materials/hero.tex", tex64);
     WriteBytes(dir2 / "materials/hero.png", MakeMinimal1x1Png()); // editor source decoy
     WriteBytes(dir2 / "materials/unused.tex", tex64); // unreferenced decoy
-    WriteText(dir2 / "shaders/custom.frag", "#include \"inc/helper.h\"\nvoid main() { gl_FragColor = vec4(1, 0, 0, 1); }\n");
+    WriteText(
+        dir2 / "shaders/custom.frag",
+        "#include \"inc/helper.h\"\nvoid main() { gl_FragColor = vec4(1, 0, 0, 1); }\n");
     WriteText(dir2 / "shaders/inc/helper.h", "// helper\n");
     WriteText(dir2 / "shaders/blobsSM40/cache.dxs", "DXBC");
     WriteText(dir2 / "particles/spark.json", R"({"material":"materials/spark.json"})");
@@ -729,18 +809,21 @@ void TestEndToEndPipelinesAndSecurity() {
     CHECK(mpkg3.FindEntry("files/custom.png") != nullptr);
     auto pj3 = ParseJsonLenient(mpkg3.ReadEntry(*mpkg3.FindEntry("project.json")));
     CHECK(pj3.has_value());
-    CHECK((*pj3)["title"] == "My Cool Preset");
-    CHECK((*pj3)["workshopid"] == "3500000000");
-    CHECK((*pj3)["general"]["properties"]["sliderval"]["value"] == 88);
-    CHECK((*pj3)["general"]["properties"]["customtex"]["value"] == "MPKG_VFS://files/custom.png");
+    const Json& pj3_doc = pj3.value();
+    CHECK(pj3_doc["title"] == "My Cool Preset");
+    CHECK(pj3_doc["workshopid"] == "3500000000");
+    CHECK(pj3_doc["general"]["properties"]["sliderval"]["value"] == 88);
+    CHECK(pj3_doc["general"]["properties"]["customtex"]["value"] == "MPKG_VFS://files/custom.png");
 
-    // === Case 4: Security — symlink escape, path traversal, overlapping pkg, cancellation & atomic preserve ===
+    // === Case 4: Security — traversal, overlapping pkg, cancellation & atomic preserve ===
     auto secret_file = tmp.path() / "secret.png";
     WriteBytes(secret_file, MakeMinimal1x1Png());
     auto evil_dir = tmp.path() / "evil_scene";
     std::filesystem::create_directories(evil_dir);
     WriteRawPkg(evil_dir / "scene.pkg", "PKGV0024", {{"scene.json", {'{', '}'}}});
-    WriteText(evil_dir / "project.json", R"({"file":"scene.json","title":"Evil","type":"scene","preview":"../secret.png"})");
+    WriteText(
+        evil_dir / "project.json",
+        R"({"file":"scene.json","title":"Evil","type":"scene","preview":"../secret.png"})");
 
     // Pre-populate output file to verify failed export preserves existing file atomically.
     auto protected_out = tmp.path() / "existing.mpkg";
@@ -796,6 +879,7 @@ int main() {
     TestTexTranscoder();
     TestShaderRewriter();
     TestEndToEndPipelinesAndSecurity();
-    std::cout << "PASS: SceneMobileConverter C++ regression suite (JSON, LZ4, DXT, ETC2, TEX, Shader/zcompat, PKG/Deps, Presets, Security)\n";
+    std::cout << "PASS: SceneMobileConverter C++ regression suite "
+              << "(JSON, LZ4, DXT, ETC2, TEX, Shader/zcompat, PKG/Deps, Presets, Security)\n";
     return 0;
 }

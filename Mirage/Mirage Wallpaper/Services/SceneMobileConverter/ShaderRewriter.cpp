@@ -5,15 +5,16 @@
 //
 
 #include "ShaderRewriter.hpp"
+
 #include "JsonCompat.hpp"
 #include "MobileInternal.hpp"
 #include "ZCompatBuiltins.hpp"
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <map>
 #include <regex>
-#include <set>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -36,6 +37,16 @@ bool ReplaceFirst(std::string& s, std::string_view from, std::string_view to) {
     if (pos == std::string::npos) return false;
     s.replace(pos, from.size(), to);
     return true;
+}
+
+std::optional<uint64_t> ParseUint64(std::string_view sv) noexcept {
+    if (sv.empty()) return std::nullopt;
+    uint64_t value = 0;
+    const char* first = sv.data();
+    const char* last = first + sv.size();
+    auto [ptr, ec] = std::from_chars(first, last, value);
+    if (ec != std::errc{} || ptr != last) return std::nullopt;
+    return value;
 }
 
 std::optional<std::string> CheckZCompatOverride(
@@ -75,40 +86,46 @@ std::optional<std::string> CheckZCompatOverride(
         auto cfg_file = ResolveContainedFile(*external_zcompat_dir, asset_id + "/config.json");
         if (cfg_file) {
             try {
-                auto raw = ReadFileBytes(*cfg_file, 1024 * 1024);
+                auto raw = ReadFileBytes(*cfg_file, 1024ULL * 1024ULL);
                 if (auto doc = ParseJsonLenient(raw); doc && doc->is_object()) {
                     uint64_t max_id = std::numeric_limits<uint64_t>::max();
                     if (auto it = doc->find("maximumprojectid"); it != doc->end()) {
                         if (it->is_string()) {
-                            try { max_id = std::stoull(it->get_ref<const std::string&>()); } catch (...) {}
+                            auto trimmed = TrimAscii(it->get_ref<const std::string&>());
+                            if (auto parsed = ParseUint64(trimmed)) {
+                                max_id = *parsed;
+                            }
                         } else if (it->is_number_unsigned()) {
                             max_id = it->get<uint64_t>();
                         }
                     }
-                    if (workshop_id == 0 || workshop_id <= max_id) {
+                    if (workshop_id <= max_id) {
                         if (auto tf = doc->find(ext); tf != doc->end() && tf->is_string()) {
                             auto target = ResolveContainedFile(
                                 *external_zcompat_dir,
                                 asset_id + "/" + tf->get_ref<const std::string&>());
                             if (target) {
-                                auto content = ReadFileBytes(*target, 4 * 1024 * 1024);
+                                auto content = ReadFileBytes(*target, 4ULL * 1024ULL * 1024ULL);
                                 return std::string(content.begin(), content.end());
                             }
                         }
                     }
                 }
-            } catch (...) {
+            } catch (const ConvertError&) {
+                // Fall back to built-in zcompat or original shader on external override I/O error.
             }
         }
     }
 
-    if (asset_id == "2078835426" &&
-        (workshop_id == 0 || workshop_id <= 9223372036854775807ULL)) {
-        return ext == "frag" ? std::string(kZCompat2078835426Frag) : std::string(kZCompat2078835426Vert);
+    if (asset_id == "2078835426" && workshop_id <= 9223372036854775807ULL) {
+        return ext == "frag"
+            ? std::string(kZCompat2078835426Frag)
+            : std::string(kZCompat2078835426Vert);
     }
-    if (asset_id == "2084198056" &&
-        (workshop_id == 0 || workshop_id <= 2638335396ULL)) {
-        return ext == "frag" ? std::string(kZCompat2084198056Frag) : std::string(kZCompat2084198056Vert);
+    if (asset_id == "2084198056" && workshop_id <= 2638335396ULL) {
+        return ext == "frag"
+            ? std::string(kZCompat2084198056Frag)
+            : std::string(kZCompat2084198056Vert);
     }
     return std::nullopt;
 }
@@ -198,7 +215,7 @@ std::vector<Token> TokenizeShader(std::string_view src) {
         if (c == '/' && i + 1 < n && src[i + 1] == '*') {
             size_t start = i;
             i += 2;
-            while (i + 1 < n && !(src[i] == '*' && src[i + 1] == '/')) ++i;
+            while (i + 1 < n && (src[i] != '*' || src[i + 1] != '/')) ++i;
             i = std::min(i + 2, n);
             tokens.push_back(Token{TokKind::Comment, start, i - start});
             continue;
@@ -273,7 +290,9 @@ std::vector<Token> TokenizeShader(std::string_view src) {
                 has_u_suffix = true;
                 ++i;
             }
-            TokKind kind = is_float ? TokKind::FloatLit : (has_u_suffix ? TokKind::HexLit : TokKind::IntLit);
+            TokKind kind = is_float
+                ? TokKind::FloatLit
+                : (has_u_suffix ? TokKind::HexLit : TokKind::IntLit);
             tokens.push_back(Token{kind, start, i - start});
             continue;
         }
@@ -338,16 +357,17 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
         }
     }
 
-    // Collect variable declarations (including multi-decl & function params) and user-defined float-param signatures.
+    // Collect variable declarations and user-defined float-parameter signatures.
     std::unordered_map<std::string_view, std::unordered_set<std::string_view>> declared_types;
     std::unordered_map<std::string_view, std::vector<bool>> user_fn_float_params;
     static const std::unordered_set<std::string_view> kBuiltInFloatVars = {
         "gl_FragColor", "gl_Position", "gl_FragCoord", "gl_PointCoord",
         "M_PI", "g_Time", "g_Daytime", "g_Texture0Resolution", "g_Texture1Resolution",
         "g_Texture2Resolution", "g_Texture3Resolution", "g_Screen", "g_PointerPosition",
-        "g_PointerPositionLast", "g_PointerState", "g_ParallaxPosition", "g_EffectTextureProjectionMatrix",
-        "g_EffectTextureProjectionMatrixInverse", "g_ModelViewProjectionMatrix",
-        "g_ModelViewProjectionMatrixInverse", "g_TextureReductionScale",
+        "g_PointerPositionLast", "g_PointerState", "g_ParallaxPosition",
+        "g_EffectTextureProjectionMatrix", "g_EffectTextureProjectionMatrixInverse",
+        "g_ModelViewProjectionMatrix", "g_ModelViewProjectionMatrixInverse",
+        "g_TextureReductionScale",
     };
 
     auto is_float_swizzle = [](std::string_view sw) -> bool {
@@ -364,7 +384,7 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
 
     for (size_t pos = 0; pos + 1 < code.size(); ++pos) {
         std::string_view t = tok_sv(code[pos]);
-        if (!kFloatingTypes.count(t) && !kIntTypes.count(t)) continue;
+        if (!kFloatingTypes.contains(t) && !kIntTypes.contains(t)) continue;
         if (tokens[code[pos + 1]].kind != TokKind::Ident) continue;
         std::string_view ident = tok_sv(code[pos + 1]);
 
@@ -391,8 +411,8 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
                     has_param_tokens = false;
                 } else if (pdepth == 1) {
                     has_param_tokens = true;
-                    if (kFloatingTypes.count(kt)) cur_float = true;
-                    else if (kIntTypes.count(kt)) cur_float = false;
+                    if (kFloatingTypes.contains(kt)) cur_float = true;
+                    else if (kIntTypes.contains(kt)) cur_float = false;
                 }
                 ++k;
             }
@@ -416,20 +436,25 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
         int bdepth = 0;
         while (scan < code.size()) {
             std::string_view st = tok_sv(code[scan]);
-            if (st == "(") ++pdepth;
-            else if (st == ")") {
+            if (st == "(") {
+                ++pdepth;
+            } else if (st == ")") {
                 if (pdepth == 0) break; // end of parameter list
                 --pdepth;
-            } else if (st == "[") ++bdepth;
-            else if (st == "]") { if (bdepth > 0) --bdepth; }
-            else if (st == ";" || st == "{" || st == "}") break;
-            else if (st == "," && pdepth == 0 && bdepth == 0) {
-                // Only treat as multi-variable declaration if next token is an identifier (not a type keyword).
+            } else if (st == "[") {
+                ++bdepth;
+            } else if (st == "]") {
+                if (bdepth > 0) --bdepth;
+            } else if (st == ";" || st == "{" || st == "}") {
+                break;
+            } else if (st == "," && pdepth == 0 && bdepth == 0) {
+                // Multi-variable declaration only if next token is a non-keyword identifier.
                 if (scan + 1 < code.size() && tokens[code[scan + 1]].kind == TokKind::Ident) {
                     std::string_view next_id = tok_sv(code[scan + 1]);
-                    if (!kFloatingTypes.count(next_id) && !kIntTypes.count(next_id) &&
+                    if (!kFloatingTypes.contains(next_id) && !kIntTypes.contains(next_id) &&
                         next_id != "in" && next_id != "out" && next_id != "inout" &&
-                        next_id != "const" && next_id != "highp" && next_id != "mediump" && next_id != "lowp") {
+                        next_id != "const" && next_id != "highp" &&
+                        next_id != "mediump" && next_id != "lowp") {
                         declared_types[next_id].insert(t);
                     } else {
                         break;
@@ -461,11 +486,11 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
     std::map<size_t, std::string> replacements;
 
     auto is_float_var = [&](std::string_view name) -> bool {
-        if (kBuiltInFloatVars.count(name)) return true;
+        if (kBuiltInFloatVars.contains(name)) return true;
         auto it = declared_types.find(name);
         if (it == declared_types.end() || it->second.empty()) return false;
         for (auto t : it->second) {
-            if (!kFloatingTypes.count(t)) return false;
+            if (!kFloatingTypes.contains(t)) return false;
         }
         return true;
     };
@@ -474,7 +499,7 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
         auto it = declared_types.find(name);
         if (it == declared_types.end() || it->second.empty()) return false;
         for (auto t : it->second) {
-            if (!kIntTypes.count(t)) return false;
+            if (!kIntTypes.contains(t)) return false;
         }
         return true;
     };
@@ -492,16 +517,18 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
         while (p < hi) {
             size_t ti = code[p];
             std::string_view t = tok_sv(ti);
-            if (kIntTypes.count(t) && p + 1 < hi && tok_sv(code[p + 1]) == "(" &&
+            if (kIntTypes.contains(t) && p + 1 < hi && tok_sv(code[p + 1]) == "(" &&
                 match_paren[p + 1] != std::string::npos) {
                 p = match_paren[p + 1] + 1;
                 continue;
             }
             if (is_float_lit_or_promoted(ti)) return true;
             if (is_float_var(t)) return true;
-            if (kFloatingTypes.count(t) || t == "CAST2" || t == "CAST3" || t == "CAST4") return true;
+            if (kFloatingTypes.contains(t) || t == "CAST2" || t == "CAST3" || t == "CAST4") {
+                return true;
+            }
             if (t == "texSample2D" || t == "texture2D" || t == "texture") return true;
-            if (kFloatCalls.count(t) && !kIntegerOverloads.count(t)) return true;
+            if (kFloatCalls.contains(t) && !kIntegerOverloads.contains(t)) return true;
             if (t == "." && p + 1 < hi && is_float_swizzle(tok_sv(code[p + 1]))) {
                 if (p == lo || !is_int_var(tok_sv(code[p - 1]))) return true;
             }
@@ -522,7 +549,7 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
         }
     }
 
-    // 2. Wallpaper Engine `sampleCount` loop/const conversion (`const int sampleCount` -> `const float sampleCount`).
+    // 2. Wallpaper Engine `sampleCount` conversion (`const int sampleCount` -> `const float`).
     for (size_t pos = 0; pos + 2 < code.size(); ++pos) {
         if (tok_sv(code[pos]) == "const" &&
             tok_sv(code[pos + 1]) == "int" &&
@@ -554,7 +581,7 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
         }
     }
 
-    // 3. Track tokens inside `[...]` array subscripts, `for (...)` headers, and `int(...)`/`uint(...)` casts.
+    // 3. Track tokens inside `[...]` subscripts, `for (...)` headers, and integer casts.
     std::vector<bool> inside_brackets(code.size(), false);
     std::vector<bool> inside_for_header(code.size(), false);
     std::vector<bool> inside_int_cast(code.size(), false);
@@ -578,7 +605,7 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
                 if (close != std::string::npos) {
                     for (size_t k = pos + 1; k <= close; ++k) inside_for_header[k] = true;
                 }
-            } else if (kIntTypes.count(tok_sv(code[pos])) && tok_sv(code[pos + 1]) == "(") {
+            } else if (kIntTypes.contains(tok_sv(code[pos])) && tok_sv(code[pos + 1]) == "(") {
                 size_t close = match_paren[pos + 1];
                 if (close != std::string::npos) {
                     for (size_t k = pos + 1; k <= close; ++k) inside_int_cast[k] = true;
@@ -589,7 +616,7 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
 
     auto promote_lit = [&](size_t ti) -> bool {
         if (tokens[ti].kind != TokKind::IntLit) return false;
-        if (replacements.find(ti) != replacements.end()) return false;
+        if (replacements.contains(ti)) return false;
         replacements[ti] = std::string(tok_sv(ti)) + ".0";
         return true;
     };
@@ -609,9 +636,8 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
         if (s < code.size()) {
             std::string_view first = tok_sv(code[s]);
             if (first == "const" && s + 1 < code.size()) first = tok_sv(code[s + 1]);
-            if (kFloatingTypes.count(first)) return true;
-            if (kIntTypes.count(first)) return false;
-            if (is_float_var(first)) return true;
+            if (kIntTypes.contains(first)) return false;
+            if (kFloatingTypes.contains(first) || is_float_var(first)) return true;
         }
         return false;
     };
@@ -623,10 +649,13 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
         if (arg_positions.size() == 1) {
             lit_pos = arg_positions[0];
         } else if (arg_positions.size() == 2 &&
-                   (tok_sv(code[arg_positions[0]]) == "+" || tok_sv(code[arg_positions[0]]) == "-")) {
+                   (tok_sv(code[arg_positions[0]]) == "+" ||
+                    tok_sv(code[arg_positions[0]]) == "-")) {
             lit_pos = arg_positions[1];
         }
-        if (lit_pos != std::string::npos && !inside_brackets[lit_pos] && !inside_int_cast[lit_pos]) {
+        if (lit_pos != std::string::npos &&
+            !inside_brackets[lit_pos] &&
+            !inside_int_cast[lit_pos]) {
             return promote_lit(code[lit_pos]);
         }
         return false;
@@ -641,13 +670,13 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
         for (size_t pos = 0; pos + 1 < code.size(); ++pos) {
             std::string_view fn = tok_sv(code[pos]);
             if (tok_sv(code[pos + 1]) != "(") continue;
-            bool is_builtin_float = kFloatCalls.count(fn) > 0;
+            bool is_builtin_float = kFloatCalls.contains(fn);
             auto ufn_it = user_fn_float_params.find(fn);
             bool is_user_fn = (ufn_it != user_fn_float_params.end());
             if (!is_builtin_float && !is_user_fn) continue;
             // Skip function declarations/definitions (`<type> fn(...)`).
-            if (pos > 0 && (kFloatingTypes.count(tok_sv(code[pos - 1])) ||
-                            kIntTypes.count(tok_sv(code[pos - 1])) ||
+            if (pos > 0 && (kFloatingTypes.contains(tok_sv(code[pos - 1])) ||
+                            kIntTypes.contains(tok_sv(code[pos - 1])) ||
                             tok_sv(code[pos - 1]) == "void")) {
                 continue;
             }
@@ -686,10 +715,13 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
                 continue;
             }
 
-            if (kIntegerOverloads.count(fn)) {
+            if (kIntegerOverloads.contains(fn)) {
                 bool any_float = false;
                 for (const auto& a : args) {
-                    if (has_floating_type(a)) { any_float = true; break; }
+                    if (has_floating_type(a)) {
+                        any_float = true;
+                        break;
+                    }
                 }
                 // Also treat integer-overload call as float if directly in a float binary op
                 // (e.g. `floatExpr / max(1, NODE_COUNT - 2)`).
@@ -699,9 +731,12 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
                 }
                 if (!any_float && !float_context) {
                     if (pos >= 3 && tok_sv(code[pos - 1]) == "=" &&
-                        kFloatingTypes.count(tok_sv(code[pos - 3]))) {
-                        if (replacements.find(code[pos]) == replacements.end()) {
-                            replacements[code[pos]] = std::string(tok_sv(code[pos - 3])) + "(" + std::string(fn);
+                        kFloatingTypes.contains(tok_sv(code[pos - 3]))) {
+                        if (!replacements.contains(code[pos])) {
+                            std::string cast_call(tok_sv(code[pos - 3]));
+                            cast_call += '(';
+                            cast_call += fn;
+                            replacements[code[pos]] = std::move(cast_call);
                             replacements[code[close]] = "))";
                             changed_this_round = true;
                         }
@@ -709,15 +744,19 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
                     continue;
                 }
                 if (!any_float && float_context) {
-                    // Promote bare ints inside `max(1, NODE_COUNT - 2)` when none of the args use int vars.
+                    // Promote bare ints inside `max(1, NODE_COUNT - 2)` when no int vars appear.
                     for (const auto& a : args) {
                         bool has_int_v = false;
                         for (size_t p : a) {
-                            if (is_int_var(tok_sv(code[p]))) { has_int_v = true; break; }
+                            if (is_int_var(tok_sv(code[p]))) {
+                                has_int_v = true;
+                                break;
+                            }
                         }
                         if (!has_int_v) {
                             for (size_t p : a) {
-                                if (!inside_brackets[p] && !inside_int_cast[p] && promote_lit(code[p])) {
+                                if (!inside_brackets[p] && !inside_int_cast[p] &&
+                                    promote_lit(code[p])) {
                                     changed_this_round = true;
                                 }
                             }
@@ -734,26 +773,28 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
             }
         }
 
-        // 5. Float variable declarations & assignments (`float x = 1;`, `floatVar = 1;`, `v_TexCoord.z = 0;`).
+        // 5. Float variable declarations & assignments (`float x = 1;`, `v_TexCoord.z = 0;`).
+        auto is_float_assign_target = [&](size_t eq_pos) -> bool {
+            if (eq_pos >= 2 && kFloatingTypes.contains(tok_sv(code[eq_pos - 2])) &&
+                tokens[code[eq_pos - 1]].kind == TokKind::Ident) {
+                return true;
+            }
+            if (eq_pos >= 1 && is_float_var(tok_sv(code[eq_pos - 1]))) {
+                return true;
+            }
+            return eq_pos >= 3 && tok_sv(code[eq_pos - 2]) == "." &&
+                   is_float_swizzle(tok_sv(code[eq_pos - 1])) &&
+                   !is_int_var(tok_sv(code[eq_pos - 3]));
+        };
+
         for (size_t pos = 0; pos + 2 < code.size(); ++pos) {
             if (inside_for_header[pos] || inside_brackets[pos] || inside_int_cast[pos]) continue;
-            if (tok_sv(code[pos]) != "=") continue;
-
-            bool lhs_is_float = false;
-            if (pos >= 2 && kFloatingTypes.count(tok_sv(code[pos - 2])) &&
-                tokens[code[pos - 1]].kind == TokKind::Ident) {
-                lhs_is_float = true;
-            } else if (pos >= 1 && is_float_var(tok_sv(code[pos - 1]))) {
-                lhs_is_float = true;
-            } else if (pos >= 3 && tok_sv(code[pos - 2]) == "." &&
-                       is_float_swizzle(tok_sv(code[pos - 1])) &&
-                       !is_int_var(tok_sv(code[pos - 3]))) {
-                lhs_is_float = true;
-            }
-            if (!lhs_is_float) continue;
+            if (tok_sv(code[pos]) != "=" || !is_float_assign_target(pos)) continue;
 
             size_t sign_off = (pos + 1 < code.size() &&
-                               (tok_sv(code[pos + 1]) == "+" || tok_sv(code[pos + 1]) == "-")) ? 1 : 0;
+                               (tok_sv(code[pos + 1]) == "+" || tok_sv(code[pos + 1]) == "-"))
+                ? 1
+                : 0;
             size_t lit_pos = pos + 1 + sign_off;
             if (lit_pos + 1 < code.size() &&
                 tokens[code[lit_pos]].kind == TokKind::IntLit &&
@@ -762,79 +803,74 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
             }
         }
 
-        // 6. Floating binary expressions & ternary branches (`1e-5 + 2`, `floatVar * 2`, `2 * abs(x)`,
-        //    `saturate(...) - 1`, `pointer * 2.0 - 1`, `cond ? 0.159 : 1`).
+        // 6. Floating binary expressions & ternary branches (`1e-5 + 2`, `floatVar * 2`,
+        //    `2 * abs(x)`, `saturate(...) - 1`, `pointer * 2.0 - 1`, `cond ? 0.159 : 1`).
+        auto left_operand_is_float = [&](size_t pos) -> bool {
+            size_t left_pos = pos - 2;
+            std::string_view left_tok = tok_sv(code[left_pos]);
+            if (is_float_lit_or_promoted(code[left_pos]) || is_float_var(left_tok)) {
+                return true;
+            }
+            if (left_tok == ")" && match_paren[left_pos] != std::string::npos) {
+                size_t open = match_paren[left_pos];
+                bool is_int_ctor = (open > 0 && kIntTypes.contains(tok_sv(code[open - 1])));
+                if (is_int_ctor) return false;
+                bool non_overloaded_float_fn =
+                    open > 0 && kFloatCalls.contains(tok_sv(code[open - 1])) &&
+                    !kIntegerOverloads.contains(tok_sv(code[open - 1]));
+                return non_overloaded_float_fn ||
+                       span_has_float(open + 1, left_pos) ||
+                       is_float_stmt_lhs(pos);
+            }
+            if (left_tok == "]") {
+                return is_float_stmt_lhs(pos);
+            }
+            return left_pos >= 2 && tok_sv(code[left_pos - 1]) == "." &&
+                   is_float_swizzle(left_tok) &&
+                   !is_int_var(tok_sv(code[left_pos - 2]));
+        };
+
+        auto right_operand_is_float = [&](size_t pos) -> bool {
+            size_t right_pos = pos + 2;
+            std::string_view right_tok = tok_sv(code[right_pos]);
+            if (is_float_lit_or_promoted(code[right_pos]) ||
+                is_float_var(right_tok) ||
+                kFloatingTypes.contains(right_tok) ||
+                (kFloatCalls.contains(right_tok) && !kIntegerOverloads.contains(right_tok))) {
+                return true;
+            }
+            if (kIntegerOverloads.contains(right_tok) &&
+                right_pos + 1 < code.size() && tok_sv(code[right_pos + 1]) == "(" &&
+                match_paren[right_pos + 1] != std::string::npos) {
+                return span_has_float(right_pos + 2, match_paren[right_pos + 1]);
+            }
+            if (right_tok == "(" && match_paren[right_pos] != std::string::npos) {
+                return span_has_float(right_pos + 1, match_paren[right_pos]);
+            }
+            return right_pos + 2 < code.size() && tok_sv(code[right_pos + 1]) == "." &&
+                   is_float_swizzle(tok_sv(code[right_pos + 2])) &&
+                   !is_int_var(right_tok);
+        };
+
         for (size_t pos = 0; pos < code.size(); ++pos) {
             if (inside_brackets[pos] || inside_for_header[pos] || inside_int_cast[pos]) continue;
             size_t ti = code[pos];
-            if (tokens[ti].kind != TokKind::IntLit) continue;
-            if (replacements.find(ti) != replacements.end()) continue;
+            if (tokens[ti].kind != TokKind::IntLit || replacements.contains(ti)) continue;
 
             bool promote = false;
-            // Check left operator & operand: `<left> <op> <int>`
-            if (pos >= 2 && is_arith_op(tok_sv(code[pos - 1]))) {
-                size_t left_pos = pos - 2;
-                std::string_view left_tok = tok_sv(code[left_pos]);
-                if (is_float_lit_or_promoted(code[left_pos])) {
-                    promote = true;
-                } else if (is_float_var(left_tok)) {
-                    promote = true;
-                } else if (left_tok == ")" && match_paren[left_pos] != std::string::npos) {
-                    size_t open = match_paren[left_pos];
-                    bool is_int_ctor = (open > 0 && kIntTypes.count(tok_sv(code[open - 1])) > 0);
-                    if (!is_int_ctor) {
-                        if (open > 0 && kFloatCalls.count(tok_sv(code[open - 1])) &&
-                            !kIntegerOverloads.count(tok_sv(code[open - 1]))) {
-                            promote = true;
-                        } else if (span_has_float(open + 1, left_pos)) {
-                            promote = true;
-                        } else if (is_float_stmt_lhs(pos)) {
-                            promote = true;
-                        }
-                    }
-                } else if (left_tok == "]") {
-                    if (is_float_stmt_lhs(pos)) promote = true;
-                } else if (left_pos >= 2 && tok_sv(code[left_pos - 1]) == "." &&
-                           is_float_swizzle(left_tok) &&
-                           !is_int_var(tok_sv(code[left_pos - 2]))) {
-                    promote = true;
-                }
-            }
-            // Check right operator & operand: `<int> <op> <right>`
-            if (!promote && pos + 2 < code.size() && is_arith_op(tok_sv(code[pos + 1]))) {
-                size_t right_pos = pos + 2;
-                std::string_view right_tok = tok_sv(code[right_pos]);
-                if (is_float_lit_or_promoted(code[right_pos]) ||
-                    is_float_var(right_tok) ||
-                    kFloatingTypes.count(right_tok) ||
-                    (kFloatCalls.count(right_tok) && !kIntegerOverloads.count(right_tok))) {
-                    promote = true;
-                } else if (kIntegerOverloads.count(right_tok) &&
-                           right_pos + 1 < code.size() && tok_sv(code[right_pos + 1]) == "(" &&
-                           match_paren[right_pos + 1] != std::string::npos) {
-                    if (span_has_float(right_pos + 2, match_paren[right_pos + 1])) {
-                        promote = true;
-                    }
-                } else if (right_tok == "(" && match_paren[right_pos] != std::string::npos) {
-                    if (span_has_float(right_pos + 1, match_paren[right_pos])) {
-                        promote = true;
-                    }
-                } else if (right_pos + 2 < code.size() && tok_sv(code[right_pos + 1]) == "." &&
-                           is_float_swizzle(tok_sv(code[right_pos + 2])) &&
-                           !is_int_var(right_tok)) {
-                    promote = true;
-                }
-            }
-            // Check ternary branches: `? <float> : <int>` or `? <int> : <float>`
-            if (!promote && pos >= 2 && tok_sv(code[pos - 1]) == ":") {
-                if (is_float_lit_or_promoted(code[pos - 2]) || is_float_var(tok_sv(code[pos - 2]))) {
-                    promote = true;
-                }
-            }
-            if (!promote && pos + 2 < code.size() && tok_sv(code[pos + 1]) == ":") {
-                if (is_float_lit_or_promoted(code[pos + 2]) || is_float_var(tok_sv(code[pos + 2]))) {
-                    promote = true;
-                }
+            if (pos >= 2 && is_arith_op(tok_sv(code[pos - 1])) && left_operand_is_float(pos)) {
+                promote = true;
+            } else if (pos + 2 < code.size() && is_arith_op(tok_sv(code[pos + 1])) &&
+                       right_operand_is_float(pos)) {
+                promote = true;
+            } else if (pos >= 2 && tok_sv(code[pos - 1]) == ":" &&
+                       (is_float_lit_or_promoted(code[pos - 2]) ||
+                        is_float_var(tok_sv(code[pos - 2])))) {
+                promote = true;
+            } else if (pos + 2 < code.size() && tok_sv(code[pos + 1]) == ":" &&
+                       (is_float_lit_or_promoted(code[pos + 2]) ||
+                        is_float_var(tok_sv(code[pos + 2])))) {
+                promote = true;
             }
 
             if (promote && promote_lit(ti)) {
@@ -905,15 +941,17 @@ std::string ExpandBlendOpacity(std::string_view input) {
             if (input.substr(k, 6) == "define") {
                 k += 6;
                 size_t ws = 0;
-                while (k < input.size() && (input[k] == ' ' || input[k] == '\t')) { ++k; ++ws; }
+                while (k < input.size() && (input[k] == ' ' || input[k] == '\t')) {
+                    ++k;
+                    ++ws;
+                }
                 if (ws > 0 && input.substr(k, kNeedle.size()) == kNeedle) {
                     ignore_next = true;
                 }
             }
         }
 
-        if (pos + kNeedle.size() <= input.size() &&
-            input.compare(pos, kNeedle.size(), kNeedle) == 0) {
+        if (input.substr(pos).starts_with(kNeedle)) {
             if (ignore_next) {
                 ignore_next = false;
                 out.push_back(input[pos++]);
@@ -973,7 +1011,8 @@ std::pair<std::string, bool> RewriteShaderForMobile(
         ? std::string_view(norm)
         : std::string_view(norm).substr(last_slash + 1);
     size_t dot = file_name.rfind('.');
-    std::string stem = AsciiLower((dot == std::string_view::npos) ? file_name : file_name.substr(0, dot));
+    std::string stem = AsciiLower(
+        (dot == std::string_view::npos) ? file_name : file_name.substr(0, dot));
 
     // 0. Check zcompat Workshop shader override; fall through to standard mobile GLSL ES passes.
     std::string s;
@@ -989,7 +1028,7 @@ std::pair<std::string, bool> RewriteShaderForMobile(
 
     // 2. Relocate byte-0 `#include "common_blur.h"` below `uniform sampler2D g_Texture0;`.
     static constexpr std::string_view kCommonBlurInclude = "#include \"common_blur.h\"";
-    if (s.compare(0, kCommonBlurInclude.size(), kCommonBlurInclude) == 0) {
+    if (s.starts_with(kCommonBlurInclude)) {
         ReplaceAll(s, "uniform sampler2D g_Texture0;", "");
         s.insert(0, "uniform sampler2D g_Texture0;\n");
     }
@@ -1015,22 +1054,32 @@ std::pair<std::string, bool> RewriteShaderForMobile(
             }
             if (s.find("g_PointerState.y") == std::string::npos) {
                 if (s.find("unprojectedUVs += 0.5;") != std::string::npos) {
-                    ReplaceAll(s, "unprojectedUVs += 0.5;",
-                               "unprojectedUVs *= CAST2(1.0 / max(0.00001, g_PointerState.y));\nunprojectedUVs += 0.5;");
+                    ReplaceAll(
+                        s,
+                        "unprojectedUVs += 0.5;",
+                        "unprojectedUVs *= CAST2(1.0 / max(0.00001, g_PointerState.y));\n"
+                        "unprojectedUVs += 0.5;");
                 } else {
                     static constexpr std::string_view kPtrScale =
                         "unprojectedUVs *= v_PointerScale * vec2(1.0, v_PointerUV.w);";
-                    ReplaceFirst(s, kPtrScale,
-                                 "unprojectedUVs *= v_PointerScale * vec2(1.0, v_PointerUV.w);\n\tunprojectedUVs *= CAST2(1.0 / max(0.00001, g_PointerState.y));");
+                    ReplaceFirst(
+                        s,
+                        kPtrScale,
+                        "unprojectedUVs *= v_PointerScale * vec2(1.0, v_PointerUV.w);\n"
+                        "\tunprojectedUVs *= CAST2(1.0 / max(0.00001, g_PointerState.y));");
                 }
             }
         }
         if (s.find("uniform mat4 g_ModelViewProjectionMatrixInverse;") != std::string::npos &&
             s.find("g_ModelViewProjectionMatrixInverse).xyw") != std::string::npos &&
             s.find("v_PointerUV.xy *= 1.0 / g_Texture0Resolution.xy;") != std::string::npos) {
-            if (s.find("uniform mat4 g_EffectTextureProjectionMatrixInverse;") == std::string::npos) {
-                ReplaceFirst(s, "uniform mat4 g_ModelViewProjectionMatrixInverse;",
-                             "uniform mat4 g_ModelViewProjectionMatrixInverse;\nuniform mat4 g_EffectTextureProjectionMatrixInverse;");
+            if (s.find("uniform mat4 g_EffectTextureProjectionMatrixInverse;") ==
+                std::string::npos) {
+                ReplaceFirst(
+                    s,
+                    "uniform mat4 g_ModelViewProjectionMatrixInverse;",
+                    "uniform mat4 g_ModelViewProjectionMatrixInverse;\n"
+                    "uniform mat4 g_EffectTextureProjectionMatrixInverse;");
             }
             ReplaceAll(s, "g_ModelViewProjectionMatrixInverse).xyw",
                        "g_EffectTextureProjectionMatrixInverse).xyw");
@@ -1043,8 +1092,11 @@ std::pair<std::string, bool> RewriteShaderForMobile(
         if (s.find("uniform vec4 g_Texture0Resolution;") != std::string::npos &&
             std::regex_search(s, kPerspectiveMix)) {
             if (s.find("uniform float g_TextureReductionScale;") == std::string::npos) {
-                ReplaceFirst(s, "uniform vec4 g_Texture0Resolution;",
-                             "uniform vec4 g_Texture0Resolution;\nuniform float g_TextureReductionScale;");
+                ReplaceFirst(
+                    s,
+                    "uniform vec4 g_Texture0Resolution;",
+                    "uniform vec4 g_Texture0Resolution;\n"
+                    "uniform float g_TextureReductionScale;");
             }
             s = std::regex_replace(
                 s, kPerspectiveMix, "mix(-g_TextureReductionScale, g_TextureReductionScale,");
@@ -1053,8 +1105,11 @@ std::pair<std::string, bool> RewriteShaderForMobile(
         if (s.find("vec2 textureScale = g_Texture0Resolution.zw;") != std::string::npos &&
             s.find("uniform vec4 g_Texture0Resolution;") != std::string::npos) {
             if (s.find("uniform float g_TextureReductionScale;") == std::string::npos) {
-                ReplaceFirst(s, "uniform vec4 g_Texture0Resolution;",
-                             "uniform vec4 g_Texture0Resolution;\nuniform float g_TextureReductionScale;");
+                ReplaceFirst(
+                    s,
+                    "uniform vec4 g_Texture0Resolution;",
+                    "uniform vec4 g_Texture0Resolution;\n"
+                    "uniform float g_TextureReductionScale;");
             }
             ReplaceAll(s, "vec2 textureScale = g_Texture0Resolution.zw;",
                        "vec2 textureScale = g_Texture0Resolution.zw * g_TextureReductionScale;");

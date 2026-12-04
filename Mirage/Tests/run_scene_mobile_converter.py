@@ -1,10 +1,11 @@
-#!/usr/bin/env python3
-"""Compile and run the standalone C++20 SceneMobileConverter regression suite."""
-# Copyright © 2026 王孝慈. All rights reserved.
+__copyright__ = "Copyright © 2026 王孝慈. All rights reserved."
 
-import subprocess
-import tempfile
 from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[2]
 CONVERTER_DIR = ROOT / "Mirage/Mirage Wallpaper/Services/SceneMobileConverter"
@@ -25,6 +26,9 @@ def main() -> None:
             "-O2",
             "-Wall",
             "-Wextra",
+            "-Wpedantic",
+            "-Wshadow",
+            "-Wimplicit-int-conversion",
             "-Wshorten-64-to-32",
             "-Werror",
             f"-I{CONVERTER_DIR}",

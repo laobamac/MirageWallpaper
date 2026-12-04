@@ -23,8 +23,8 @@ bool IsShaderPath(std::string_view rel_path);
 // - `float mod(` -> `float _deprFn_0(`
 // - Byte-0 `#include "common_blur.h"` relocation after `uniform sampler2D g_Texture0;`
 // - Stem-specific patches (`foliagesway`, `blend`, `shift_hue`, `xray`, `perspective`, `skew`)
-// - Type-aware GLSL ES token normalization (`sample` -> `_sample`, `sampleCount`, float literal promotion
-//   that preserves comments, directives, array indices, and integer declarations/overloads)
+// - Type-aware GLSL ES token normalization (`sample` -> `_sample`, `sampleCount`, float literal
+//   promotion that preserves comments, directives, array indices, and integer types/overloads)
 // - `BlendOpacity(a, b, f, o)` -> `mix(a,f(a,b),o)` macro expansion
 // - CRLF line endings matching mobile Wallpaper Engine expectations.
 // Returns `{rewritten_source, changed}`.
@@ -36,4 +36,4 @@ std::pair<std::string, bool> RewriteShaderForMobile(
 
 } // namespace mirage::mobile
 
-#endif /* MIRAGE_SCENE_MOBILE_SHADER_REWRITER_HPP */
+#endif // MIRAGE_SCENE_MOBILE_SHADER_REWRITER_HPP

@@ -38,4 +38,4 @@ std::vector<uint8_t> DecodeBc3(
 
 } // namespace mirage::mobile
 
-#endif /* MIRAGE_SCENE_MOBILE_DXT_DECODER_HPP */
+#endif // MIRAGE_SCENE_MOBILE_DXT_DECODER_HPP

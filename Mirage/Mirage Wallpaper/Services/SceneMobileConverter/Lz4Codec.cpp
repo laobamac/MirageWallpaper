@@ -5,6 +5,7 @@
 //
 
 #include "Lz4Codec.hpp"
+
 #include "MobileInternal.hpp"
 
 #include <compression.h>
@@ -18,7 +19,8 @@ std::vector<uint8_t> Lz4DecompressBlock(
     const std::string& label) {
     if (!src || src_size == 0 || uncompressed_size == 0 ||
         static_cast<uint64_t>(uncompressed_size) > kMaxLz4DecompressedSize ||
-        static_cast<uint64_t>(uncompressed_size) > static_cast<uint64_t>(src_size) * kMaxLz4ExpansionRatio) {
+        static_cast<uint64_t>(uncompressed_size) >
+            static_cast<uint64_t>(src_size) * kMaxLz4ExpansionRatio) {
         throw ConvertError(MIRAGE_MOBILE_INVALID_TEXTURE, label);
     }
 
