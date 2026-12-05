@@ -34,15 +34,25 @@ enum MirageSyncLibraryIngestor {
         importedDir: URL,
         stagedDir: URL,
         request: MirageSyncIngestRequest,
+        isAuthorized: () -> Bool = { true },
+        isCancelled: () -> Bool = { false },
         verifyLoadable: ((URL) throws -> Void)? = nil
     ) throws -> MirageSyncIngestResult {
+        try checkCommitAllowed(isAuthorized: isAuthorized, isCancelled: isCancelled)
         guard MirageSyncManifestBuilder.isPlainDirectory(stagedDir.path) else {
             throw MirageSyncError.io("Staged wallpaper directory missing or is a symlink")
         }
 
         // Re-verify tree integrity (no symlinks, safe paths, valid project.json & entry).
-        let validated = try validateTree(at: stagedDir, titleFallback: request.titleFallback)
+        let validated = try validateTree(
+            at: stagedDir,
+            titleFallback: request.titleFallback,
+            isAuthorized: isAuthorized,
+            isCancelled: isCancelled
+        )
+        try checkCommitAllowed(isAuthorized: isAuthorized, isCancelled: isCancelled)
         try verifyLoadable?(stagedDir)
+        try checkCommitAllowed(isAuthorized: isAuthorized, isCancelled: isCancelled)
         let fm = FileManager.default
 
         let useWorkshop = request.sourceKind == .workshop
@@ -51,6 +61,7 @@ enum MirageSyncLibraryIngestor {
 
         if useWorkshop {
             return try ingestLock.withLock {
+                try checkCommitAllowed(isAuthorized: isAuthorized, isCancelled: isCancelled)
                 try fm.createDirectory(at: managedWorkshopDir, withIntermediateDirectories: true)
                 guard MirageSyncManifestBuilder.isPlainDirectory(managedWorkshopDir.path) else {
                     throw MirageSyncError.io("Workshop directory is a symlink")
@@ -106,6 +117,7 @@ enum MirageSyncLibraryIngestor {
         }
 
         return try ingestLock.withLock {
+            try checkCommitAllowed(isAuthorized: isAuthorized, isCancelled: isCancelled)
             try fm.createDirectory(at: importedDir, withIntermediateDirectories: true)
             guard MirageSyncManifestBuilder.isPlainDirectory(importedDir.path) else {
                 throw MirageSyncError.io("Imported directory is a symlink")
@@ -154,12 +166,36 @@ enum MirageSyncLibraryIngestor {
         }
     }
 
+    static func synchronizeRevocationBoundary() {
+        ingestLock.withLock {}
+    }
+
+    private static func checkCommitAllowed(
+        isAuthorized: () -> Bool,
+        isCancelled: () -> Bool
+    ) throws {
+        guard isAuthorized() else {
+            throw MirageSyncError.authRejected(
+                status: MirageSyncProtocol.AuthStatus.failed.rawValue,
+                message: L("该设备已从信任列表中移除。")
+            )
+        }
+        if isCancelled() || Task.isCancelled {
+            throw MirageSyncError.cancelled
+        }
+    }
+
     private struct ValidatedMeta {
         let type: String
         let title: String
     }
 
-    private static func validateTree(at root: URL, titleFallback: String) throws -> ValidatedMeta {
+    private static func validateTree(
+        at root: URL,
+        titleFallback: String,
+        isAuthorized: () -> Bool,
+        isCancelled: () -> Bool
+    ) throws -> ValidatedMeta {
         let metadata = MirageSyncManifestBuilder.Metadata(
             transferID: UUID().uuidString,
             wallpaperID: "",
@@ -170,7 +206,17 @@ enum MirageSyncLibraryIngestor {
             dependencyID: "",
             titleOverride: titleFallback.isEmpty ? nil : titleFallback
         )
-        let offer = try MirageSyncManifestBuilder.build(directory: root, metadata: metadata)
+        let offer: MirageSyncTransferOffer
+        do {
+            offer = try MirageSyncManifestBuilder.build(
+                directory: root,
+                metadata: metadata,
+                isCancelled: { isCancelled() || !isAuthorized() }
+            )
+        } catch {
+            try checkCommitAllowed(isAuthorized: isAuthorized, isCancelled: isCancelled)
+            throw error
+        }
         return ValidatedMeta(type: offer.type, title: offer.title)
     }
 

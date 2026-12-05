@@ -70,7 +70,10 @@ final class InteropDelegate: MirageSyncReceiveDelegate, @unchecked Sendable {
             _ = holdSem.wait(timeout: .now() + 15)
         }
         let existing = syncTransferEngine(existingDirectoryFor: offer)
-        let offerStage = stagingDir.appending(path: offer.transferID, directoryHint: .isDirectory)
+        let offerStage = MirageSyncTransferEngine.stagingDirectory(
+            in: stagingDir,
+            forTransferID: offer.transferID
+        )
         let plans = MirageSyncTransferEngine.planResume(
             offer: offer,
             stagingDir: offerStage,
@@ -98,6 +101,22 @@ final class InteropDelegate: MirageSyncReceiveDelegate, @unchecked Sendable {
         for offer: MirageSyncTransferOffer,
         from sender: MirageSyncPeerInfo
     ) throws -> String {
+        try syncTransferEngine(
+            commitStagedDirectory: stagedDir,
+            for: offer,
+            from: sender,
+            isAuthorized: { true },
+            isCancelled: { false }
+        )
+    }
+
+    func syncTransferEngine(
+        commitStagedDirectory stagedDir: URL,
+        for offer: MirageSyncTransferOffer,
+        from sender: MirageSyncPeerInfo,
+        isAuthorized: () -> Bool,
+        isCancelled: () -> Bool
+    ) throws -> String {
         let request = MirageSyncIngestRequest(
             workshopID: offer.wallpaperID,
             sourceKind: MirageSyncProtocol.SourceKind(wireValue: offer.sourceKind),
@@ -108,7 +127,9 @@ final class InteropDelegate: MirageSyncReceiveDelegate, @unchecked Sendable {
             managedWorkshopDir: workshopDir,
             importedDir: importedDir,
             stagedDir: stagedDir,
-            request: request
+            request: request,
+            isAuthorized: isAuthorized,
+            isCancelled: isCancelled
         )
         return res.savedID
     }
@@ -329,9 +350,13 @@ struct SwiftInteropHarness {
             precondition(res.ok && !res.savedID.isEmpty)
         }
 
-        // 5. Concurrent same-transferId on Java server -> second gets ERR_BUSY while first finishes!
+        // 5. Concurrent lowercase vs uppercase UUID alias on Java server
+        // -> second gets ERR_BUSY while first finishes!
         do {
-            let busyOffer = smallOffer.withTransferID(UUID().uuidString)
+            let busyLowerID = UUID().uuidString.lowercased()
+            let busyUpperID = busyLowerID.uppercased()
+            let busyOffer = smallOffer.withTransferID(busyLowerID)
+            let busyAliasOffer = smallOffer.withTransferID(busyUpperID)
             _ = try sendCtrl("HOLD_NEXT_OFFER")
             let s1 = try MirageSyncClient.connect(
                 host: "127.0.0.1",
@@ -343,9 +368,11 @@ struct SwiftInteropHarness {
             defer { s1.close() }
             let s1Done = DispatchSemaphore(value: 0)
             let s1Ok = Box<Bool>(false)
+            let s1SavedID = Box<String>("")
             DispatchQueue.global().async {
                 defer { s1Done.signal() }
                 if let r = try? MirageSyncTransferEngine.sendDirectory(session: s1, directory: smallDir, offer: busyOffer), r.ok {
+                    s1SavedID.set(r.savedID)
                     s1Ok.set(true)
                 }
             }
@@ -361,13 +388,16 @@ struct SwiftInteropHarness {
             defer { s2.close() }
             var gotBusy = false
             do {
-                _ = try MirageSyncTransferEngine.sendDirectory(session: s2, directory: smallDir, offer: busyOffer)
+                _ = try MirageSyncTransferEngine.sendDirectory(session: s2, directory: smallDir, offer: busyAliasOffer)
             } catch MirageSyncError.transferFailed(let code, _) {
                 gotBusy = (code == MirageSyncProtocol.ErrorCode.busy.rawValue)
             }
             _ = try sendCtrl("RELEASE_HELD_OFFER")
             precondition(s1Done.wait(timeout: .now() + 15) == .success)
-            precondition(gotBusy && s1Ok.get())
+            precondition(gotBusy && s1Ok.get() && !s1SavedID.get().isEmpty)
+            let scenePkg = smallOffer.files.first(where: { $0.path == "scene.pkg" })!
+            let busyVerified = try sendCtrl("VERIFY_INGEST|\(s1SavedID.get())|\(scenePkg.sha256)")
+            precondition(busyVerified == "MATCH")
         }
 
         // 6. Trust revocation non-resurrection race on Java server
@@ -578,6 +608,7 @@ import java.security.KeyPair;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -735,8 +766,10 @@ public final class JavaInteropHarness {
                         store.remove(revokeTarget);
                     } catch (Exception ignored) {}
                 }
+                File stageDir = SyncTransferEngine.stagingDirectory(stagingDir, offer.transferId());
+                List<SyncProtocol.ResumePlan> plans = SyncTransferEngine.planResume(offer, stageDir, null);
                 return new SyncProtocol.TransferAccept(
-                        offer.transferId(), true, "", SyncProtocol.POLICY_REPLACE, List.of());
+                        offer.transferId(), true, "", SyncProtocol.POLICY_REPLACE, plans);
             }
 
             @Override
@@ -750,12 +783,13 @@ public final class JavaInteropHarness {
             public String onCommit(SyncProtocol.PeerInfo sender, SyncProtocol.TransferOffer offer, File staged)
                     throws Exception {
                 try {
-                    File dest = new File(importedDir, offer.transferId());
+                    String savedId = SyncProtocol.canonicalTransferId(offer.transferId());
+                    File dest = new File(importedDir, savedId);
                     if (dest.exists()) {
                         throw new IllegalStateException("Duplicate dest " + dest);
                     }
                     Files.move(staged.toPath(), dest.toPath());
-                    return offer.transferId();
+                    return savedId;
                 } finally {
                     delegateBusy.set(false);
                 }
@@ -976,9 +1010,25 @@ public final class JavaInteropHarness {
             require(res.ok() && !res.savedId().isEmpty(), "10k Java->Swift committed");
         }
 
-        // 5. Concurrent same-transferId on Swift server -> second gets ERR_BUSY while first completes!
+        // 5. Concurrent uppercase vs lowercase UUID alias on Swift server
+        // -> second gets ERR_BUSY while first completes!
+        String busyUpperId = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+        String busyLowerId = busyUpperId.toLowerCase(Locale.ROOT);
         SyncProtocol.TransferOffer busyOffer = new SyncProtocol.TransferOffer(
-                UUID.randomUUID().toString(),
+                busyUpperId,
+                smallOffer.wallpaperId(),
+                smallOffer.sourceKind(),
+                smallOffer.title(),
+                smallOffer.type(),
+                smallOffer.contentRating(),
+                smallOffer.description(),
+                smallOffer.baked(),
+                smallOffer.dependencyId(),
+                smallOffer.totalBytes(),
+                smallOffer.files(),
+                smallOffer.userProperties());
+        SyncProtocol.TransferOffer busyAliasOffer = new SyncProtocol.TransferOffer(
+                busyLowerId,
                 smallOffer.wallpaperId(),
                 smallOffer.sourceKind(),
                 smallOffer.title(),
@@ -998,12 +1048,14 @@ public final class JavaInteropHarness {
                 "127.0.0.1", port, cliId,
                 SyncHandshake.ClientAuthConfig.trusted(serverDeviceId, null), trust)) {
             CountDownLatch s1Done = new CountDownLatch(1);
-            AtomicBoolean s1Ok = new AtomicBoolean(false);
+            AtomicReference<String> s1SavedId = new AtomicReference<>("");
             Thread t1 = new Thread(() -> {
                 try {
                     SyncProtocol.TransferResult r = SyncTransferEngine.sendDirectory(
                             s1, smallDir, busyOffer, () -> false, null);
-                    s1Ok.set(r.ok());
+                    if (r.ok()) {
+                        s1SavedId.set(r.savedId());
+                    }
                 } catch (Exception ignored) {
                 } finally {
                     s1Done.countDown();
@@ -1013,13 +1065,20 @@ public final class JavaInteropHarness {
             require("ENTERED".equals(cmd.apply("WAIT_OFFER_ENTERED")), "s1 entered Swift onOffer");
             boolean gotBusy = false;
             try {
-                SyncTransferEngine.sendDirectory(s2, smallDir, busyOffer, () -> false, null);
+                SyncTransferEngine.sendDirectory(s2, smallDir, busyAliasOffer, () -> false, null);
             } catch (SyncTransferEngine.SyncTransferException ste) {
                 gotBusy = SyncProtocol.ERR_BUSY.equals(ste.errorCode());
             }
             cmd.apply("RELEASE_HELD_OFFER");
             require(s1Done.await(15, TimeUnit.SECONDS), "s1 finished");
-            require(gotBusy && s1Ok.get(), "s2 got ERR_BUSY and s1 succeeded");
+            require(gotBusy && !s1SavedId.get().isEmpty(), "s2 got ERR_BUSY and s1 succeeded");
+            String busySceneSha = smallOffer.files().stream()
+                    .filter(f -> "scene.pkg".equals(f.path()))
+                    .findFirst()
+                    .orElseThrow()
+                    .sha256();
+            require("MATCH".equals(cmd.apply("VERIFY_INGEST|" + s1SavedId.get() + "|" + busySceneSha)),
+                    "Swift concurrent transfer ingested intact");
         }
 
         // 6. Trust revocation on Swift server: remove -> trusted reconnect rejected, NOT resurrected!

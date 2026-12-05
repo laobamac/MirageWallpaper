@@ -23,6 +23,7 @@ private final class TestReceiveHandler: MirageSyncReceiveDelegate, @unchecked Se
     private(set) var lastResumePlans: [MirageSyncResumePlan] = []
     var onOfferReceived: ((MirageSyncTransferOffer) -> Void)?
     var onBeforeCommit: ((MirageSyncTransferOffer) -> Void)?
+    var onVerifyLoadable: ((URL, MirageSyncTransferOffer) throws -> Void)?
 
     init(workshopDir: URL, importedDir: URL, stagingDir: URL) {
         self.workshopDir = workshopDir
@@ -36,7 +37,10 @@ private final class TestReceiveHandler: MirageSyncReceiveDelegate, @unchecked Se
     ) -> MirageSyncTransferAccept {
         onOfferReceived?(offer)
         let existing = syncTransferEngine(existingDirectoryFor: offer)
-        let offerStage = stagingDir.appending(path: offer.transferID, directoryHint: .isDirectory)
+        let offerStage = MirageSyncTransferEngine.stagingDirectory(
+            in: stagingDir,
+            forTransferID: offer.transferID
+        )
         let plans = MirageSyncTransferEngine.planResume(
             offer: offer,
             stagingDir: offerStage,
@@ -67,6 +71,22 @@ private final class TestReceiveHandler: MirageSyncReceiveDelegate, @unchecked Se
         for offer: MirageSyncTransferOffer,
         from sender: MirageSyncPeerInfo
     ) throws -> String {
+        try syncTransferEngine(
+            commitStagedDirectory: stagedDir,
+            for: offer,
+            from: sender,
+            isAuthorized: { true },
+            isCancelled: { false }
+        )
+    }
+
+    func syncTransferEngine(
+        commitStagedDirectory stagedDir: URL,
+        for offer: MirageSyncTransferOffer,
+        from sender: MirageSyncPeerInfo,
+        isAuthorized: () -> Bool,
+        isCancelled: () -> Bool
+    ) throws -> String {
         onBeforeCommit?(offer)
         lock.withLock {
             commitCount += 1
@@ -77,11 +97,19 @@ private final class TestReceiveHandler: MirageSyncReceiveDelegate, @unchecked Se
             titleFallback: offer.title,
             conflictPolicy: .replace
         )
+        let verifyHook = onVerifyLoadable
         let result = try MirageSyncLibraryIngestor.ingestDirectory(
             managedWorkshopDir: workshopDir,
             importedDir: importedDir,
             stagedDir: stagedDir,
-            request: request
+            request: request,
+            isAuthorized: isAuthorized,
+            isCancelled: isCancelled,
+            verifyLoadable: verifyHook.map { hook in
+                { url in
+                    try hook(url, offer)
+                }
+            }
         )
         return result.savedID
     }
@@ -129,6 +157,7 @@ struct MirageSyncRegression {
         try verifyLarge10000FileManifestRoundTrip()
         try verifyTimeoutsAndActiveCancellation()
         try verifyRound2SecurityAndConcurrency()
+        try verifyRound3CanonicalUUIDAndRevocationBoundary()
         print("MirageSyncRegression: ok")
     }
 
@@ -1069,7 +1098,9 @@ struct MirageSyncRegression {
         let ingestedBytes3 = try Data(contentsOf: ingestedPkg)
         precondition(ingestedBytes3 == pkgBytes)
         precondition(handler.abortedTransferIDs.contains(hookOffer.transferID))
-        precondition(!FileManager.default.fileExists(atPath: stagingDir.appending(path: hookOffer.transferID).path))
+        precondition(!FileManager.default.fileExists(
+            atPath: MirageSyncTransferEngine.stagingDirectory(in: stagingDir, forTransferID: hookOffer.transferID).path
+        ))
 
         // 8. Rotated peer key under the same deviceID surfaces the key-change error message.
         let pin4 = gate.openPINWindow()
@@ -1171,12 +1202,13 @@ struct MirageSyncRegression {
 
         // Pre-seed a realistic interrupted stage (with matching sidecar and 400KB prefix of scene.pkg).
         let partialLen = 400_000
-        let partialStage = stagingDir.appending(path: tid1, directoryHint: .isDirectory)
+        let partialStage = MirageSyncTransferEngine.stagingDirectory(in: stagingDir, forTransferID: tid1)
+        let canonicalTid1 = MirageSyncProtocol.canonicalTransferID(tid1)
         try FileManager.default.createDirectory(at: partialStage, withIntermediateDirectories: true)
         try bigData.prefix(partialLen).write(to: partialStage.appending(path: "scene.pkg"))
         let sidecar = ["senderDeviceID": "RS-CLI", "manifestFingerprint": fp1]
         try JSONSerialization.data(withJSONObject: sidecar)
-            .write(to: stagingDir.appending(path: "\(tid1).meta.json"))
+            .write(to: stagingDir.appending(path: "\(canonicalTid1).meta.json"))
 
         let session = try MirageSyncClient.connect(
             host: "127.0.0.1",
@@ -1220,7 +1252,7 @@ struct MirageSyncRegression {
 
         // Unexpected extra file injected into stagedDir during transfer must fail verifyStagedIntegrity.
         let extraOffer = builtOffer.withTransferID(UUID().uuidString)
-        let extraStage = stagingDir.appending(path: extraOffer.transferID, directoryHint: .isDirectory)
+        let extraStage = MirageSyncTransferEngine.stagingDirectory(in: stagingDir, forTransferID: extraOffer.transferID)
         handler.onOfferReceived = { offer in
             guard offer.transferID == extraOffer.transferID else { return }
             try? FileManager.default.createDirectory(at: extraStage, withIntermediateDirectories: true)
@@ -2055,7 +2087,7 @@ struct MirageSyncRegression {
             }
             precondition(secondGotBusy && offerCallbacks.get() == 1)
             precondition(FileManager.default.fileExists(
-                atPath: stagingDir.appending(path: fixedID).path
+                atPath: MirageSyncTransferEngine.stagingDirectory(in: stagingDir, forTransferID: fixedID).path
             ))
 
             // Complete transfer #1 across the wire -> must succeed and ingest cleanly!
@@ -2181,6 +2213,486 @@ struct MirageSyncRegression {
                     && MirageSyncProtocol.nonNullString(respDict["status"])
                         == MirageSyncProtocol.AuthStatus.versionMismatch.rawValue
             )
+        }
+    }
+
+    private static func verifyRound3CanonicalUUIDAndRevocationBoundary() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "mirage-sync-r3-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // 1. MirageSyncResumeStore canonicalizes legacy uppercase records, deduplicates aliases,
+        // and releases mixed-case transferIDs uniformly.
+        do {
+            let storeURL = root.appending(path: "resume-store.json")
+            let rawUUID = "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE"
+            let lowerUUID = MirageSyncProtocol.canonicalTransferID(rawUUID)
+            precondition(lowerUUID == "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            let legacyRecords = [
+                MirageSyncResumeStore.Record(
+                    peerID: "PEER-1",
+                    sourceKey: "wp-1",
+                    manifestFingerprint: "fp-1",
+                    transferID: rawUUID,
+                    updatedAtMs: nowMs - 5_000
+                ),
+                MirageSyncResumeStore.Record(
+                    peerID: "PEER-1",
+                    sourceKey: "wp-1",
+                    manifestFingerprint: "fp-1",
+                    transferID: lowerUUID,
+                    updatedAtMs: nowMs
+                ),
+            ]
+            try JSONEncoder().encode(legacyRecords).write(to: storeURL)
+            let store = MirageSyncResumeStore(fileURL: storeURL)
+            let loaded = store.allRecords()
+            precondition(loaded.count == 1)
+            precondition(loaded[0].transferID == lowerUUID)
+            precondition(loaded[0].updatedAtMs == nowMs)
+
+            let acq = store.acquireTransferID(
+                peerID: "PEER-1",
+                sourceKey: "wp-1",
+                manifestFingerprint: "fp-1"
+            )
+            precondition(acq == .acquired(lowerUUID))
+            let secondAcq = store.acquireTransferID(
+                peerID: "PEER-1",
+                sourceKey: "wp-1",
+                manifestFingerprint: "fp-1"
+            )
+            precondition(secondAcq == .alreadyInFlight(lowerUUID))
+
+            // Release using uppercase alias -> must clear both in-flight lock and record.
+            store.markAborted(transferID: rawUUID)
+            precondition(store.allRecords().isEmpty)
+
+            let fresh = store.acquireTransferID(
+                peerID: "PEER-2",
+                sourceKey: "wp-2",
+                manifestFingerprint: "fp-2"
+            )
+            if case .acquired(let generatedID) = fresh {
+                precondition(generatedID == generatedID.lowercased())
+                store.markCompleted(transferID: generatedID.uppercased())
+                precondition(store.allRecords().isEmpty)
+            } else {
+                preconditionFailure("Expected newly generated canonical transfer ID")
+            }
+        }
+
+        // 2. Concurrent uppercase/lowercase UUID alias on server:
+        // Transfer 1 active with lowercase UUID; Transfer 2 with uppercase alias gets ERR_BUSY,
+        // does NOT invoke onOffer or disturb staging, and Transfer 1 completes cleanly (and vice versa).
+        do {
+            for lowercaseFirst in [true, false] {
+                let serverId = makeIdentity(id: "R3-BUSY-SRV", name: "BusySrv", platform: "macos")
+                let clientId = makeIdentity(id: "R3-BUSY-CLI", name: "BusyCli", platform: "android")
+                let srvTrust = MirageSyncFileTrustStore(fileURL: root.appending(path: "busy-st-\(lowercaseFirst).json"))
+                let cliTrust = MirageSyncFileTrustStore(fileURL: root.appending(path: "busy-ct-\(lowercaseFirst).json"))
+                let gate = MirageSyncPairingGate()
+                let stagingDir = root.appending(path: "busy-stg-\(lowercaseFirst)", directoryHint: .isDirectory)
+                let workshopDir = root.appending(path: "busy-ws-\(lowercaseFirst)", directoryHint: .isDirectory)
+                let importedDir = root.appending(path: "busy-imp-\(lowercaseFirst)", directoryHint: .isDirectory)
+                let handler = TestReceiveHandler(
+                    workshopDir: workshopDir,
+                    importedDir: importedDir,
+                    stagingDir: stagingDir
+                )
+                let server = MirageSyncServer(
+                    identity: serverId,
+                    trustStore: srvTrust,
+                    pairingGate: gate,
+                    stagingRoot: stagingDir,
+                    delegate: handler
+                )
+                try server.start(port: 0, loopbackOnly: true)
+                defer { server.stop() }
+
+                let pin = gate.openPINWindow()
+                _ = try MirageSyncClient.connect(
+                    host: "127.0.0.1",
+                    port: server.boundPort,
+                    local: clientId,
+                    auth: .pin(pin),
+                    trustStore: cliTrust
+                ).close()
+
+                let srcDir = root.appending(path: "busy-src-\(lowercaseFirst)", directoryHint: .isDirectory)
+                try FileManager.default.createDirectory(at: srcDir, withIntermediateDirectories: true)
+                try Data("{\"title\":\"CaseAlias\",\"type\":\"scene\",\"file\":\"scene.pkg\"}".utf8)
+                    .write(to: srcDir.appending(path: "project.json"))
+                let payload = MirageSyncCrypto.randomBytes(65_536)
+                try payload.write(to: srcDir.appending(path: "scene.pkg"))
+
+                let baseID = UUID().uuidString.lowercased()
+                let firstID = lowercaseFirst ? baseID.lowercased() : baseID.uppercased()
+                let secondID = lowercaseFirst ? baseID.uppercased() : baseID.lowercased()
+
+                let built = try MirageSyncManifestBuilder.build(directory: srcDir)
+                let firstOffer = built.withTransferID(firstID)
+                let secondOffer = built.withTransferID(secondID)
+
+                let offerCallbacks = LockedBox<Int>(0)
+                let firstEntered = DispatchSemaphore(value: 0)
+                handler.onOfferReceived = { _ in
+                    var total = 0
+                    let prev = offerCallbacks.get()
+                    total = prev + 1
+                    offerCallbacks.set(total)
+                    firstEntered.signal()
+                }
+
+                let s1 = try MirageSyncClient.connect(
+                    host: "127.0.0.1",
+                    port: server.boundPort,
+                    local: clientId,
+                    auth: .trusted(expectedServerDeviceID: serverId.deviceID),
+                    trustStore: cliTrust
+                )
+                defer { s1.close() }
+                let s2 = try MirageSyncClient.connect(
+                    host: "127.0.0.1",
+                    port: server.boundPort,
+                    local: clientId,
+                    auth: .trusted(expectedServerDeviceID: serverId.deviceID),
+                    trustStore: cliTrust
+                )
+                defer { s2.close() }
+
+                try s1.transport.writeFrame(
+                    type: .transferOffer,
+                    plaintext: try MirageSyncProtocol.encodeOffer(firstOffer),
+                    idleTimeout: 5
+                )
+                let acc1 = try MirageSyncTransferAccept(
+                    dictionary: try s1.transport.readFrameExpecting(.transferAccept, idleTimeout: 5).jsonDictionary()
+                )
+                precondition(acc1.accepted && acc1.transferID == firstID)
+                precondition(firstEntered.wait(timeout: .now() + 5) == .success)
+
+                // Write a partial chunk into first transfer so staging dir has live in-progress data.
+                let pkgEntry = firstOffer.files.first { $0.path == "scene.pkg" }!
+                try s1.transport.writeJSON(type: .fileHeader, object: [
+                    "transferId": firstID,
+                    "index": pkgEntry.index,
+                    "offset": 0,
+                    "length": payload.count,
+                ], idleTimeout: 5)
+                try s1.transport.writeFileChunk(
+                    fileIndex: pkgEntry.index,
+                    offset: 0,
+                    data: Data(payload.prefix(4096)),
+                    idleTimeout: 5
+                )
+
+                var secondGotBusy = false
+                do {
+                    _ = try MirageSyncTransferEngine.sendDirectory(
+                        session: s2,
+                        directory: srcDir,
+                        offer: secondOffer
+                    )
+                } catch MirageSyncError.transferFailed(let code, _) {
+                    secondGotBusy = (code == MirageSyncProtocol.ErrorCode.busy.rawValue)
+                }
+                precondition(secondGotBusy && offerCallbacks.get() == 1)
+
+                let canonicalStage = MirageSyncTransferEngine.stagingDirectory(in: stagingDir, forTransferID: firstID)
+                precondition(FileManager.default.fileExists(atPath: canonicalStage.path))
+                precondition(FileManager.default.fileExists(atPath: stagingDir.appending(path: "\(baseID).meta.json").path))
+
+                // Finish transfer #1 -> must succeed with exact payload.
+                try s1.transport.writeFileChunk(
+                    fileIndex: pkgEntry.index,
+                    offset: 4096,
+                    data: Data(payload.dropFirst(4096)),
+                    idleTimeout: 5
+                )
+                let pjEntry = firstOffer.files.first { $0.path == "project.json" }!
+                let pjData = try Data(contentsOf: srcDir.appending(path: "project.json"))
+                try s1.transport.writeJSON(type: .fileHeader, object: [
+                    "transferId": firstID,
+                    "index": pjEntry.index,
+                    "offset": 0,
+                    "length": pjData.count,
+                ], idleTimeout: 5)
+                try s1.transport.writeFileChunk(fileIndex: pjEntry.index, offset: 0, data: pjData, idleTimeout: 5)
+                try s1.transport.writeJSON(type: .transferCommit, object: ["transferId": firstID], idleTimeout: 5)
+                let res = try MirageSyncTransferResult(
+                    dictionary: try s1.transport.readFrameExpecting(.transferResult, idleTimeout: 5).jsonDictionary()
+                )
+                precondition(res.ok && !res.savedID.isEmpty)
+                let savedData = try Data(contentsOf: importedDir.appending(path: res.savedID).appending(path: "scene.pkg"))
+                precondition(savedData == payload)
+            }
+        }
+
+        // 3. Revocation & cancellation during verifyLoadable + synchronization boundary
+        // Tests Workshop replacement (original untouched), same-key re-pair non-resurrection,
+        // local import non-creation, and server disconnectPeer synchronization boundary.
+        do {
+            let serverId = makeIdentity(id: "R3-REV-SRV", name: "RevSrv", platform: "macos")
+            let clientId = makeIdentity(id: "R3-REV-CLI", name: "RevCli", platform: "android")
+            let srvTrust = MirageSyncFileTrustStore(fileURL: root.appending(path: "rev-st.json"))
+            let cliTrust = MirageSyncFileTrustStore(fileURL: root.appending(path: "rev-ct.json"))
+            let gate = MirageSyncPairingGate()
+            let stagingDir = root.appending(path: "rev-stg", directoryHint: .isDirectory)
+            let workshopDir = root.appending(path: "rev-ws", directoryHint: .isDirectory)
+            let importedDir = root.appending(path: "rev-imp", directoryHint: .isDirectory)
+            let handler = TestReceiveHandler(
+                workshopDir: workshopDir,
+                importedDir: importedDir,
+                stagingDir: stagingDir
+            )
+            let server = MirageSyncServer(
+                identity: serverId,
+                trustStore: srvTrust,
+                pairingGate: gate,
+                stagingRoot: stagingDir,
+                delegate: handler
+            )
+            try server.start(port: 0, loopbackOnly: true)
+            defer { server.stop() }
+
+            // 3a. Pre-populate Workshop item 987654321 with original-v1.
+            let wsTarget = workshopDir.appending(path: "987654321", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: wsTarget, withIntermediateDirectories: true)
+            try Data("{\"title\":\"OriginalV1\",\"type\":\"scene\",\"file\":\"scene.pkg\"}".utf8)
+                .write(to: wsTarget.appending(path: "project.json"))
+            let originalBytes = Data("original-workshop-v1".utf8)
+            try originalBytes.write(to: wsTarget.appending(path: "scene.pkg"))
+
+            let wsUpdateSrc = root.appending(path: "ws-update-src", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: wsUpdateSrc, withIntermediateDirectories: true)
+            try Data("{\"title\":\"RevokedV2\",\"type\":\"scene\",\"file\":\"scene.pkg\"}".utf8)
+                .write(to: wsUpdateSrc.appending(path: "project.json"))
+            try Data("revoked-workshop-v2-payload".utf8).write(to: wsUpdateSrc.appending(path: "scene.pkg"))
+            let wsOffer = try MirageSyncManifestBuilder.build(
+                directory: wsUpdateSrc,
+                metadata: MirageSyncManifestBuilder.Metadata(
+                    transferID: UUID().uuidString.uppercased(),
+                    wallpaperID: "987654321",
+                    sourceKind: .workshop,
+                    contentRating: "Everyone",
+                    description: "",
+                    baked: false,
+                    dependencyID: "",
+                    titleOverride: "RevokedV2"
+                )
+            )
+
+            // Test revoke inside verifyLoadable (without immediate disconnect first so wire result arrives).
+            let p1 = gate.openPINWindow()
+            _ = try MirageSyncClient.connect(
+                host: "127.0.0.1",
+                port: server.boundPort,
+                local: clientId,
+                auth: .pin(p1),
+                trustStore: cliTrust
+            ).close()
+            handler.onVerifyLoadable = { _, _ in
+                try? srvTrust.remove(deviceID: clientId.deviceID)
+            }
+            let sRev1 = try MirageSyncClient.connect(
+                host: "127.0.0.1",
+                port: server.boundPort,
+                local: clientId,
+                auth: .trusted(expectedServerDeviceID: serverId.deviceID),
+                trustStore: cliTrust
+            )
+            var gotAuthFailed1 = false
+            do {
+                _ = try MirageSyncTransferEngine.sendDirectory(
+                    session: sRev1,
+                    directory: wsUpdateSrc,
+                    offer: wsOffer
+                )
+            } catch MirageSyncError.transferFailed(let code, _) {
+                gotAuthFailed1 = (code == MirageSyncProtocol.ErrorCode.authFailed.rawValue)
+            }
+            sRev1.close()
+            precondition(gotAuthFailed1)
+            let actualWsBytes = try Data(contentsOf: wsTarget.appending(path: "scene.pkg"))
+            precondition(actualWsBytes == originalBytes)
+            let canonicalWsStage = MirageSyncTransferEngine.stagingDirectory(
+                in: stagingDir,
+                forTransferID: wsOffer.transferID
+            )
+            precondition(!FileManager.default.fileExists(atPath: canonicalWsStage.path))
+            precondition(!FileManager.default.fileExists(
+                atPath: stagingDir.appending(
+                    path: "\(MirageSyncProtocol.canonicalTransferID(wsOffer.transferID)).meta.json"
+                ).path
+            ))
+
+            // 3b. Same-key re-pair inside verifyLoadable (generation bumps) -> stale session still rejected!
+            let p2 = gate.openPINWindow()
+            _ = try MirageSyncClient.connect(
+                host: "127.0.0.1",
+                port: server.boundPort,
+                local: clientId,
+                auth: .pin(p2),
+                trustStore: cliTrust
+            ).close()
+            let existingTrusted = srvTrust.find(deviceID: clientId.deviceID)!
+            handler.onVerifyLoadable = { _, _ in
+                try? srvTrust.remove(deviceID: clientId.deviceID)
+                try? srvTrust.save(existingTrusted)
+            }
+            let wsOffer2 = wsOffer.withTransferID(UUID().uuidString)
+            let sRev2 = try MirageSyncClient.connect(
+                host: "127.0.0.1",
+                port: server.boundPort,
+                local: clientId,
+                auth: .trusted(expectedServerDeviceID: serverId.deviceID),
+                trustStore: cliTrust
+            )
+            var gotAuthFailed2 = false
+            do {
+                _ = try MirageSyncTransferEngine.sendDirectory(
+                    session: sRev2,
+                    directory: wsUpdateSrc,
+                    offer: wsOffer2
+                )
+            } catch MirageSyncError.transferFailed(let code, _) {
+                gotAuthFailed2 = (code == MirageSyncProtocol.ErrorCode.authFailed.rawValue)
+            }
+            sRev2.close()
+            precondition(gotAuthFailed2)
+            let actualWsBytes2 = try Data(contentsOf: wsTarget.appending(path: "scene.pkg"))
+            precondition(actualWsBytes2 == originalBytes)
+            precondition(!FileManager.default.fileExists(
+                atPath: MirageSyncTransferEngine.stagingDirectory(in: stagingDir, forTransferID: wsOffer2.transferID).path
+            ))
+
+            // 3c. Local import + cross-thread removeTrustedPeer(remove + disconnectPeer) inside verifyLoadable.
+            let localSrc = root.appending(path: "rev-local-src", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: localSrc, withIntermediateDirectories: true)
+            try Data("{\"title\":\"RevokedLocal\",\"type\":\"video\",\"file\":\"v.mp4\"}".utf8)
+                .write(to: localSrc.appending(path: "project.json"))
+            try Data("local-revoked-video".utf8).write(to: localSrc.appending(path: "v.mp4"))
+            let localOffer = try MirageSyncManifestBuilder.build(directory: localSrc)
+
+            let verifyEntered = DispatchSemaphore(value: 0)
+            let allowVerifyFinish = DispatchSemaphore(value: 0)
+            let verifyExited = DispatchSemaphore(value: 0)
+            handler.onVerifyLoadable = { _, _ in
+                verifyEntered.signal()
+                _ = allowVerifyFinish.wait(timeout: .now() + 10)
+            }
+
+            let sRev3 = try MirageSyncClient.connect(
+                host: "127.0.0.1",
+                port: server.boundPort,
+                local: clientId,
+                auth: .trusted(expectedServerDeviceID: serverId.deviceID),
+                trustStore: cliTrust
+            )
+            let clientDone = DispatchSemaphore(value: 0)
+            let clientFailed = LockedFlag()
+            DispatchQueue.global().async {
+                defer {
+                    sRev3.close()
+                    clientDone.signal()
+                }
+                do {
+                    _ = try MirageSyncTransferEngine.sendDirectory(
+                        session: sRev3,
+                        directory: localSrc,
+                        offer: localOffer
+                    )
+                } catch {
+                    clientFailed.set(true)
+                }
+            }
+            precondition(verifyEntered.wait(timeout: .now() + 10) == .success)
+            // Revoke + disconnectPeer must complete promptly without deadlocking while verifyLoadable waits.
+            try srvTrust.remove(deviceID: clientId.deviceID)
+            server.disconnectPeer(deviceID: clientId.deviceID)
+            allowVerifyFinish.signal()
+            verifyExited.signal()
+            precondition(clientDone.wait(timeout: .now() + 10) == .success)
+            precondition(clientFailed.get())
+            // Poll briefly for server-side receiveTransfer cleanup of stagedDir & sidecar after session close.
+            let localCanonicalStage = MirageSyncTransferEngine.stagingDirectory(
+                in: stagingDir,
+                forTransferID: localOffer.transferID
+            )
+            let localSidecar = stagingDir.appending(
+                path: "\(MirageSyncProtocol.canonicalTransferID(localOffer.transferID)).meta.json"
+            )
+            for _ in 0..<40 {
+                if !FileManager.default.fileExists(atPath: localCanonicalStage.path)
+                    && !FileManager.default.fileExists(atPath: localSidecar.path) {
+                    break
+                }
+                Thread.sleep(forTimeInterval: 0.025)
+            }
+            precondition(!FileManager.default.fileExists(atPath: localCanonicalStage.path))
+            precondition(!FileManager.default.fileExists(atPath: localSidecar.path))
+            let importedEntries = (try? FileManager.default.contentsOfDirectory(atPath: importedDir.path)) ?? []
+            precondition(importedEntries.isEmpty)
+
+            // 3d. Cancellation during verifyLoadable (server.stop()) -> no imported entry created & staging cleaned.
+            let p4 = gate.openPINWindow()
+            _ = try MirageSyncClient.connect(
+                host: "127.0.0.1",
+                port: server.boundPort,
+                local: clientId,
+                auth: .pin(p4),
+                trustStore: cliTrust
+            ).close()
+            let cancelOffer = localOffer.withTransferID(UUID().uuidString)
+            let cancelEntered = DispatchSemaphore(value: 0)
+            let allowCancelFinish = DispatchSemaphore(value: 0)
+            handler.onVerifyLoadable = { _, _ in
+                cancelEntered.signal()
+                _ = allowCancelFinish.wait(timeout: .now() + 10)
+            }
+            let sCancel = try MirageSyncClient.connect(
+                host: "127.0.0.1",
+                port: server.boundPort,
+                local: clientId,
+                auth: .trusted(expectedServerDeviceID: serverId.deviceID),
+                trustStore: cliTrust
+            )
+            let cancelClientDone = DispatchSemaphore(value: 0)
+            let cancelFailed = LockedFlag()
+            DispatchQueue.global().async {
+                defer {
+                    sCancel.close()
+                    cancelClientDone.signal()
+                }
+                do {
+                    _ = try MirageSyncTransferEngine.sendDirectory(
+                        session: sCancel,
+                        directory: localSrc,
+                        offer: cancelOffer
+                    )
+                } catch {
+                    cancelFailed.set(true)
+                }
+            }
+            precondition(cancelEntered.wait(timeout: .now() + 10) == .success)
+            server.stop()
+            allowCancelFinish.signal()
+            precondition(cancelClientDone.wait(timeout: .now() + 10) == .success)
+            precondition(cancelFailed.get())
+            let cancelStage = MirageSyncTransferEngine.stagingDirectory(
+                in: stagingDir,
+                forTransferID: cancelOffer.transferID
+            )
+            for _ in 0..<40 {
+                if !FileManager.default.fileExists(atPath: cancelStage.path) { break }
+                Thread.sleep(forTimeInterval: 0.025)
+            }
+            precondition(!FileManager.default.fileExists(atPath: cancelStage.path))
+            let importedAfterCancel = (try? FileManager.default.contentsOfDirectory(atPath: importedDir.path)) ?? []
+            precondition(importedAfterCancel.isEmpty)
         }
     }
 }

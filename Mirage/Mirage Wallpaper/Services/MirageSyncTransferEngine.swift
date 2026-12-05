@@ -22,11 +22,43 @@ protocol MirageSyncReceiveDelegate: AnyObject {
         from sender: MirageSyncPeerInfo
     ) throws -> String
 
+    func syncTransferEngine(
+        commitStagedDirectory stagedDir: URL,
+        for offer: MirageSyncTransferOffer,
+        from sender: MirageSyncPeerInfo,
+        isAuthorized: () -> Bool,
+        isCancelled: () -> Bool
+    ) throws -> String
+
     func syncTransferEngine(didAbortTransferID transferID: String, error: Error)
 }
 
 extension MirageSyncReceiveDelegate {
     func syncTransferEngine(existingDirectoryFor offer: MirageSyncTransferOffer) -> URL? { nil }
+
+    func syncTransferEngine(
+        commitStagedDirectory stagedDir: URL,
+        for offer: MirageSyncTransferOffer,
+        from sender: MirageSyncPeerInfo,
+        isAuthorized: () -> Bool,
+        isCancelled: () -> Bool
+    ) throws -> String {
+        guard isAuthorized() else {
+            throw MirageSyncError.authRejected(
+                status: MirageSyncProtocol.AuthStatus.failed.rawValue,
+                message: L("该设备已从信任列表中移除。")
+            )
+        }
+        if isCancelled() || Task.isCancelled {
+            throw MirageSyncError.cancelled
+        }
+        return try syncTransferEngine(
+            commitStagedDirectory: stagedDir,
+            for: offer,
+            from: sender
+        )
+    }
+
     func syncTransferEngine(didAbortTransferID transferID: String, error: Error) {}
 }
 
@@ -64,7 +96,8 @@ enum MirageSyncTransferEngine {
 
         func acquire(stagingRoot: URL, transferID: String) -> ActiveTransferKey? {
             let canonicalRoot = stagingRoot.standardizedFileURL.resolvingSymlinksInPath().path
-            let key = ActiveTransferKey(stagingRootPath: canonicalRoot, transferID: transferID)
+            let canonicalID = MirageSyncProtocol.canonicalTransferID(transferID)
+            let key = ActiveTransferKey(stagingRootPath: canonicalRoot, transferID: canonicalID)
             return lock.withLock {
                 active.insert(key).inserted ? key : nil
             }
@@ -75,6 +108,20 @@ enum MirageSyncTransferEngine {
                 active.remove(key)
             }
         }
+    }
+
+    static func stagingDirectory(in stagingRoot: URL, forTransferID transferID: String) -> URL {
+        stagingRoot.appending(
+            path: MirageSyncProtocol.canonicalTransferID(transferID),
+            directoryHint: .isDirectory
+        )
+    }
+
+    private static func stageSidecarURL(in stagingRoot: URL, forTransferID transferID: String) -> URL {
+        stagingRoot.appending(
+            path: "\(MirageSyncProtocol.canonicalTransferID(transferID)).meta.json",
+            directoryHint: .notDirectory
+        )
     }
 
     // MARK: - Resume Planning & Send
@@ -364,7 +411,8 @@ enum MirageSyncTransferEngine {
                     throw authError
                 }
                 if error.errorCode == MirageSyncProtocol.ErrorCode.checksumMismatch.rawValue
-                    || error.errorCode == MirageSyncProtocol.ErrorCode.cancelled.rawValue {
+                    || error.errorCode == MirageSyncProtocol.ErrorCode.cancelled.rawValue
+                    || error.errorCode == MirageSyncProtocol.ErrorCode.authFailed.rawValue {
                     cleanupStaging(stagedDir: prepared.stagedDir, sidecarURL: prepared.sidecarURL)
                 }
                 sendResultErrorBestEffort(
@@ -691,8 +739,8 @@ enum MirageSyncTransferEngine {
         }
         try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
 
-        let stagedDir = stagingRoot.appending(path: transferID, directoryHint: .isDirectory)
-        let sidecarURL = stagingRoot.appending(path: "\(transferID).meta.json", directoryHint: .notDirectory)
+        let stagedDir = Self.stagingDirectory(in: stagingRoot, forTransferID: transferID)
+        let sidecarURL = Self.stageSidecarURL(in: stagingRoot, forTransferID: transferID)
         guard !MirageSyncManifestBuilder.isSymbolicLink(stagedDir.path) else {
             sendRejectBestEffort(transport: transport, transferID: transferID, reason: .io)
             throw MirageSyncError.io("Staged directory is a symlink")
@@ -814,7 +862,11 @@ enum MirageSyncTransferEngine {
         for (idx, done) in state.completedFiles.enumerated() where !done {
             throw MirageSyncError.protocolError("Missing file before commit: \(state.offer.files[idx].path)")
         }
-        try verifyStagedIntegrity(offer: state.offer, stagedDir: state.stagedDir, isCancelled: isCancelled)
+        try verifyStagedIntegrity(
+            offer: state.offer,
+            stagedDir: state.stagedDir,
+            isCancelled: { isCancelled() || !isAuthorized() }
+        )
 
         guard isAuthorized() else {
             throw MirageSyncError.authRejected(
@@ -827,7 +879,9 @@ enum MirageSyncTransferEngine {
         let savedID = try delegate.syncTransferEngine(
             commitStagedDirectory: state.stagedDir,
             for: state.offer,
-            from: session.remotePeer
+            from: session.remotePeer,
+            isAuthorized: isAuthorized,
+            isCancelled: isCancelled
         )
         cleanupStaging(stagedDir: state.stagedDir, sidecarURL: state.sidecarURL)
         let result = MirageSyncTransferResult(

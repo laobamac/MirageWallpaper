@@ -352,6 +352,7 @@ final class MirageSyncServer: @unchecked Sendable {
         for transport in transports {
             transport.close()
         }
+        MirageSyncLibraryIngestor.synchronizeRevocationBoundary()
     }
 
     func isPeerStillTrusted(_ peer: MirageSyncPeerInfo) -> Bool {
@@ -383,6 +384,7 @@ final class MirageSyncServer: @unchecked Sendable {
         for session in matching {
             session.close()
         }
+        MirageSyncLibraryIngestor.synchronizeRevocationBoundary()
     }
 
     private func acceptPendingConnections() {

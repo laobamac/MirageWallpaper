@@ -279,6 +279,7 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
         server?.disconnectPeer(deviceID: id)
         cancelOutgoingTransfers(forPeerDeviceID: id)
         resumeStore.removePeer(peerID: id)
+        MirageSyncLibraryIngestor.synchronizeRevocationBoundary()
         DispatchQueue.main.async { [weak self] in
             self?.refreshTrustedPeersOnMain()
         }
@@ -535,7 +536,8 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
                 },
                 onTransferProgress: { [weak self] transferID, received, total, _ in
                     guard let self else { return }
-                    let jobID = self.stateLock.withLock { self.activeIncomingProgressIDs[transferID] }
+                    let canonicalID = MirageSyncProtocol.canonicalTransferID(transferID)
+                    let jobID = self.stateLock.withLock { self.activeIncomingProgressIDs[canonicalID] }
                     if let jobID {
                         MobileTransferProgressModel.shared.updateReceiving(
                             id: jobID,
@@ -897,7 +899,10 @@ extension MirageSyncService: MirageSyncReceiveDelegate {
             )
         }
         let existingDir = syncTransferEngine(existingDirectoryFor: offer)
-        let offerStageDir = stagingDir.appending(path: offer.transferID, directoryHint: .isDirectory)
+        let offerStageDir = MirageSyncTransferEngine.stagingDirectory(
+            in: stagingDir,
+            forTransferID: offer.transferID
+        )
         let plans = MirageSyncTransferEngine.planResume(
             offer: offer,
             stagingDir: offerStageDir,
@@ -907,8 +912,9 @@ extension MirageSyncService: MirageSyncReceiveDelegate {
             wallpaperTitle: offer.title,
             peerName: sender.deviceName
         )
+        let canonicalID = MirageSyncProtocol.canonicalTransferID(offer.transferID)
         stateLock.withLock {
-            activeIncomingProgressIDs[offer.transferID] = jobID
+            activeIncomingProgressIDs[canonicalID] = jobID
         }
         return MirageSyncTransferAccept(
             transferID: offer.transferID,
@@ -936,15 +942,35 @@ extension MirageSyncService: MirageSyncReceiveDelegate {
         for offer: MirageSyncTransferOffer,
         from sender: MirageSyncPeerInfo
     ) throws -> String {
+        try syncTransferEngine(
+            commitStagedDirectory: stagedDir,
+            for: offer,
+            from: sender,
+            isAuthorized: { self.isPeerStillTrusted(sender) },
+            isCancelled: { false }
+        )
+    }
+
+    func syncTransferEngine(
+        commitStagedDirectory stagedDir: URL,
+        for offer: MirageSyncTransferOffer,
+        from sender: MirageSyncPeerInfo,
+        isAuthorized: () -> Bool,
+        isCancelled: () -> Bool
+    ) throws -> String {
+        let canonicalID = MirageSyncProtocol.canonicalTransferID(offer.transferID)
         let jobID = stateLock.withLock {
-            activeIncomingProgressIDs.removeValue(forKey: offer.transferID)
+            activeIncomingProgressIDs.removeValue(forKey: canonicalID)
         }
         do {
-            guard isPeerStillTrusted(sender) else {
+            guard isAuthorized() else {
                 throw MirageSyncError.authRejected(
                     status: MirageSyncProtocol.AuthStatus.failed.rawValue,
                     message: L("该设备已从信任列表中移除。")
                 )
+            }
+            if isCancelled() || Task.isCancelled {
+                throw MirageSyncError.cancelled
             }
             let request = MirageSyncIngestRequest(
                 workshopID: offer.wallpaperID,
@@ -957,6 +983,8 @@ extension MirageSyncService: MirageSyncReceiveDelegate {
                 importedDir: WallpaperLibrary.shared.importedDirectory,
                 stagedDir: stagedDir,
                 request: request,
+                isAuthorized: isAuthorized,
+                isCancelled: isCancelled,
                 verifyLoadable: { stagedURL in
                     let loaded = WEWallpaper.load(from: stagedURL)
                     guard loaded.isValid,
@@ -988,8 +1016,9 @@ extension MirageSyncService: MirageSyncReceiveDelegate {
     }
 
     func syncTransferEngine(didAbortTransferID transferID: String, error: Error) {
+        let canonicalID = MirageSyncProtocol.canonicalTransferID(transferID)
         let jobID = stateLock.withLock {
-            activeIncomingProgressIDs.removeValue(forKey: transferID)
+            activeIncomingProgressIDs.removeValue(forKey: canonicalID)
         }
         if let jobID {
             MobileTransferProgressModel.shared.fail(id: jobID, message: error.localizedDescription)

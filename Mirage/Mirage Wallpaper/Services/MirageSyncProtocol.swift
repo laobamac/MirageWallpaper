@@ -209,6 +209,13 @@ enum MirageSyncProtocol {
         id.count == 36 && UUID(uuidString: id) != nil
     }
 
+    static func canonicalTransferID(_ raw: String) -> String {
+        guard let uuid = UUID(uuidString: raw) else {
+            return raw.lowercased()
+        }
+        return uuid.uuidString.lowercased()
+    }
+
     static func isValidDeviceID(_ id: String) -> Bool {
         guard !id.isEmpty, id.count <= 128 else { return false }
         for scalar in id.unicodeScalars {

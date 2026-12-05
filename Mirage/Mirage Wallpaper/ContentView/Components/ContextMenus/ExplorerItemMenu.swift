@@ -203,7 +203,7 @@ struct ExplorerItemMenu: SubviewOfContentView {
 
     private var mobileTransferMenu: some View {
         Menu {
-            let syncPeers = peerSyncService.reachableTrustedPeers
+            let syncPeers = peerSyncService.onlineTrustedPeers
             if !syncPeers.isEmpty {
                 Section("Mirage 互传（原版壁纸）") {
                     ForEach(syncPeers) { peer in

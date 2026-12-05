@@ -41,7 +41,23 @@ final class MirageSyncResumeStore: @unchecked Sendable {
         self.fileURL = fileURL
         if let data = try? Data(contentsOf: fileURL),
            let decoded = try? JSONDecoder().decode([Record].self, from: data) {
-            self.records = decoded.filter { MirageSyncProtocol.isValidTransferID($0.transferID) }
+            var deduplicatedByTransferID: [String: Record] = [:]
+            for record in decoded where MirageSyncProtocol.isValidTransferID(record.transferID) {
+                let canonicalID = MirageSyncProtocol.canonicalTransferID(record.transferID)
+                let normalized = Record(
+                    peerID: record.peerID,
+                    sourceKey: record.sourceKey,
+                    manifestFingerprint: record.manifestFingerprint,
+                    transferID: canonicalID,
+                    updatedAtMs: record.updatedAtMs
+                )
+                if let existing = deduplicatedByTransferID[canonicalID],
+                   existing.updatedAtMs > normalized.updatedAtMs {
+                    continue
+                }
+                deduplicatedByTransferID[canonicalID] = normalized
+            }
+            self.records = deduplicatedByTransferID.values.sorted { $0.updatedAtMs < $1.updatedAtMs }
         }
     }
 
@@ -80,7 +96,7 @@ final class MirageSyncResumeStore: @unchecked Sendable {
                     && !inFlightTransferIDs.contains(record.transferID)
             }
 
-            let transferID = UUID().uuidString
+            let transferID = UUID().uuidString.lowercased()
             inFlightTransferIDs.insert(transferID)
             records.append(Record(
                 peerID: peerID,
@@ -116,11 +132,12 @@ final class MirageSyncResumeStore: @unchecked Sendable {
     }
 
     func releaseTransferID(_ transferID: String, outcome: ReleaseOutcome) {
+        let canonicalID = MirageSyncProtocol.canonicalTransferID(transferID)
         lock.withLock {
-            inFlightTransferIDs.remove(transferID)
+            inFlightTransferIDs.remove(canonicalID)
             guard outcome != .keepForResume else { return }
             let before = records.count
-            records.removeAll { $0.transferID == transferID }
+            records.removeAll { $0.transferID == canonicalID }
             if records.count != before {
                 try? persistLocked()
             }
