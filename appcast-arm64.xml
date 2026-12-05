@@ -7,6 +7,24 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         <title>Mirage</title>
         <item>
             <title>1.1.6</title>
+            <pubDate>Sat, 05 Dec 2026 11:11:15 +0000</pubDate>
+            <link>https://github.com/laobamac/MirageWallpaper</link>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>590</sparkle:version>
+            <sparkle:shortVersionString>1.1.6</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.2</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="plain-text"><![CDATA[Commit: 104b4857a8c1a22c5b6e12e5d7670ea32cef4bf5
+Channel: beta
+
+fix(scene): restore cursor-driven X-Ray effects
+
+
+]]></description>
+            <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-590-104b4857a8c1-macOS-arm64.zip" length="109716519" type="application/octet-stream" sparkle:edSignature="onmx3W84XniMU0N2L84oQ2RmC+zVUYN4da12E0qSddufqO1oEqRzHm/Rvz9bjwztfmAyGrRwJtJ3xiThuubnAg=="/>
+        </item>
+        <item>
+            <title>1.1.6</title>
             <pubDate>Sat, 05 Dec 2026 10:46:09 +0000</pubDate>
             <link>https://github.com/laobamac/MirageWallpaper</link>
             <sparkle:channel>beta</sparkle:channel>
@@ -167,24 +185,6 @@ fix(wallpaper): prevent wallpaper flashes on wake and unlock
 
 ]]></description>
             <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-584-f02690de081f-macOS-arm64.zip" length="110707249" type="application/octet-stream" sparkle:edSignature="WVX8K87GiqOaaYGP7wWkS1n5lQ1msql12/wJ4V1/dDNuAO+1ouzhaSj13UauQ3mcKGlnQmdnSKUnax2PlDFCDg=="/>
-        </item>
-        <item>
-            <title>1.1.6</title>
-            <pubDate>Fri, 04 Dec 2026 12:35:05 +0000</pubDate>
-            <link>https://github.com/laobamac/MirageWallpaper</link>
-            <sparkle:channel>beta</sparkle:channel>
-            <sparkle:version>583</sparkle:version>
-            <sparkle:shortVersionString>1.1.6</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.2</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="plain-text"><![CDATA[Commit: 09b99f8c6e16514399128b064f937acadb188168
-Channel: beta
-
-fix(wallpaper): repair dynamic lock screen previews
-
-
-]]></description>
-            <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-583-09b99f8c6e16-macOS-arm64.zip" length="110694990" type="application/octet-stream" sparkle:edSignature="AxPQX27knYxY99Wz5Ke9S61wtr9BH10kkd5njz1HJgtnGpaaXkr9raJ1kyTm2kkLRQX+cqwdYStbQzO+SDpMBQ=="/>
         </item>
         <item>
             <title>1.1.6</title>
@@ -699,6 +699,6 @@ Builds use ad-hoc signing; macOS may require “Open Anyway” under System Sett
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: G4jaJD4SBCn3t6gn5DCrcc/fDmtUskYIpmLNcwUtxbsvzjOg3KCixmR2Iyzqx4hgXU6tE3SNtBuhRhiK8zPYBw==
-length: 54869
+edSignature: f732ekVacs8esPgp3tXH2ATAu/1FQQ99eenYnKMGIBbHJQNQ9iq6adzXZWQw6eATbGDRsjxljK5qWcULTHjxCg==
+length: 54865
 -->
