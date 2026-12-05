@@ -19,6 +19,7 @@ import sr.pkg_fs;
 import sr.script;
 import sr.scene_uniform_updater;
 import sr.spec_texs;
+import sr.text;
 import sr.types;
 import sr.vulkan;
 import sr.vulkan_render;
@@ -407,6 +408,895 @@ void TestPointerUniformsIgnoreParallaxDelay() {
           "pointer uniform uses the current raw frame sample");
     Check(Near(previous[0], 0.2f) && Near(previous[1], 0.8f),
           "previous pointer uniform uses the preceding raw frame sample");
+}
+
+void TestEffectTextureProjectionMatrix() {
+    auto read_mat4 = [](const sr::ShaderValue& value) -> Eigen::Matrix4d {
+        Eigen::Matrix4d m = Eigen::Matrix4d::Identity();
+        for (int col = 0; col < 4; ++col) {
+            for (int row = 0; row < 4; ++row) {
+                m(row, col) = static_cast<double>(value[static_cast<std::size_t>(col * 4 + row)]);
+            }
+        }
+        return m;
+    };
+    auto unproject_cursor_uv =
+        [](const Eigen::Matrix4d& etvpi, double x01, double y01) -> std::array<double, 2> {
+        const Eigen::Vector4d pre(2.0 * x01 - 1.0, 1.0 - 2.0 * y01, 0.0, 1.0);
+        const Eigen::Vector4d p = etvpi * pre;
+        double                u = (p.x() * 0.5) / p.w() + 0.5;
+        double                v = 1.0 - ((p.y() * 0.5) / p.w() + 0.5);
+        return { u, v };
+    };
+
+    // 1. Portrait ASPECTCROP & ASPECTFIT of a 3840x2160 scene on 1080x2400.
+    {
+        sr::Scene scene;
+        scene.SetProjectionKind(sr::SceneProjectionKind::OrthographicCanvas);
+        scene.ortho[0] = 3840;
+        scene.ortho[1] = 2160;
+        sr::SceneNode camera_node;
+        camera_node.SetTranslate({ 1920.0f, 1080.0f, 0.0f });
+        auto camera = std::make_shared<sr::SceneCamera>(
+            sr::SceneCamera::MakeOrthographic(3840.0, 2160.0, -5000.0, 5000.0));
+        camera->AttatchNode(&camera_node);
+        scene.cameras["global"]             = camera;
+        scene.cameras["global_perspective"] = std::make_shared<sr::SceneCamera>(
+            sr::SceneCamera::MakePerspective(16.0 / 9.0, 5.0, 15000.0, 50.0));
+        scene.cameras["effect"] = std::make_shared<sr::SceneCamera>(
+            sr::SceneCamera::MakeOrthographic(2.0, 2.0, -1.0, 1.0));
+        scene.activeCamera = camera.get();
+
+        sr::vulkan::UpdateCameraFillModeForExtent(scene, sr::FillMode::ASPECTCROP, 1080, 2400);
+        sr::vulkan::UpdateCameraPositionForExtent(
+            scene, sr::FillMode::ASPECTCROP, { 0.5, 0.5 }, 1080, 2400);
+
+        sr::SceneNode layer_node;
+        layer_node.SetTranslate({ 1920.0f, 1080.0f, 0.0f });
+        layer_node.SetSize({ 3840.0f, 2160.0f });
+        layer_node.SetHitCenter({ 0.0f, 0.0f });
+
+        sr::SceneNode effect_node;
+        effect_node.SetCamera("effect");
+        auto effect_mesh = std::make_shared<sr::SceneMesh>();
+        effect_mesh->AddMaterial(sr::SceneMaterial {});
+        effect_node.AddMesh(effect_mesh);
+
+        sr::SceneUniformUpdater  updater(&scene);
+        sr::SceneUniformNodeData eff_data;
+        eff_data.effect_projection_fullscreen = false;
+        eff_data.effect_projection_node       = &layer_node;
+        eff_data.effect_projection_size       = { 3840.0f, 2160.0f };
+        updater.SetNodeData(&effect_node, eff_data);
+        updater.SetNodeData(&layer_node, sr::SceneUniformNodeData {});
+
+        // Specifically request ONLY ETVP / ETVPI (no g_ModelViewProjectionMatrix), matching
+        // shaders like cursorripple_apply_force.vert.
+        updater.InitUniforms(&effect_node, [](std::string_view name) {
+            return name == "g_EffectTextureProjectionMatrix" ||
+                   name == "g_EffectTextureProjectionMatrixInverse";
+        });
+
+        sr::sprite_map_t sprites;
+        Eigen::Matrix4d  etvp     = Eigen::Matrix4d::Identity();
+        Eigen::Matrix4d  etvp_inv = Eigen::Matrix4d::Identity();
+        bool             saw_etvp = false;
+        bool             saw_inv  = false;
+        auto             capture  = [&](std::string_view name, sr::ShaderValue value) {
+            if (name == "g_EffectTextureProjectionMatrix") {
+                etvp     = read_mat4(value);
+                saw_etvp = true;
+            }
+            if (name == "g_EffectTextureProjectionMatrixInverse") {
+                etvp_inv = read_mat4(value);
+                saw_inv  = true;
+            }
+        };
+
+        updater.UpdateUniforms(&effect_node,
+                               sprites,
+                               capture,
+                               sr::SceneRenderViewKind::Primary,
+                               sr::SceneRenderAlphaMode::Composite);
+        Check(saw_etvp && saw_inv,
+              "effect node requesting only ETVP/ETVPI receives updated uniforms");
+
+        const double visible_u_span =
+            (2160.0 * (1080.0 / 2400.0)) / 3840.0; // 972 / 3840 = 0.253125
+        const auto uv_tl     = unproject_cursor_uv(etvp_inv, 0.0, 0.0);
+        const auto uv_br     = unproject_cursor_uv(etvp_inv, 1.0, 1.0);
+        const auto uv_center = unproject_cursor_uv(etvp_inv, 0.5, 0.5);
+        Check(Near(static_cast<float>(uv_tl[0]), static_cast<float>(0.5 - visible_u_span * 0.5)) &&
+                  Near(static_cast<float>(uv_tl[1]), 0.0f),
+              "centered portrait crop unprojects top-left screen corner to cropped texture edge");
+        Check(
+            Near(static_cast<float>(uv_br[0]), static_cast<float>(0.5 + visible_u_span * 0.5)) &&
+                Near(static_cast<float>(uv_br[1]), 1.0f),
+            "centered portrait crop unprojects bottom-right screen corner to cropped texture edge");
+        Check(Near(static_cast<float>(uv_center[0]), 0.5f) &&
+                  Near(static_cast<float>(uv_center[1]), 0.5f),
+              "centered portrait crop keeps screen center at texture center");
+
+        // Panned left (position.x = 0.0): screen [0, 1] maps to texture [0, 0.253125].
+        sr::vulkan::UpdateCameraPositionForExtent(
+            scene, sr::FillMode::ASPECTCROP, { 0.0, 0.5 }, 1080, 2400);
+        updater.UpdateUniforms(&effect_node,
+                               sprites,
+                               capture,
+                               sr::SceneRenderViewKind::Primary,
+                               sr::SceneRenderAlphaMode::Composite);
+        const auto uv_pan_left  = unproject_cursor_uv(etvp_inv, 0.0, 0.25);
+        const auto uv_pan_right = unproject_cursor_uv(etvp_inv, 1.0, 0.75);
+        Check(Near(static_cast<float>(uv_pan_left[0]), 0.0f) &&
+                  Near(static_cast<float>(uv_pan_left[1]), 0.25f) &&
+                  Near(static_cast<float>(uv_pan_right[0]), static_cast<float>(visible_u_span)) &&
+                  Near(static_cast<float>(uv_pan_right[1]), 0.75f),
+              "left-panned portrait crop unprojects screen edges to [0, visible_u_span]");
+
+        // Arbitrarily panned (position = {0.25, 0.5}): verify forward round-trip.
+        sr::vulkan::UpdateCameraPositionForExtent(
+            scene, sr::FillMode::ASPECTCROP, { 0.25, 0.5 }, 1080, 2400);
+        updater.UpdateUniforms(&effect_node,
+                               sprites,
+                               capture,
+                               sr::SceneRenderViewKind::Primary,
+                               sr::SceneRenderAlphaMode::Composite);
+        for (auto [sx, sy] : std::array<std::array<double, 2>, 3> {
+                 { { 0.1, 0.2 }, { 0.5, 0.5 }, { 0.9, 0.85 } } }) {
+            const auto            uv = unproject_cursor_uv(etvp_inv, sx, sy);
+            const Eigen::Vector4d world_pt(
+                1920.0 + (uv[0] - 0.5) * 3840.0, 1080.0 + (0.5 - uv[1]) * 2160.0, 0.0, 1.0);
+            const Eigen::Vector4d clip = camera->GetViewProjectionMatrix() * world_pt;
+            const double          rx   = clip.x() / clip.w();
+            const double          ry   = clip.y() / clip.w();
+            Check(Near(static_cast<float>(rx), static_cast<float>(2.0 * sx - 1.0)) &&
+                      Near(static_cast<float>(ry), static_cast<float>(1.0 - 2.0 * sy)),
+                  "panned portrait crop unprojected texture UV round-trips to screen NDC");
+        }
+
+        // Portrait ASPECTFIT (1080x2400, position = {0.5, 0.5}): verify forward round-trip.
+        sr::vulkan::UpdateCameraFillModeForExtent(scene, sr::FillMode::ASPECTFIT, 1080, 2400);
+        sr::vulkan::UpdateCameraPositionForExtent(
+            scene, sr::FillMode::ASPECTFIT, { 0.5, 0.5 }, 1080, 2400);
+        updater.UpdateUniforms(&effect_node,
+                               sprites,
+                               capture,
+                               sr::SceneRenderViewKind::Primary,
+                               sr::SceneRenderAlphaMode::Composite);
+        for (auto [sx, sy] : std::array<std::array<double, 2>, 3> {
+                 { { 0.1, 0.4 }, { 0.5, 0.5 }, { 0.9, 0.6 } } }) {
+            const auto            uv = unproject_cursor_uv(etvp_inv, sx, sy);
+            const Eigen::Vector4d world_pt(
+                1920.0 + (uv[0] - 0.5) * 3840.0, 1080.0 + (0.5 - uv[1]) * 2160.0, 0.0, 1.0);
+            const Eigen::Vector4d clip = camera->GetViewProjectionMatrix() * world_pt;
+            const double          rx   = clip.x() / clip.w();
+            const double          ry   = clip.y() / clip.w();
+            Check(Near(static_cast<float>(rx), static_cast<float>(2.0 * sx - 1.0)) &&
+                      Near(static_cast<float>(ry), static_cast<float>(1.0 - 2.0 * sy)),
+                  "portrait ASPECTFIT unprojected texture UV round-trips to screen NDC");
+        }
+
+        // Fullscreen effect keeps ETVP and ETVPI at identity.
+        eff_data.effect_projection_fullscreen = true;
+        updater.SetNodeData(&effect_node, eff_data);
+        updater.UpdateUniforms(&effect_node,
+                               sprites,
+                               capture,
+                               sr::SceneRenderViewKind::Primary,
+                               sr::SceneRenderAlphaMode::Composite);
+        Check(etvp.isApprox(Eigen::Matrix4d::Identity(), 1e-5) &&
+                  etvp_inv.isApprox(Eigen::Matrix4d::Identity(), 1e-5),
+              "fullscreen effects keep ETVP and ETVPI at identity");
+    }
+
+    // 2. Non-center layer alignment (HitCenter) unprojection.
+    {
+        sr::Scene scene;
+        scene.SetProjectionKind(sr::SceneProjectionKind::OrthographicCanvas);
+        scene.ortho[0] = 1920;
+        scene.ortho[1] = 1080;
+        sr::SceneNode camera_node;
+        camera_node.SetTranslate({ 960.0f, 540.0f, 0.0f });
+        auto camera = std::make_shared<sr::SceneCamera>(
+            sr::SceneCamera::MakeOrthographic(1920.0, 1080.0, -5000.0, 5000.0));
+        camera->AttatchNode(&camera_node);
+        scene.cameras["global"] = camera;
+        scene.cameras["effect"] = std::make_shared<sr::SceneCamera>(
+            sr::SceneCamera::MakeOrthographic(2.0, 2.0, -1.0, 1.0));
+        scene.activeCamera = camera.get();
+
+        // Layer origin at bottom-left (0, 0) with alignment offset (+480, +270) for 960x540 card:
+        // covers world x in [0, 960], y in [0, 540] -> bottom-left quarter of 1920x1080 screen.
+        sr::SceneNode layer_node;
+        layer_node.SetTranslate({ 0.0f, 0.0f, 0.0f });
+        layer_node.SetSize({ 960.0f, 540.0f });
+        layer_node.SetHitCenter({ 480.0f, 270.0f });
+
+        sr::SceneNode effect_node;
+        effect_node.SetCamera("effect");
+        auto effect_mesh = std::make_shared<sr::SceneMesh>();
+        effect_mesh->AddMaterial(sr::SceneMaterial {});
+        effect_node.AddMesh(effect_mesh);
+
+        sr::SceneUniformUpdater  updater(&scene);
+        sr::SceneUniformNodeData eff_data;
+        eff_data.effect_projection_node = &layer_node;
+        eff_data.effect_projection_size = { 960.0f, 540.0f };
+        updater.SetNodeData(&effect_node, eff_data);
+        updater.SetNodeData(&layer_node, sr::SceneUniformNodeData {});
+        updater.InitUniforms(&effect_node, [](std::string_view name) {
+            return name == "g_EffectTextureProjectionMatrixInverse";
+        });
+
+        sr::sprite_map_t sprites;
+        Eigen::Matrix4d  etvp_inv = Eigen::Matrix4d::Identity();
+        updater.UpdateUniforms(
+            &effect_node,
+            sprites,
+            [&](std::string_view name, sr::ShaderValue value) {
+                if (name == "g_EffectTextureProjectionMatrixInverse") etvp_inv = read_mat4(value);
+            },
+            sr::SceneRenderViewKind::Primary,
+            sr::SceneRenderAlphaMode::Composite);
+
+        // Screen (0.25, 0.75) corresponds to world (480, 270) -> texture center (0.5, 0.5).
+        const auto uv_mid = unproject_cursor_uv(etvp_inv, 0.25, 0.75);
+        Check(Near(static_cast<float>(uv_mid[0]), 0.5f) &&
+                  Near(static_cast<float>(uv_mid[1]), 0.5f),
+              "HitCenter alignment shifts ETVPI unprojection to the aligned card center");
+    }
+
+    // 3. Perspective camera + tilted 3D layer planar homography round-trip.
+    {
+        sr::Scene scene;
+        scene.SetProjectionKind(sr::SceneProjectionKind::Perspective3D);
+        auto camera = std::make_shared<sr::SceneCamera>(
+            sr::SceneCamera::MakePerspective(16.0 / 9.0, 0.1, 1000.0, 50.0));
+        camera->SetLookAt({ 0.0, 0.0, 4.0 }, { 0.0, 0.0, 0.0 }, { 0.0, 1.0, 0.0 });
+        scene.cameras["global"] = std::make_shared<sr::SceneCamera>(
+            sr::SceneCamera::MakeOrthographic(1920.0, 1080.0, -5000.0, 5000.0));
+        scene.cameras["global_perspective"] = camera;
+        scene.cameras["effect"]             = std::make_shared<sr::SceneCamera>(
+            sr::SceneCamera::MakeOrthographic(2.0, 2.0, -1.0, 1.0));
+        scene.activeCamera = camera.get();
+
+        sr::SceneNode layer_node;
+        layer_node.SetTranslate({ 0.2f, -0.1f, 0.0f });
+        layer_node.SetRotation({ 0.35f, -0.25f, 0.15f });
+        layer_node.SetSize({ 2.0f, 1.5f });
+        layer_node.SetHitCenter({ 0.0f, 0.0f });
+        layer_node.SetPerspective(true);
+
+        sr::SceneNode effect_node;
+        effect_node.SetCamera("effect");
+        auto effect_mesh = std::make_shared<sr::SceneMesh>();
+        effect_mesh->AddMaterial(sr::SceneMaterial {});
+        effect_node.AddMesh(effect_mesh);
+
+        sr::SceneUniformUpdater  updater(&scene);
+        sr::SceneUniformNodeData eff_data;
+        eff_data.effect_projection_node = &layer_node;
+        eff_data.effect_projection_size = { 2.0f, 1.5f };
+        updater.SetNodeData(&effect_node, eff_data);
+        updater.SetNodeData(&layer_node, sr::SceneUniformNodeData {});
+        updater.InitUniforms(&effect_node, [](std::string_view name) {
+            return name == "g_EffectTextureProjectionMatrixInverse";
+        });
+
+        sr::sprite_map_t sprites;
+        Eigen::Matrix4d  etvp_inv = Eigen::Matrix4d::Identity();
+        updater.UpdateUniforms(
+            &effect_node,
+            sprites,
+            [&](std::string_view name, sr::ShaderValue value) {
+                if (name == "g_EffectTextureProjectionMatrixInverse") etvp_inv = read_mat4(value);
+            },
+            sr::SceneRenderViewKind::Primary,
+            sr::SceneRenderAlphaMode::Composite);
+
+        layer_node.UpdateTrans();
+        const Eigen::Matrix4d mvp = camera->GetViewProjectionMatrix() * layer_node.ModelTrans();
+        for (auto [sx, sy] : std::array<std::array<double, 2>, 3> {
+                 { { 0.35, 0.4 }, { 0.5, 0.5 }, { 0.65, 0.6 } } }) {
+            const auto            uv = unproject_cursor_uv(etvp_inv, sx, sy);
+            const Eigen::Vector4d local_pt((uv[0] - 0.5) * 2.0, (0.5 - uv[1]) * 1.5, 0.0, 1.0);
+            const Eigen::Vector4d clip = mvp * local_pt;
+            Check(
+                Near(static_cast<float>(clip.x() / clip.w()), static_cast<float>(2.0 * sx - 1.0)) &&
+                    Near(static_cast<float>(clip.y() / clip.w()),
+                         static_cast<float>(1.0 - 2.0 * sy)),
+                "perspective tilted layer ETVPI homography round-trips to screen NDC");
+        }
+    }
+
+    // 4. Adversarial unit edge cases: standalone effect quads, degenerate sizes/rotations,
+    // extreme & mirrored scales, skinned mesh fallback, and asymmetric cropped UV mesh.
+    {
+        sr::Scene scene;
+        scene.SetProjectionKind(sr::SceneProjectionKind::OrthographicCanvas);
+        scene.ortho[0] = 1920;
+        scene.ortho[1] = 1080;
+        sr::SceneNode camera_node;
+        camera_node.SetTranslate({ 960.0f, 540.0f, 0.0f });
+        auto camera = std::make_shared<sr::SceneCamera>(
+            sr::SceneCamera::MakeOrthographic(1920.0, 1080.0, -5000.0, 5000.0));
+        camera->AttatchNode(&camera_node);
+        scene.cameras["global"] = camera;
+        scene.cameras["effect"] = std::make_shared<sr::SceneCamera>(
+            sr::SceneCamera::MakeOrthographic(2.0, 2.0, -1.0, 1.0));
+        scene.activeCamera = camera.get();
+
+        // 4a. Standalone "effect"-camera quad without explicit effect_projection_node -> identity.
+        sr::SceneNode standalone_effect_node;
+        standalone_effect_node.SetCamera("effect");
+        auto standalone_mesh = std::make_shared<sr::SceneMesh>();
+        standalone_mesh->AddMaterial(sr::SceneMaterial {});
+        standalone_effect_node.AddMesh(standalone_mesh);
+
+        sr::SceneUniformUpdater updater(&scene);
+        updater.SetNodeData(&standalone_effect_node, sr::SceneUniformNodeData {});
+        updater.InitUniforms(&standalone_effect_node, [](std::string_view name) {
+            return name == "g_EffectTextureProjectionMatrix" ||
+                   name == "g_EffectTextureProjectionMatrixInverse";
+        });
+
+        sr::sprite_map_t sprites;
+        Eigen::Matrix4d  etvp     = Eigen::Matrix4d::Zero();
+        Eigen::Matrix4d  etvp_inv = Eigen::Matrix4d::Zero();
+        auto             capture  = [&](std::string_view name, sr::ShaderValue value) {
+            if (name == "g_EffectTextureProjectionMatrix") etvp = read_mat4(value);
+            if (name == "g_EffectTextureProjectionMatrixInverse") etvp_inv = read_mat4(value);
+        };
+        updater.UpdateUniforms(&standalone_effect_node,
+                               sprites,
+                               capture,
+                               sr::SceneRenderViewKind::Primary,
+                               sr::SceneRenderAlphaMode::Composite);
+        Check(etvp.isApprox(Eigen::Matrix4d::Identity(), 1e-5) &&
+                  etvp_inv.isApprox(Eigen::Matrix4d::Identity(), 1e-5),
+              "standalone effect-camera node without source keeps ETVP and ETVPI at identity");
+
+        // 4b. Zero-area degenerate layer -> finite identity.
+        sr::SceneNode zero_layer;
+        zero_layer.SetTranslate({ 960.0f, 540.0f, 0.0f });
+        zero_layer.SetSize({ 100.0f, 0.0f });
+        sr::SceneNode            effect_node;
+        effect_node.SetCamera("effect");
+        auto effect_mesh = std::make_shared<sr::SceneMesh>();
+        effect_mesh->AddMaterial(sr::SceneMaterial {});
+        effect_node.AddMesh(effect_mesh);
+        sr::SceneUniformNodeData eff_data;
+        eff_data.effect_projection_node = &zero_layer;
+        eff_data.effect_projection_size = { 100.0f, 0.0f };
+        updater.SetNodeData(&zero_layer, sr::SceneUniformNodeData {});
+        updater.SetNodeData(&effect_node, eff_data);
+        updater.InitUniforms(&effect_node, [](std::string_view name) {
+            return name == "g_EffectTextureProjectionMatrix" ||
+                   name == "g_EffectTextureProjectionMatrixInverse";
+        });
+        updater.UpdateUniforms(&effect_node,
+                               sprites,
+                               capture,
+                               sr::SceneRenderViewKind::Primary,
+                               sr::SceneRenderAlphaMode::Composite);
+        Check(etvp.isApprox(Eigen::Matrix4d::Identity(), 1e-5) &&
+                  etvp_inv.isApprox(Eigen::Matrix4d::Identity(), 1e-5),
+              "degenerate zero-height layer falls back to identity ETVP/ETVPI");
+
+        // 4c. Edge-on 90-degree Y-rotated layer -> finite identity instead of exploding inverse.
+        sr::SceneNode edge_on_layer;
+        edge_on_layer.SetTranslate({ 960.0f, 540.0f, 0.0f });
+        edge_on_layer.SetRotation({ 0.0f, std::numbers::pi_v<float> * 0.5f, 0.0f });
+        edge_on_layer.SetSize({ 200.0f, 100.0f });
+        eff_data.effect_projection_node = &edge_on_layer;
+        eff_data.effect_projection_size = { 200.0f, 100.0f };
+        updater.SetNodeData(&edge_on_layer, sr::SceneUniformNodeData {});
+        updater.SetNodeData(&effect_node, eff_data);
+        updater.UpdateUniforms(&effect_node,
+                               sprites,
+                               capture,
+                               sr::SceneRenderViewKind::Primary,
+                               sr::SceneRenderAlphaMode::Composite);
+        Check(etvp_inv.allFinite() && etvp_inv.isApprox(Eigen::Matrix4d::Identity(), 1e-5),
+              "edge-on rotated layer yields finite identity ETVPI");
+
+        // 4d. Extreme small size + large scale (1e-4 * 1e7 = 1000) equilibrates cleanly.
+        sr::SceneNode extreme_layer;
+        extreme_layer.SetTranslate({ 960.0f, 540.0f, 0.0f });
+        extreme_layer.SetScale({ 1e7f, 1e7f, 1.0f });
+        extreme_layer.SetSize({ 1e-4f, 1e-4f });
+        eff_data.effect_projection_node = &extreme_layer;
+        eff_data.effect_projection_size = { 1e-4f, 1e-4f };
+        updater.SetNodeData(&extreme_layer, sr::SceneUniformNodeData {});
+        updater.SetNodeData(&effect_node, eff_data);
+        updater.UpdateUniforms(&effect_node,
+                               sprites,
+                               capture,
+                               sr::SceneRenderViewKind::Primary,
+                               sr::SceneRenderAlphaMode::Composite);
+        // World extent is 1000x1000 centered at (960, 540): screen (0.5, 0.5) -> (0.5, 0.5),
+        // and world (1460, 1040) -> screen ((1460)/1920, 1 - 1040/1080) -> UV (1, 0).
+        const auto uv_extreme_c  = unproject_cursor_uv(etvp_inv, 0.5, 0.5);
+        const auto uv_extreme_tr = unproject_cursor_uv(etvp_inv, 1460.0 / 1920.0, 40.0 / 1080.0);
+        Check(Near(static_cast<float>(uv_extreme_c[0]), 0.5f) &&
+                  Near(static_cast<float>(uv_extreme_c[1]), 0.5f) &&
+                  Near(static_cast<float>(uv_extreme_tr[0]), 1.0f) &&
+                  Near(static_cast<float>(uv_extreme_tr[1]), 0.0f),
+              "extreme small-size high-scale homography equilibrates without false singularity");
+
+        // 4e. Negative mirrored scale (-1.5, 1.0, 1.0) flips U horizontally.
+        sr::SceneNode mirrored_layer;
+        mirrored_layer.SetTranslate({ 960.0f, 540.0f, 0.0f });
+        mirrored_layer.SetScale({ -1.5f, 1.0f, 1.0f });
+        mirrored_layer.SetSize({ 400.0f, 200.0f });
+        eff_data.effect_projection_node = &mirrored_layer;
+        eff_data.effect_projection_size = { 400.0f, 200.0f };
+        updater.SetNodeData(&mirrored_layer, sr::SceneUniformNodeData {});
+        updater.SetNodeData(&effect_node, eff_data);
+        updater.UpdateUniforms(&effect_node,
+                               sprites,
+                               capture,
+                               sr::SceneRenderViewKind::Primary,
+                               sr::SceneRenderAlphaMode::Composite);
+        // Right edge in world (960 + 300 = 1260, 540) has U = 0 due to negative X scale.
+        const auto uv_mirrored_r = unproject_cursor_uv(etvp_inv, 1260.0 / 1920.0, 0.5);
+        const auto uv_mirrored_l = unproject_cursor_uv(etvp_inv, 660.0 / 1920.0, 0.5);
+        Check(Near(static_cast<float>(uv_mirrored_r[0]), 0.0f) &&
+                  Near(static_cast<float>(uv_mirrored_l[0]), 1.0f),
+              "negative mirrored layer scale flips unprojected U coordinate accurately");
+
+        // 4f. Skinned mesh on effect_projection_mesh falls back to logical size + mesh transform.
+        sr::SceneMesh skinned_mesh;
+        {
+            sr::SceneVertexArray va(
+                sr::MakeAttrSet({ sr::VAttr::Position, sr::VAttr::TexCoord, sr::VAttr::BlendIndices,
+                                  sr::VAttr::BlendWeights }),
+                4);
+            const std::array<float, 12> pos {
+                -50.0f, 25.0f, 0.0f, -50.0f, -25.0f, 0.0f,
+                50.0f,  25.0f, 0.0f, 50.0f,  -25.0f, 0.0f,
+            };
+            // Deliberately non-affine UVs that would distort a naive vertex fit if not skipped.
+            const std::array<float, 8> uv { 0.0f, 0.0f, 0.1f, 1.0f, 1.0f, 0.0f, 0.9f, 1.0f };
+            va.SetVertex(sr::WE_IN_POSITION, pos);
+            va.SetVertex(sr::WE_IN_TEXCOORD, uv);
+            skinned_mesh.AddVertexArray(std::move(va));
+            skinned_mesh.SetGeometryTransform(
+                Eigen::Affine3d(Eigen::Translation3d(100.0, 0.0, 0.0)).matrix());
+        }
+        sr::SceneNode puppet_layer;
+        puppet_layer.SetTranslate({ 960.0f, 540.0f, 0.0f });
+        puppet_layer.SetSize({ 200.0f, 100.0f });
+        eff_data                                            = sr::SceneUniformNodeData {};
+        eff_data.effect_projection_node                     = &puppet_layer;
+        eff_data.effect_projection_mesh                     = &skinned_mesh;
+        eff_data.effect_projection_use_node_geometry_transform = false;
+        eff_data.effect_projection_size                     = { 200.0f, 100.0f };
+        updater.SetNodeData(&puppet_layer, sr::SceneUniformNodeData {});
+        updater.SetNodeData(&effect_node, eff_data);
+        updater.UpdateUniforms(&effect_node,
+                               sprites,
+                               capture,
+                               sr::SceneRenderViewKind::Primary,
+                               sr::SceneRenderAlphaMode::Composite);
+        // Card centered at 960 + 100 = 1060, width 200 -> x in [960, 1160].
+        const auto uv_puppet_c = unproject_cursor_uv(etvp_inv, 1060.0 / 1920.0, 0.5);
+        const auto uv_puppet_r = unproject_cursor_uv(etvp_inv, 1160.0 / 1920.0, 0.5);
+        Check(Near(static_cast<float>(uv_puppet_c[0]), 0.5f) &&
+                  Near(static_cast<float>(uv_puppet_r[0]), 1.0f),
+              "skinned puppet effect mesh falls back to logical size + mesh GeometryTransform");
+
+        // 4g. Asymmetric cropped-UV quad with non-zero local offset round-trips every vertex.
+        sr::SceneMesh cropped_mesh;
+        {
+            sr::SceneVertexArray va(sr::MakeAttrSet({ sr::VAttr::Position, sr::VAttr::TexCoord }),
+                                    4);
+            // Local card centered at (20, -10) of size 120x60 -> x in [-40, 80], y in [-40, 20].
+            const std::array<float, 12> pos {
+                -40.0f, 20.0f, 0.0f, -40.0f, -40.0f, 0.0f,
+                80.0f,  20.0f, 0.0f, 80.0f,  -40.0f, 0.0f,
+            };
+            // Cropped UV rectangle [0.25, 0.85] x [0.1, 0.7] with asymmetric margins.
+            const std::array<float, 8> uv {
+                0.25f, 0.1f, 0.25f, 0.7f, 0.85f, 0.1f, 0.85f, 0.7f,
+            };
+            va.SetVertex(sr::WE_IN_POSITION, pos);
+            va.SetVertex(sr::WE_IN_TEXCOORD, uv);
+            cropped_mesh.AddVertexArray(std::move(va));
+        }
+        sr::SceneNode cropped_layer;
+        cropped_layer.SetTranslate({ 500.0f, 300.0f, 0.0f });
+        cropped_layer.SetGeometryTransform(
+            Eigen::Affine3d(Eigen::Translation3d(10.0, -5.0, 0.0)).matrix());
+        eff_data                                             = sr::SceneUniformNodeData {};
+        eff_data.effect_projection_node                      = &cropped_layer;
+        eff_data.effect_projection_mesh                      = &cropped_mesh;
+        eff_data.effect_projection_use_node_geometry_transform = true;
+        updater.SetNodeData(&cropped_layer, sr::SceneUniformNodeData {});
+        updater.SetNodeData(&effect_node, eff_data);
+        updater.UpdateUniforms(&effect_node,
+                               sprites,
+                               capture,
+                               sr::SceneRenderViewKind::Primary,
+                               sr::SceneRenderAlphaMode::Composite);
+        cropped_layer.UpdateTrans();
+        const Eigen::Matrix4d cropped_mvp = camera->GetViewProjectionMatrix() *
+                                            cropped_layer.ModelTrans() *
+                                            cropped_layer.GeometryTransform();
+        const std::array<std::array<double, 4>, 4> cropped_corners { {
+            { -40.0, 20.0, 0.25, 0.1 },
+            { -40.0, -40.0, 0.25, 0.7 },
+            { 80.0, 20.0, 0.85, 0.1 },
+            { 80.0, -40.0, 0.85, 0.7 },
+        } };
+        for (const auto& c : cropped_corners) {
+            const Eigen::Vector4d clip = cropped_mvp * Eigen::Vector4d(c[0], c[1], 0.0, 1.0);
+            const double          sx   = (clip.x() / clip.w()) * 0.5 + 0.5;
+            const double          sy   = 0.5 - (clip.y() / clip.w()) * 0.5;
+            const auto            uv   = unproject_cursor_uv(etvp_inv, sx, sy);
+            Check(Near(static_cast<float>(uv[0]), static_cast<float>(c[2])) &&
+                      Near(static_cast<float>(uv[1]), static_cast<float>(c[3])),
+                  "asymmetric cropped-UV mesh ETVPI unprojects corners to exact cropped UVs");
+        }
+    }
+}
+
+void TestEffectTextureProjectionSceneIntegration() {
+    const char* assets_root = std::getenv("SCENERENDERER_ASSETS_DIR");
+    if (assets_root == nullptr || assets_root[0] == '\0') return;
+
+    sr::fs::VFS vfs;
+    Check(vfs.Mount("/assets", sr::fs::CreatePhysicalFs(assets_root)),
+          "effect projection scene integration mounts shared assets");
+    for (std::string_view effect_name : { "xray", "cursorripple" }) {
+        const auto effect_root = std::filesystem::path(assets_root) / "effects" / effect_name;
+        Check(vfs.Mount("/assets/materials/effects",
+                        sr::fs::CreatePhysicalFs((effect_root / "materials/effects").string())),
+              "effect projection integration mounts effect materials");
+        Check(vfs.Mount("/assets/shaders/effects",
+                        sr::fs::CreatePhysicalFs((effect_root / "shaders/effects").string())),
+              "effect projection integration mounts effect shaders");
+    }
+
+    auto read_mat4 = [](const sr::ShaderValue& value) -> Eigen::Matrix4d {
+        Eigen::Matrix4d m = Eigen::Matrix4d::Identity();
+        for (int col = 0; col < 4; ++col) {
+            for (int row = 0; row < 4; ++row) {
+                m(row, col) = static_cast<double>(value[static_cast<std::size_t>(col * 4 + row)]);
+            }
+        }
+        return m;
+    };
+    auto unproject_cursor_uv =
+        [](const Eigen::Matrix4d& etvpi, double x01, double y01) -> std::array<double, 2> {
+        const Eigen::Vector4d pre(2.0 * x01 - 1.0, 1.0 - 2.0 * y01, 0.0, 1.0);
+        const Eigen::Vector4d p = etvpi * pre;
+        return { (p.x() * 0.5) / p.w() + 0.5, 1.0 - ((p.y() * 0.5) / p.w() + 0.5) };
+    };
+    auto find_node_if = [](auto&& self, sr::SceneNode* node, const auto& pred) -> sr::SceneNode* {
+        if (node == nullptr) return nullptr;
+        if (pred(*node)) return node;
+        for (auto& child : node->GetChildren()) {
+            if (auto* found = self(self, child.as_ptr(), pred)) return found;
+        }
+        return nullptr;
+    };
+    auto capture_effect_uniforms = [&](sr::Scene& scene, sr::SceneNode* eff_node,
+                                       Eigen::Matrix4d& etvp, Eigen::Matrix4d& etvp_inv,
+                                       Eigen::Matrix4d* emvp = nullptr) {
+        scene.shaderValueUpdater->InitUniforms(eff_node, [&](std::string_view name) {
+            return name == sr::G_ETVP || name == sr::G_ETVPI ||
+                   (emvp != nullptr && name == sr::G_EMVP);
+        });
+        sr::sprite_map_t sprites;
+        scene.shaderValueUpdater->UpdateUniforms(
+            eff_node,
+            sprites,
+            [&](std::string_view name, sr::ShaderValue value) {
+                if (name == sr::G_ETVP) etvp = read_mat4(value);
+                if (name == sr::G_ETVPI) etvp_inv = read_mat4(value);
+                if (emvp != nullptr && name == sr::G_EMVP) *emvp = read_mat4(value);
+            },
+            sr::SceneRenderViewKind::Primary,
+            sr::SceneRenderAlphaMode::Composite);
+    };
+
+    // 1. Non-integer image size [1.4, 1.4] scaled by [640, 360, 1] -> 1x1 RT, 896x504 card.
+    {
+        auto document = sr::wpscene::ParseSceneDocumentJson(
+            R"JSON({
+                "camera": {},
+                "general": {"orthogonalprojection": {"width": 1920, "height": 1080}},
+                "objects": [{
+                    "id": 701,
+                    "name": "Fractional Solid",
+                    "image": "models/util/solidlayer.json",
+                    "alignment": "left",
+                    "origin": [960.0, 540.0, 0.0],
+                    "scale": [640.0, 360.0, 1.0],
+                    "size": [1.4, 1.4],
+                    "solid": true,
+                    "effects": [{
+                        "file": "effects/xray/effect.json",
+                        "visible": true
+                    }, {
+                        "file": "effects/cursorripple/effect.json",
+                        "visible": true
+                    }],
+                    "visible": {
+                        "value": true,
+                        "script": "export function update() {\n  thisLayer.alignment = 'right';\n  return true;\n}\n"
+                    }
+                }]
+            })JSON",
+            sr::wpscene::kSceneVersionUnknown);
+        Check(document.has_value(), "fractional-size image fixture parses");
+        if (document) {
+            wavsen::audio::SoundManager sound_manager;
+            sr::WPSceneParser           parser;
+            auto scene = parser.Parse("fractional-image-etvp", *document, vfs, sound_manager);
+            Check(scene != nullptr, "fractional-size image fixture compiles");
+            if (scene) {
+                auto* img_node = find_node_if(find_node_if, scene->sceneGraph.as_ptr(),
+                                              [](const sr::SceneNode& n) {
+                                                  return n.ID() == 701 && ! n.Camera().empty();
+                                              });
+                Check(img_node != nullptr, "fractional-size image node exists");
+                if (img_node) {
+                    auto cam_it = scene->cameras.find(img_node->Camera());
+                    Check(cam_it != scene->cameras.end() && cam_it->second &&
+                              cam_it->second->HasImgEffect(),
+                          "fractional-size image owns effect layer");
+                    if (cam_it != scene->cameras.end() && cam_it->second &&
+                        cam_it->second->HasImgEffect()) {
+                        auto eff_layer = cam_it->second->GetImgEffect();
+                        const std::string ppong =
+                            std::string(sr::SR_EFFECT_PPONG_PREFIX_A) + img_node->Camera();
+                        auto rt_it = scene->renderTargets.find(ppong);
+                        Check(rt_it != scene->renderTargets.end() && rt_it->second.width == 1 &&
+                                  rt_it->second.height == 1,
+                              "fractional-size 1.4x1.4 layer keeps 1x1 RT pixel allocation");
+
+                        eff_layer->ResolveEffect(scene->default_effect_mesh, "effect");
+                        Check(eff_layer->EffectCount() >= 2 &&
+                                  ! eff_layer->GetEffect(0)->nodes.empty() &&
+                                  ! eff_layer->GetEffect(1)->nodes.empty(),
+                              "fractional-size image resolves xray and cursorripple effect nodes");
+                        if (eff_layer->EffectCount() >= 2 &&
+                            ! eff_layer->GetEffect(0)->nodes.empty() &&
+                            ! eff_layer->GetEffect(1)->nodes.empty()) {
+                            sr::SceneNode* xray_node =
+                                eff_layer->GetEffect(0)->nodes.front().sceneNode.as_ptr();
+                            sr::SceneNode* ripple_node =
+                                eff_layer->GetEffect(1)->nodes.front().sceneNode.as_ptr();
+
+                            for (auto* eff_node : { xray_node, ripple_node }) {
+                                Eigen::Matrix4d etvp     = Eigen::Matrix4d::Identity();
+                                Eigen::Matrix4d etvp_inv = Eigen::Matrix4d::Identity();
+                                capture_effect_uniforms(*scene, eff_node, etvp, etvp_inv);
+                                // World quad spans x in [960, 1856], y in [288, 792] (896x504).
+                                const std::array<std::array<double, 4>, 5> samples { {
+                                    { 960.0 / 1920.0, 1.0 - 792.0 / 1080.0, 0.0, 0.0 },
+                                    { 960.0 / 1920.0, 1.0 - 288.0 / 1080.0, 0.0, 1.0 },
+                                    { 1856.0 / 1920.0, 1.0 - 792.0 / 1080.0, 1.0, 0.0 },
+                                    { 1856.0 / 1920.0, 1.0 - 288.0 / 1080.0, 1.0, 1.0 },
+                                    { 1408.0 / 1920.0, 1.0 - 540.0 / 1080.0, 0.5, 0.5 },
+                                } };
+                                for (const auto& s : samples) {
+                                    const auto uv = unproject_cursor_uv(etvp_inv, s[0], s[1]);
+                                    Check(Near(static_cast<float>(uv[0]), static_cast<float>(s[2])) &&
+                                              Near(static_cast<float>(uv[1]),
+                                                   static_cast<float>(s[3])),
+                                          "fractional-size aligned card corners map to exact [0,1] UV");
+                                }
+                            }
+
+                            // Mutate alignment at runtime via script and re-verify ETVPI follows.
+                            sr::script::TickSceneScripts(*scene, {});
+                            {
+                                Eigen::Matrix4d etvp     = Eigen::Matrix4d::Identity();
+                                Eigen::Matrix4d etvp_inv = Eigen::Matrix4d::Identity();
+                                capture_effect_uniforms(*scene, xray_node, etvp, etvp_inv);
+                                // Right-aligned card spans x in [64, 960], y in [288, 792].
+                                const std::array<std::array<double, 4>, 3> right_samples { {
+                                    { 64.0 / 1920.0, 1.0 - 792.0 / 1080.0, 0.0, 0.0 },
+                                    { 960.0 / 1920.0, 1.0 - 288.0 / 1080.0, 1.0, 1.0 },
+                                    { 512.0 / 1920.0, 1.0 - 540.0 / 1080.0, 0.5, 0.5 },
+                                } };
+                                for (const auto& s : right_samples) {
+                                    const auto uv = unproject_cursor_uv(etvp_inv, s[0], s[1]);
+                                    Check(Near(static_cast<float>(uv[0]), static_cast<float>(s[2])) &&
+                                              Near(static_cast<float>(uv[1]),
+                                                   static_cast<float>(s[3])),
+                                          "runtime alignment mutation shifts fractional-size ETVPI");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Static & dynamic text with cropped UVs + live reflow via text_user_index.
+    auto font = sr::text::FontCache::ResolveSystemFont("systemfont_monospace");
+    Check(font.bytes != nullptr, "system font resolves for text ETVP integration test");
+    if (font.bytes) {
+        auto document = sr::wpscene::ParseSceneDocumentJson(
+            R"JSON({
+                "camera": {},
+                "general": {"orthogonalprojection": {"width": 1920, "height": 1080}},
+                "objects": [{
+                    "id": 702,
+                    "name": "Static Cropped Text",
+                    "type": "text",
+                    "text": "WWWWWWWWWWWWWWWWWWWWWWWW",
+                    "font": "systemfont_monospace",
+                    "pointsize": 48,
+                    "size": [100.0, 40.0],
+                    "horizontalalign": "left",
+                    "verticalalign": "bottom",
+                    "origin": [400.0, 300.0, 0.0],
+                    "scale": [1.5, 1.2, 1.0],
+                    "angles": [0.0, 0.0, 0.2],
+                    "effects": [{
+                        "file": "effects/xray/effect.json",
+                        "visible": true
+                    }],
+                    "visible": true
+                }, {
+                    "id": 703,
+                    "name": "Dynamic Effect Text",
+                    "type": "text",
+                    "text": {"value": "12:00", "user": "clock_text"},
+                    "font": "systemfont_monospace",
+                    "pointsize": 48,
+                    "size": [100.0, 40.0],
+                    "origin": [1200.0, 600.0, 0.0],
+                    "scale": [1.2, 1.4, 1.0],
+                    "angles": [0.0, 0.0, -0.15],
+                    "effects": [{
+                        "file": "effects/xray/effect.json",
+                        "visible": true
+                    }],
+                    "visible": true
+                }]
+            })JSON",
+            sr::wpscene::kSceneVersionUnknown);
+        Check(document.has_value(), "text effect projection fixture parses");
+        if (document) {
+            wavsen::audio::SoundManager sound_manager;
+            sr::WPSceneParser           parser;
+            auto scene = parser.Parse("text-etvp-integration", *document, vfs, sound_manager);
+            Check(scene != nullptr, "text effect projection fixture compiles");
+            if (scene) {
+                auto verify_text_layer = [&](std::int32_t layer_id, std::string_view label,
+                                             bool require_cropped_u, bool require_height_diff) {
+                    sr::SceneNode* compose_node = find_node_if(
+                        find_node_if, scene->sceneGraph.as_ptr(),
+                        [layer_id](const sr::SceneNode& n) {
+                            auto wp = n.WallpaperIdentity();
+                            return wp && wp->value == layer_id;
+                        });
+                    sr::SceneNode* text_draw_node = nullptr;
+                    if (compose_node && compose_node->Parent()) {
+                        sr::SceneNode* prev = nullptr;
+                        for (auto& child : compose_node->Parent()->GetChildren()) {
+                            if (child.as_ptr() == compose_node) {
+                                if (prev != nullptr && ! prev->Camera().empty())
+                                    text_draw_node = prev;
+                                break;
+                            }
+                            prev = child.as_ptr();
+                        }
+                    }
+                    Check(text_draw_node != nullptr && compose_node != nullptr &&
+                              compose_node->Mesh() != nullptr,
+                          label);
+                    if (! text_draw_node || ! compose_node || ! compose_node->Mesh()) return;
+
+                    auto cam_it = scene->cameras.find(text_draw_node->Camera());
+                    Check(cam_it != scene->cameras.end() && cam_it->second &&
+                              cam_it->second->HasImgEffect(),
+                          label);
+                    if (cam_it == scene->cameras.end() || ! cam_it->second ||
+                        ! cam_it->second->HasImgEffect())
+                        return;
+
+                    auto eff_layer = cam_it->second->GetImgEffect();
+                    eff_layer->ResolveEffect(scene->default_effect_mesh, "effect");
+                    Check(! eff_layer->PrefillNodes().empty() && eff_layer->EffectCount() > 0 &&
+                              ! eff_layer->GetEffect(0)->nodes.empty(),
+                          label);
+                    if (eff_layer->PrefillNodes().empty() || eff_layer->EffectCount() == 0 ||
+                        eff_layer->GetEffect(0)->nodes.empty())
+                        return;
+
+                    sr::SceneNode* bg_node = eff_layer->PrefillNodes().front().sceneNode.as_ptr();
+                    sr::SceneNode* eff_node =
+                        eff_layer->GetEffect(0)->nodes.front().sceneNode.as_ptr();
+                    const auto& va         = compose_node->Mesh()->GetVertexArray(0);
+                    const auto  offsets    = va.GetAttrOffsetMap();
+                    const auto  pos_offset = offsets.at(std::string(sr::WE_IN_POSITION)).offset /
+                                            sizeof(float);
+                    const auto  uv_offset = offsets.at(std::string(sr::WE_IN_TEXCOORD)).offset /
+                                           sizeof(float);
+                    const float* vdata  = va.Data();
+                    const auto   stride = va.OneSize();
+                    const float  u_left = vdata[uv_offset];
+                    const float  u_right = vdata[2 * stride + uv_offset];
+                    const float  v_bottom = vdata[uv_offset + 1];
+                    const float  v_top    = vdata[stride + uv_offset + 1];
+                    const float  draw_h =
+                        std::abs(vdata[stride + pos_offset + 1] - vdata[pos_offset + 1]);
+                    const float  rt_h     = static_cast<float>(cam_it->second->Height());
+                    if (require_cropped_u) {
+                        Check(u_left > 0.3f && u_right < 0.7f,
+                              "wide static text crops left/right compose UVs");
+                    }
+                    if (require_height_diff) {
+                        Check(std::abs(draw_h - (v_bottom - v_top) * rt_h) > 1.0f,
+                              "reflowed dynamic text exercises display-height vs UV-height mismatch");
+                    }
+
+                    Eigen::Matrix4d etvp     = Eigen::Matrix4d::Identity();
+                    Eigen::Matrix4d etvp_inv = Eigen::Matrix4d::Identity();
+                    capture_effect_uniforms(*scene, eff_node, etvp, etvp_inv);
+
+                    Eigen::Matrix4d bg_etvp     = Eigen::Matrix4d::Identity();
+                    Eigen::Matrix4d bg_etvp_inv = Eigen::Matrix4d::Identity();
+                    Eigen::Matrix4d bg_emvp     = Eigen::Matrix4d::Identity();
+                    capture_effect_uniforms(*scene, bg_node, bg_etvp, bg_etvp_inv, &bg_emvp);
+                    Check(bg_emvp.isApprox(etvp, 1e-4),
+                          "text copybackground EMVP matches ETVP cropped-UV projection");
+
+                    compose_node->UpdateTrans();
+                    const Eigen::Matrix4d compose_mvp =
+                        scene->activeCamera->GetViewProjectionMatrix() *
+                        compose_node->ModelTrans() * compose_node->GeometryTransform() *
+                        compose_node->Mesh()->GeometryTransform();
+                    for (std::size_t vi = 0; vi < 4; ++vi) {
+                        const float*         vp = vdata + vi * stride;
+                        const Eigen::Vector4d local_pt(vp[pos_offset], vp[pos_offset + 1], 0.0, 1.0);
+                        const Eigen::Vector4d clip = compose_mvp * local_pt;
+                        const double          sx   = (clip.x() / clip.w()) * 0.5 + 0.5;
+                        const double          sy   = 0.5 - (clip.y() / clip.w()) * 0.5;
+                        const auto            uv   = unproject_cursor_uv(etvp_inv, sx, sy);
+                        Check(Near(static_cast<float>(uv[0]), vp[uv_offset], 0.002f) &&
+                                  Near(static_cast<float>(uv[1]), vp[uv_offset + 1], 0.002f),
+                              label);
+
+                        const Eigen::Vector4d q(2.0 * vp[uv_offset] - 1.0,
+                                                1.0 - 2.0 * vp[uv_offset + 1],
+                                                0.0,
+                                                1.0);
+                        const Eigen::Vector4d fwd = etvp * q;
+                        Check(Near(static_cast<float>(fwd.x() / fwd.w()),
+                                   static_cast<float>(clip.x() / clip.w()),
+                                   0.002f) &&
+                                  Near(static_cast<float>(fwd.y() / fwd.w()),
+                                       static_cast<float>(clip.y() / clip.w()),
+                                       0.002f),
+                              label);
+                    }
+                };
+
+                verify_text_layer(702, "static cropped-UV text ETVP/ETVPI round-trip", true, false);
+                verify_text_layer(703, "initial dynamic text ETVP/ETVPI round-trip", false, false);
+
+                auto it = scene->text_user_index.find("clock_text");
+                Check(it != scene->text_user_index.end() && ! it->second.empty(),
+                      "dynamic text registers user setter for reflow test");
+                if (it != scene->text_user_index.end() && ! it->second.empty()) {
+                    for (const auto& setter : it->second) {
+                        setter("Line 1 Very Long Text\nLine 2\nLine 3\nLine 4\nLine 5");
+                    }
+                    verify_text_layer(703, "reflowed dynamic text ETVP/ETVPI round-trip", false,
+                                      true);
+                }
+            }
+        }
+    }
 }
 
 void TestPlanarReflectionSemantics() {
@@ -1985,6 +2875,8 @@ int main() {
     TestAnimatedSceneZoomWithCameraPath();
     TestInvalidAnimatedSceneZoom();
     TestPointerUniformsIgnoreParallaxDelay();
+    TestEffectTextureProjectionMatrix();
+    TestEffectTextureProjectionSceneIntegration();
     TestPlanarReflectionSemantics();
     TestWrappedAnimationCurves();
     TestFieldAnimationPlayback();

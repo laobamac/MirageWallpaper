@@ -27,7 +27,7 @@ def record(app, verify=False):
             raise ValueError(f'Runtime resource escapes the bundle: {path}')
     files = {str(path.relative_to(contents)): digest(path) for path in sorted(paths)
              if path.is_file() and not path.is_symlink()}
-    if not all((shared / 'Frameworks' / name).is_file() for name in ('libMirageSceneSaver.dylib', 'libMoltenVK.dylib')):
+    if not all((shared / 'Frameworks' / name).is_file() for name in ('libMirageSceneSaver.dylib', 'libMirageWebSaver.dylib', 'libMoltenVK.dylib')):
         raise ValueError('Shared scene runtime is incomplete')
     manifest = dict(abi=1, files=files)
     data = (json.dumps(manifest, sort_keys=True, separators=(',', ':')) + '\n').encode()
@@ -40,14 +40,15 @@ def record(app, verify=False):
             raise ValueError('Shared runtime changed after packaging')
         for component in components:
             metadata = plistlib.loads((component / 'Info.plist').read_bytes())
-            if metadata.get('MirageSceneRuntimeFingerprint') != fingerprint or metadata.get('MirageSceneRuntimeABI') != 1:
+            if (metadata.get('MirageSceneRuntimeFingerprint') != fingerprint
+                    or metadata.get('MirageSceneRuntimeABI') != 1 or metadata.get('MirageWebRuntimeABI') != 1):
                 raise ValueError(f'Runtime identity mismatch: {component}')
     else:
         target.write_bytes(data)
         for component in components:
             path = component / 'Info.plist'
             metadata = plistlib.loads(path.read_bytes())
-            metadata.update(MirageSceneRuntimeFingerprint=fingerprint, MirageSceneRuntimeABI=1,
+            metadata.update(MirageSceneRuntimeFingerprint=fingerprint, MirageSceneRuntimeABI=1, MirageWebRuntimeABI=1,
                             MirageHostBundleIdentifier=info['CFBundleIdentifier'])
             path.write_bytes(plistlib.dumps(metadata))
     print(f'Shared runtime verified: {len(files)} files, ABI 1')

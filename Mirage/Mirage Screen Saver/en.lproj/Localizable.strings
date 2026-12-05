@@ -8,3 +8,9 @@
 "此视频格式无法播放，请先在 Mirage 中播放一次以完成转换" = "This video format cannot be played. Play it once in Mirage to convert it first.";
 
 "视频壁纸加载失败" = "Failed to load video wallpaper";
+
+"网页屏保资源不完整" = "Web screen saver resources are incomplete";
+
+"网页屏保组件不可用" = "Web screen saver component unavailable";
+
+"网页壁纸加载失败" = "Failed to load web wallpaper";

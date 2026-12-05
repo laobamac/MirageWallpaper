@@ -37,6 +37,7 @@ SCENE_PRESET="$(scene_preset release)"
 SCENE_BIN="$ROOT/SceneRenderer/build/$SCENE_PRESET/Tools/SceneWallpaper/SceneWallpaper"
 SCENE_SAVER_LIB="$ROOT/SceneRenderer/build/$SCENE_PRESET/Tools/SceneScreenSaver/libMirageSceneSaver.dylib"
 WEB_BIN="$ROOT/WebRenderer/build/release/Tools/WebWallpaper/WebWallpaper"
+WEB_SAVER_LIB="$ROOT/WebRenderer/build/release/Tools/WebScreenSaver/libMirageWebSaver.dylib"
 VIDEO_BIN="$ROOT/VideoRenderer/build/release/Tools/VideoWallpaper/VideoWallpaper"
 SCENE_BAKER="$ROOT/SceneRenderer/build/$SCENE_PRESET/Tools/SceneBaker/SceneBaker"
 WEB_BAKER="$ROOT/WebRenderer/build/release/Tools/WebBaker/WebBaker"
@@ -57,7 +58,7 @@ MOLTENVK="$MOLTENVK_DIR/libMoltenVK.dylib"
 echo "[bundle] App:  $APP"
 echo "[bundle] Root: $ROOT"
 
-for f in "$SCENE_BIN" "$SCENE_SAVER_LIB" "$WEB_BIN" "$VIDEO_BIN" "$SCENE_BAKER" "$WEB_BAKER" "$VIDEO_BAKER"; do
+for f in "$SCENE_BIN" "$SCENE_SAVER_LIB" "$WEB_BIN" "$WEB_SAVER_LIB" "$VIDEO_BIN" "$SCENE_BAKER" "$WEB_BAKER" "$VIDEO_BAKER"; do
     [ -f "$f" ] || { echo "[bundle] 缺少渲染器: $f" >&2; exit 1; }
 done
 [ -d "$ASSETS_DIR" ] || { echo "[bundle] 缺少 assets 目录: $ASSETS_DIR" >&2; exit 1; }
@@ -74,6 +75,8 @@ cp -f "$VIDEO_BAKER" "$RENDERERS/VideoBaker"
 chmod +x "$RENDERERS"/*
 cp -f "$SCENE_SAVER_LIB" "$FRAMEWORKS/libMirageSceneSaver.dylib"
 chmod u+w "$FRAMEWORKS/libMirageSceneSaver.dylib"
+cp -f "$WEB_SAVER_LIB" "$FRAMEWORKS/libMirageWebSaver.dylib"
+chmod u+w "$FRAMEWORKS/libMirageWebSaver.dylib"
 
 is_bundleable() {
     case "$1" in

@@ -325,10 +325,9 @@ bool ImageObject::FromJson(const sr::Json& json, fs::VFS& vfs, SceneVersion v) {
     sr::GetJsonValue(json, "brightness", brightness, false);
 
     sr::GetJsonValue(jImage, "puppet", puppet, false);
-    bool copy_background_value { true };
-    bool explicit_no_copy_background =
-        sr::GetJsonValue(json, "copybackground", copy_background_value, false) &&
-        ! copy_background_value;
+    copybackground = composite_layer;
+    const bool explicit_no_copy_background =
+        sr::GetJsonValue(json, "copybackground", copybackground, false) && ! copybackground;
 
     if (jImage.get("material").is_some()) {
         sr::GetJsonValue(jImage, "material", material_path);
@@ -373,7 +372,6 @@ bool ImageObject::FromJson(const sr::Json& json, fs::VFS& vfs, SceneVersion v) {
     sr::GetJsonValue(json, "attachment", attachment, false);
     sr::GetJsonValue(json, "perspective", perspective, false);
     sr::GetJsonValue(json, "reflected", reflected, false);
-    sr::GetJsonValue(json, "copybackground", copybackground, false);
     sr::GetJsonValue(json, "solid", solid, false);
     sr::GetJsonValue(json, "opaquebackground", opaquebackground, false);
     sr::GetJsonValue(json, "clampuvs", clampuvs, false);

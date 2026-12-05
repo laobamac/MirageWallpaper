@@ -63,7 +63,7 @@ struct ExplorerItemMenu: SubviewOfContentView {
                 Button(action: setAsScreenSaver) {
                     Label("设为屏保", systemImage: "sparkles.tv")
                 }
-                .disabled(!canApply || (hoveredWallpaper.kind != .video && hoveredWallpaper.kind != .scene))
+                .disabled(!canApply)
 
                 Button {
                     WallpaperBakeService.shared.presentedWallpaper = hoveredWallpaper
@@ -353,58 +353,7 @@ struct ExplorerItemMenu: SubviewOfContentView {
     }
 
     private func setAsScreenSaver() {
-        WallpaperFollowService.shared.beginManualConfiguration(.screenSaver)
-        let requestID = ScreenSaverManager.shared.beginConfigurationRequest()
-        let wallpaper = hoveredWallpaper
-        let sourceDisplay = wallpaperViewModel.selectedDisplayKey
-        let requestedAt = ProcessInfo.processInfo.systemUptime
-        Task { @MainActor in
-            await wallpaperViewModel.refreshScriptStorage(for: wallpaper)
-            configureScreenSaver(wallpaper, requestedAt: requestedAt, requestID: requestID,
-                                 sourceDisplay: sourceDisplay)
-        }
-    }
-
-    private func configureScreenSaver(_ wallpaper: WEWallpaper, requestedAt: TimeInterval,
-                                      requestID: UUID, sourceDisplay: DisplayKey) {
-        let runtime = wallpaperViewModel.loadRuntime(for: wallpaper)
-        let properties = wallpaperViewModel.effectiveProperties(for: wallpaper, runtime: runtime)
-        let fps = Int(AppDelegate.shared.globalSettingsViewModel.settings.fps)
-        var context = ScreenSaverManager.ConfigurationContext(
-            wallpaperID: wallpaper.id, runtime: runtime, fps: fps, sourceDisplay: sourceDisplay)
-        context.capturedAt = requestedAt
-        let manager = ScreenSaverManager.shared
-        let needsInstallation = !manager.isInstalled
-
-        DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result {
-                if needsInstallation { try manager.install() }
-                try manager.configure(
-                    with: wallpaper,
-                    runtime: runtime,
-                    properties: properties,
-                    fps: fps,
-                    context: context,
-                    requestID: requestID
-                )
-            }
-            DispatchQueue.main.async {
-                switch result {
-                case .success:
-                    wallpaperViewModel.saveRuntime()
-                    viewModel.screenSaverFeedback = ScreenSaverFeedback(
-                        title: "已设为屏保",
-                        message: "“\(wallpaper.project.title)”将在下次启动屏保时显示。"
-                    )
-                case .failure(let error):
-                    guard !(error is CancellationError) else { return }
-                    viewModel.screenSaverFeedback = ScreenSaverFeedback(
-                        title: "设置屏保失败",
-                        message: error.localizedDescription
-                    )
-                }
-            }
-        }
+        viewModel.setAsScreenSaver(hoveredWallpaper)
     }
 
     private func setAsDynamicLockScreen() {

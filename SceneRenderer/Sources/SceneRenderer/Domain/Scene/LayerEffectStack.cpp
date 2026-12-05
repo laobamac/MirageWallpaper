@@ -55,7 +55,11 @@ void SceneImageEffectLayer::ResolveEffect(const SceneMesh& default_mesh,
     auto default_node = SceneNode();
     std::unique_ptr<SceneMesh> pixel_mesh;
     auto                       set_effect_mesh = [&](SceneImageEffectNode& effect) {
-        if (effect.uses_pixel_position) {
+        if (effect.uses_layer_geometry) {
+            effect.sceneNode->Mesh()->ChangeMeshDataFrom(*m_final_mesh);
+            effect.sceneNode->SetScale(
+                { 2.0f / std::max(1.0f, m_width), 2.0f / std::max(1.0f, m_height), 1.0f });
+        } else if (effect.uses_pixel_position) {
             if (! pixel_mesh) {
                 pixel_mesh = std::make_unique<SceneMesh>();
                 MakePixelEffectQuad(*pixel_mesh, std::max(1.0f, m_width), std::max(1.0f, m_height));
@@ -144,9 +148,7 @@ void SceneImageEffectLayer::ResolveEffect(const SceneMesh& default_mesh,
                                                   ? (perspective ? "global_perspective" : "")
                                                   : m_final_camera);
             last_output->sceneNode->SetPerspective(perspective);
-            // Anchor to the layer's primary SceneNode so the composite quad
-            // inherits the layer's world transform (including any container
-            // parent chain) via ModelTrans. Identity local — no CopyTrans dance.
+            last_output->sceneNode->CopyTrans(default_node);
             last_output->sceneNode->SetParentAnchor(m_worldNode);
             mesh.ChangeMeshDataFrom(*m_final_mesh);
             for (const auto& [name, value] : last_output->final_quad_shader_values) {

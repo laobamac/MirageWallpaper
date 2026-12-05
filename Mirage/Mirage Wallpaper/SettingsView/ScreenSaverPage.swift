@@ -70,7 +70,7 @@ struct ScreenSaverPage: SettingsPage {
             } header: {
                 Label("自动跟随桌面", systemImage: "arrow.triangle.2.circlepath")
             } footer: {
-                Text("保存后生效。手动选择壁纸和播放列表切换都会同步。默认跟随系统主显示器；网页壁纸或来源未连接时保留上次配置。")
+                Text("保存后生效。手动选择壁纸和播放列表切换都会同步。默认跟随系统主显示器；屏保支持网页壁纸。来源未连接或目标不支持当前壁纸时保留上次配置。")
                     .font(.caption)
             }
 
@@ -112,16 +112,16 @@ struct ScreenSaverPage: SettingsPage {
                 Button("将正在播放的壁纸设为屏保") {
                     performLockScreenConfiguration { try await configureCurrentWallpaper() }
                 }
-                .disabled(!wallpaper.presentationIsValid || (wallpaper.kind != .video && wallpaper.kind != .scene))
+                .disabled(!wallpaper.presentationIsValid || wallpaper.kind == .unsupported)
             } header: {
                 Label("屏保壁纸", systemImage: "photo.on.rectangle.angled")
             } footer: {
-                Text("屏保始终静音，并保存当前预设、自定义属性、填充方式和最高 60 FPS 的帧率设置。之后对同一壁纸的自定义修改会自动同步。")
+                Text("屏保始终静音，并保存当前预设、自定义属性、色彩和帧率设置。视频与场景还会保存填充方式。之后对同一壁纸的自定义修改会自动同步。")
                     .font(.caption)
             }
 
             Section {
-                Text("视频和场景壁纸由 Mirage 自己的屏保宿主加载，不要求 Mirage 主程序保持运行。屏保始终保持静音。")
+                Text("视频、场景和网页壁纸由独立屏保组件加载，不要求 Mirage 主程序保持运行。屏保始终静音；网页视频和动画继续播放，音频响应使用静默输入。")
                     .foregroundStyle(.secondary)
             } header: {
                 Label("运行方式", systemImage: "info.circle")

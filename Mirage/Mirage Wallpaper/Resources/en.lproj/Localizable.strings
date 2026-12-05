@@ -1470,6 +1470,16 @@
 "动态锁屏扩展注册命令执行失败；详细原因已写入日志" = "The dynamic lock screen extension registration command failed. Details have been saved to the log.";
 "动态锁屏预览生成失败，请重试；详细原因已写入日志" = "Failed to generate the dynamic lock screen preview. Try again; details have been saved to the log.";
 
+"保存后生效。手动选择壁纸和播放列表切换都会同步。默认跟随系统主显示器；屏保支持网页壁纸。来源未连接或目标不支持当前壁纸时保留上次配置。" = "Applies after saving. Manual selections and playlist changes are synchronized. Follows the main display by default. Screen savers support web wallpapers. Disconnected sources or unsupported wallpaper types keep the last configuration.";
+
+"视频、场景和网页壁纸由独立屏保组件加载，不要求 Mirage 主程序保持运行。屏保始终静音；网页视频和动画继续播放，音频响应使用静默输入。" = "Video, scene, and web wallpapers run in an independent screen saver component without requiring Mirage to remain open. The screen saver is always silent. Web videos and animations keep playing; audio-reactive effects receive silent input.";
+
+"屏保始终静音，并保存当前预设、自定义属性、色彩和帧率设置。视频与场景还会保存填充方式。之后对同一壁纸的自定义修改会自动同步。" = "The screen saver is always silent and preserves the preset, custom properties, colors, and frame rate. Videos and scenes also preserve the fill mode. Later changes to the same wallpaper are synchronized automatically.";
+
+"请先在 Mirage 中信任此网页壁纸，再将它设为屏保" = "Trust this web wallpaper in Mirage before using it as a screen saver.";
+
+"“%@”将在下次启动屏保时显示。" = "“%@” will appear the next time the screen saver starts.";
+
 /* Mirage Peer Sync */
 "Mirage 互传（原版壁纸）" = "Mirage Peer Sync (Original)";
 "官方 Wallpaper Engine (MPKG)" = "Official Wallpaper Engine (MPKG)";

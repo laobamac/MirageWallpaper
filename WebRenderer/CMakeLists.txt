@@ -53,6 +53,7 @@ set(WR_FRAMEWORKS
     ${FOUNDATION_FRAMEWORK})
 
 add_subdirectory(Sources/WebRenderer)
+add_subdirectory(Tools/WebScreenSaver)
 
 option(WEBRENDERER_BUILD_VIEWER    "Build the standalone WebViewer debug window" ON)
 option(WEBRENDERER_BUILD_WALLPAPER "Build the WebWallpaper desktop wallpaper host" ON)
