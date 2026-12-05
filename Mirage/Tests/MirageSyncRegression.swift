@@ -158,6 +158,7 @@ struct MirageSyncRegression {
         try verifyTimeoutsAndActiveCancellation()
         try verifyRound2SecurityAndConcurrency()
         try verifyRound3CanonicalUUIDAndRevocationBoundary()
+        try verifyManualPairingReachablePeerRouting()
         print("MirageSyncRegression: ok")
     }
 
@@ -2694,5 +2695,377 @@ struct MirageSyncRegression {
             let importedAfterCancel = (try? FileManager.default.contentsOfDirectory(atPath: importedDir.path)) ?? []
             precondition(importedAfterCancel.isEmpty)
         }
+    }
+
+    private static func verifyManualPairingReachablePeerRouting() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "mirage-sync-manual-peer-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let serverId = makeIdentity(id: "MANUAL-SRV-1", name: "ManualPhone", platform: "android")
+        let clientId = makeIdentity(id: "MANUAL-CLI-1", name: "MacHost", platform: "macos")
+        let srvTrust = MirageSyncFileTrustStore(fileURL: root.appending(path: "srv-trust.json"))
+        let cliTrust = MirageSyncFileTrustStore(fileURL: root.appending(path: "cli-trust.json"))
+        let gate = MirageSyncPairingGate()
+        let stagingDir = root.appending(path: "stg", directoryHint: .isDirectory)
+        let workshopDir = root.appending(path: "ws", directoryHint: .isDirectory)
+        let importedDir = root.appending(path: "imp", directoryHint: .isDirectory)
+        let handler = TestReceiveHandler(
+            workshopDir: workshopDir,
+            importedDir: importedDir,
+            stagingDir: stagingDir
+        )
+        let server = MirageSyncServer(
+            identity: serverId,
+            trustStore: srvTrust,
+            pairingGate: gate,
+            stagingRoot: stagingDir,
+            delegate: handler
+        )
+        try server.start(port: 0, loopbackOnly: true)
+        let boundPort = server.boundPort
+        var serverRunning = true
+        defer {
+            if serverRunning { server.stop() }
+        }
+
+        // 1. Pair via manual IP:port + PIN without any mDNS/Bonjour discoveredPeers.
+        let pin = gate.openPINWindow()
+        try MirageSyncClient.connect(
+            host: "127.0.0.1",
+            port: boundPort,
+            local: clientId,
+            auth: .pin(pin),
+            trustStore: cliTrust
+        ).close()
+
+        let trusted = cliTrust.list()
+        precondition(trusted.count == 1)
+        precondition(trusted[0].deviceID == serverId.deviceID)
+        precondition(trusted[0].lastHost == "127.0.0.1" && trusted[0].lastPort == boundPort)
+
+        // Unverified saved peers do NOT appear in onlineTrustedPeers (keeps offline devices out of the menu).
+        precondition(MirageSyncPeerFilter.onlineTrustedPeers(discovered: [], verifiedSaved: [], trusted: trusted).isEmpty)
+
+        // Live authenticated probe verifies the manually paired saved endpoint is actually online.
+        let probeOnline = MirageSyncClient.probeTrustedPeer(
+            trusted[0],
+            local: clientId,
+            trustStore: cliTrust,
+            connectTimeoutSeconds: 1.5,
+            handshakeTimeoutSeconds: 2.0
+        )
+        guard case .reachable(let verifiedTarget) = probeOnline else {
+            preconditionFailure("Expected manually paired server to probe reachable, got \(probeOnline)")
+        }
+        precondition(verifiedTarget.deviceID == serverId.deviceID)
+        precondition(verifiedTarget.serviceName == "saved-\(serverId.deviceID)")
+        precondition(verifiedTarget.host == "127.0.0.1" && verifiedTarget.port == boundPort)
+        precondition(verifiedTarget.hasCapability(.rawScene))
+
+        let onlineAfterProbe = MirageSyncPeerFilter.onlineTrustedPeers(
+            discovered: [],
+            verifiedSaved: [verifiedTarget],
+            trusted: trusted
+        )
+        precondition(onlineAfterProbe.count == 1)
+        let target = onlineAfterProbe[0]
+        precondition(target.deviceID == serverId.deviceID)
+        precondition(target.host == "127.0.0.1" && target.port == boundPort)
+
+        // 2. Send a real wallpaper using the verified online saved endpoint.
+        let srcDir = root.appending(path: "src-wp", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: srcDir, withIntermediateDirectories: true)
+        try Data("{\"title\":\"ManualSend\",\"type\":\"scene\",\"file\":\"scene.pkg\"}".utf8)
+            .write(to: srcDir.appending(path: "project.json"))
+        let payload = Data("manual-saved-endpoint-payload".utf8)
+        try payload.write(to: srcDir.appending(path: "scene.pkg"))
+        let offer = try MirageSyncManifestBuilder.build(directory: srcDir)
+
+        let sendSession = try MirageSyncClient.connect(
+            host: target.host,
+            port: target.port,
+            local: clientId,
+            auth: .trusted(expectedServerDeviceID: target.deviceID),
+            trustStore: cliTrust
+        )
+        defer { sendSession.close() }
+        let res = try MirageSyncTransferEngine.sendDirectory(
+            session: sendSession,
+            directory: srcDir,
+            offer: offer
+        )
+        precondition(res.ok && !res.savedID.isEmpty)
+        let savedBytes = try Data(contentsOf: importedDir.appending(path: res.savedID).appending(path: "scene.pkg"))
+        precondition(savedBytes == payload)
+
+        // 3. Remote trust revocation causes probe to return .authRejected (not marked online).
+        try srvTrust.remove(deviceID: clientId.deviceID)
+        let probeRevoked = MirageSyncClient.probeTrustedPeer(
+            trusted[0],
+            local: clientId,
+            trustStore: cliTrust,
+            connectTimeoutSeconds: 1.5,
+            handshakeTimeoutSeconds: 2.0
+        )
+        guard case .authRejected(let revokedStatus) = probeRevoked,
+              revokedStatus == MirageSyncProtocol.AuthStatus.pinRequired.rawValue else {
+            preconditionFailure("Expected authRejected(pin_required) after remote revocation, got \(probeRevoked)")
+        }
+
+        // 4. Stopping the peer server makes it offline -> probe returns .unreachable -> absent from onlineTrustedPeers.
+        server.stop()
+        serverRunning = false
+        let probeOffline = MirageSyncClient.probeTrustedPeer(
+            trusted[0],
+            local: clientId,
+            trustStore: cliTrust,
+            connectTimeoutSeconds: 1.0,
+            handshakeTimeoutSeconds: 1.0
+        )
+        precondition(probeOffline == .unreachable)
+
+        // 5. DHCP IP reuse protection: a different Mirage peer on the saved host:port is rejected by identity check.
+        let otherServerId = makeIdentity(id: "OTHER-SRV-99", name: "StrangerPhone", platform: "android")
+        let otherServer = MirageSyncServer(
+            identity: otherServerId,
+            trustStore: MirageSyncFileTrustStore(fileURL: root.appending(path: "other-trust.json")),
+            pairingGate: MirageSyncPairingGate(),
+            stagingRoot: root.appending(path: "other-stg", directoryHint: .isDirectory),
+            delegate: handler
+        )
+        try otherServer.start(port: 0, loopbackOnly: true)
+        defer { otherServer.stop() }
+        let recycledIPPeer = MirageSyncTrustedPeer(
+            deviceID: trusted[0].deviceID,
+            deviceName: trusted[0].deviceName,
+            platform: trusted[0].platform,
+            fingerprintHex: trusted[0].fingerprintHex,
+            pairedAtMs: trusted[0].pairedAtMs,
+            lastHost: "127.0.0.1",
+            lastPort: otherServer.boundPort,
+            capabilities: trusted[0].capabilities
+        )
+        let probeWrongPeer = MirageSyncClient.probeTrustedPeer(
+            recycledIPPeer,
+            local: clientId,
+            trustStore: cliTrust,
+            connectTimeoutSeconds: 1.5,
+            handshakeTimeoutSeconds: 2.0
+        )
+        guard case .authRejected = probeWrongPeer else {
+            preconditionFailure("Expected authRejected for wrong device on recycled IP, got \(probeWrongPeer)")
+        }
+
+        // 6. Verify Bonjour precedence, deduplication, stale-host rejection, offline exclusion, and local trust removal.
+        let verifiedManualPeer = MirageSyncTrustedPeer(
+            deviceID: "MANUAL-VERIFIED-ONLINE",
+            deviceName: "TabletManual",
+            platform: "android",
+            fingerprintHex: String(repeating: "b", count: 64),
+            pairedAtMs: 1_000,
+            lastHost: "192.168.1.42",
+            lastPort: 7895,
+            capabilities: [MirageSyncProtocol.Capability.rawVideo.rawValue]
+        )
+        let offlineSavedPeer = MirageSyncTrustedPeer(
+            deviceID: "SAVED-OFFLINE-PEER",
+            deviceName: "OfflinePhone",
+            platform: "android",
+            fingerprintHex: String(repeating: "c", count: 64),
+            pairedAtMs: 1_000,
+            lastHost: "192.168.1.77",
+            lastPort: 7895,
+            capabilities: [MirageSyncProtocol.Capability.rawVideo.rawValue]
+        )
+        let verifiedManualEntry = MirageSyncDiscoveredPeer(
+            serviceName: "saved-\(verifiedManualPeer.deviceID)",
+            deviceID: verifiedManualPeer.deviceID,
+            name: verifiedManualPeer.deviceName,
+            platform: verifiedManualPeer.platform,
+            capabilities: verifiedManualPeer.capabilities,
+            host: verifiedManualPeer.lastHost,
+            port: verifiedManualPeer.lastPort
+        )
+        let staleAddressEntry = MirageSyncDiscoveredPeer(
+            serviceName: "saved-\(offlineSavedPeer.deviceID)",
+            deviceID: offlineSavedPeer.deviceID,
+            name: offlineSavedPeer.deviceName,
+            platform: offlineSavedPeer.platform,
+            capabilities: offlineSavedPeer.capabilities,
+            host: "192.168.1.99",
+            port: 7895
+        )
+        let liveBonjour = MirageSyncDiscoveredPeer(
+            serviceName: "ManualPhone-1",
+            deviceID: serverId.deviceID,
+            name: "ManualPhone Live",
+            platform: "android",
+            capabilities: serverId.capabilityWireStrings,
+            host: "192.168.1.99",
+            port: 9999
+        )
+        let dupBonjour = MirageSyncDiscoveredPeer(
+            serviceName: "ManualPhone-dup",
+            deviceID: serverId.deviceID,
+            name: "ManualPhone Dup",
+            platform: "android",
+            capabilities: serverId.capabilityWireStrings,
+            host: "192.168.1.100",
+            port: 9998
+        )
+        let allTrusted = [trusted[0], verifiedManualPeer, offlineSavedPeer]
+        let onlineCombined = MirageSyncPeerFilter.onlineTrustedPeers(
+            discovered: [liveBonjour, dupBonjour],
+            verifiedSaved: [verifiedTarget, verifiedManualEntry, staleAddressEntry],
+            trusted: allTrusted
+        )
+        // Expected: liveBonjour (deduped, overrides verifiedTarget) + verifiedManualEntry; offlineSavedPeer excluded!
+        precondition(onlineCombined.count == 2)
+        precondition(onlineCombined[0] == liveBonjour)
+        precondition(onlineCombined[1].deviceID == verifiedManualPeer.deviceID)
+        precondition(onlineCombined[1].host == "192.168.1.42" && onlineCombined[1].port == 7895)
+
+        // Removing local trust immediately drops the device even if verifiedSaved still held a stale entry.
+        try cliTrust.remove(deviceID: serverId.deviceID)
+        precondition(MirageSyncPeerFilter.onlineTrustedPeers(
+            discovered: [],
+            verifiedSaved: [verifiedTarget],
+            trusted: cliTrust.list()
+        ).isEmpty)
+
+        // 7. Verify send() failure eviction classifier across pre-connect, connect, and post-connect phases.
+        let connectEvictErrors: [Error] = [
+            POSIXError(.ECONNREFUSED),
+            POSIXError(.ETIMEDOUT),
+            POSIXError(.EHOSTUNREACH),
+            MirageSyncError.io("connection closed"),
+            MirageSyncError.protocolError("unexpected banner"),
+            MirageSyncError.authRejected(
+                status: MirageSyncProtocol.AuthStatus.pinRequired.rawValue,
+                message: ""
+            ),
+        ]
+        for err in connectEvictErrors {
+            precondition(
+                MirageSyncPeerFilter.shouldEvictVerifiedPeer(
+                    for: err,
+                    didStartConnect: true,
+                    connectedToPeer: false
+                )
+            )
+        }
+        precondition(
+            !MirageSyncPeerFilter.shouldEvictVerifiedPeer(
+                for: MirageSyncError.cancelled,
+                didStartConnect: true,
+                connectedToPeer: false
+            )
+        )
+        for preConnectErr in [MirageSyncError.io("missing local file"), POSIXError(.ENOENT)] as [Error] {
+            precondition(
+                !MirageSyncPeerFilter.shouldEvictVerifiedPeer(
+                    for: preConnectErr,
+                    didStartConnect: false,
+                    connectedToPeer: false
+                )
+            )
+        }
+        let postConnectRevokedErrors: [Error] = [
+            MirageSyncError.authRejected(
+                status: MirageSyncProtocol.AuthStatus.failed.rawValue,
+                message: ""
+            ),
+            MirageSyncError.transferFailed(
+                code: MirageSyncProtocol.ErrorCode.authFailed.rawValue,
+                message: ""
+            ),
+            MirageSyncError.transferFailed(
+                code: MirageSyncProtocol.ErrorCode.pinRequired.rawValue,
+                message: ""
+            ),
+        ]
+        for err in postConnectRevokedErrors {
+            precondition(
+                MirageSyncPeerFilter.shouldEvictVerifiedPeer(
+                    for: err,
+                    didStartConnect: true,
+                    connectedToPeer: true
+                )
+            )
+        }
+        let postConnectTransientErrors: [Error] = [
+            MirageSyncError.transferFailed(
+                code: MirageSyncProtocol.ErrorCode.userDeclined.rawValue,
+                message: ""
+            ),
+            MirageSyncError.transferFailed(
+                code: MirageSyncProtocol.ErrorCode.busy.rawValue,
+                message: ""
+            ),
+            POSIXError(.ECONNRESET),
+        ]
+        for err in postConnectTransientErrors {
+            precondition(
+                !MirageSyncPeerFilter.shouldEvictVerifiedPeer(
+                    for: err,
+                    didStartConnect: true,
+                    connectedToPeer: true
+                )
+            )
+        }
+
+        // 8. Verify deterministic deviceID tie-breaking when two verified saved peers share the same name.
+        let sameNameTrustedA = MirageSyncTrustedPeer(
+            deviceID: "TIE-PEER-A",
+            deviceName: "PixelPhone",
+            platform: "android",
+            fingerprintHex: String(repeating: "d", count: 64),
+            pairedAtMs: 1_000,
+            lastHost: "192.168.1.51",
+            lastPort: 7895,
+            capabilities: [MirageSyncProtocol.Capability.rawVideo.rawValue]
+        )
+        let sameNameTrustedB = MirageSyncTrustedPeer(
+            deviceID: "TIE-PEER-B",
+            deviceName: "PixelPhone",
+            platform: "android",
+            fingerprintHex: String(repeating: "e", count: 64),
+            pairedAtMs: 1_000,
+            lastHost: "192.168.1.52",
+            lastPort: 7895,
+            capabilities: [MirageSyncProtocol.Capability.rawVideo.rawValue]
+        )
+        let sameNameEntryA = MirageSyncDiscoveredPeer(
+            serviceName: "saved-\(sameNameTrustedA.deviceID)",
+            deviceID: sameNameTrustedA.deviceID,
+            name: sameNameTrustedA.deviceName,
+            platform: sameNameTrustedA.platform,
+            capabilities: sameNameTrustedA.capabilities,
+            host: sameNameTrustedA.lastHost,
+            port: sameNameTrustedA.lastPort
+        )
+        let sameNameEntryB = MirageSyncDiscoveredPeer(
+            serviceName: "saved-\(sameNameTrustedB.deviceID)",
+            deviceID: sameNameTrustedB.deviceID,
+            name: sameNameTrustedB.deviceName,
+            platform: sameNameTrustedB.platform,
+            capabilities: sameNameTrustedB.capabilities,
+            host: sameNameTrustedB.lastHost,
+            port: sameNameTrustedB.lastPort
+        )
+        let orderedForward = MirageSyncPeerFilter.onlineTrustedPeers(
+            discovered: [],
+            verifiedSaved: [sameNameEntryA, sameNameEntryB],
+            trusted: [sameNameTrustedA, sameNameTrustedB]
+        )
+        let orderedReversed = MirageSyncPeerFilter.onlineTrustedPeers(
+            discovered: [],
+            verifiedSaved: [sameNameEntryB, sameNameEntryA],
+            trusted: [sameNameTrustedB, sameNameTrustedA]
+        )
+        precondition(orderedForward.map(\.deviceID) == ["TIE-PEER-A", "TIE-PEER-B"])
+        precondition(orderedReversed == orderedForward)
     }
 }

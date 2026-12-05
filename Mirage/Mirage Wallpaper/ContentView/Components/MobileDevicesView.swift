@@ -348,6 +348,8 @@ struct MobileDevicesView: View {
         .onAppear {
             if !peerSyncService.isRunning {
                 peerSyncService.start()
+            } else {
+                peerSyncService.refreshSavedPeerReachability()
             }
         }
         .onDisappear {

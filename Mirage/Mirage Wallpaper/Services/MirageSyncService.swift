@@ -10,31 +10,14 @@ import Darwin
 import Foundation
 import Network
 
-struct MirageSyncDiscoveredPeer: Identifiable, Equatable, Hashable, Sendable {
-    var id: String { deviceID.isEmpty ? serviceName : deviceID }
-    let serviceName: String
-    let deviceID: String
-    let name: String
-    let platform: String
-    let capabilities: [String]
-    let host: String
-    let port: UInt16
-
-    var platformSymbolName: String {
-        MirageSyncProtocol.symbolName(forPlatform: platform)
-    }
-
-    func hasCapability(_ capability: MirageSyncProtocol.Capability) -> Bool {
-        capabilities.isEmpty || capabilities.contains(capability.rawValue)
-    }
-}
-
 /// Manages Mirage Sync Protocol v2 (`MRGSYNC1`) peer discovery via Bonjour (`_mirage-sync._tcp.`),
 /// persistent identity & trust storage, pairing PIN/QR sessions, and bidirectional original
 /// `video` / `scene` / `web` transfers.
 final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
     @Published private(set) var discoveredPeers: [MirageSyncDiscoveredPeer] = []
     @Published private(set) var trustedPeers: [MirageSyncTrustedPeer] = []
+    @Published private(set) var verifiedOnlinePeers: [String: MirageSyncDiscoveredPeer] = [:]
+    @Published private(set) var isProbingSavedPeers = false
     @Published private(set) var activePIN: String?
     @Published private(set) var activeQRURI: String?
     @Published private(set) var localAddresses: [String] = []
@@ -110,6 +93,11 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
         qos: .userInitiated,
         attributes: .concurrent
     )
+    private let probeQueue = DispatchQueue(
+        label: "cn.laobamac.Mirage.peer-sync-probe",
+        qos: .utility,
+        attributes: .concurrent
+    )
 
     private var localIdentity: MirageSyncLocalIdentity?
     private var server: MirageSyncServer?
@@ -119,6 +107,11 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
     private var resolvedByServiceName: [String: MirageSyncDiscoveredPeer] = [:]
     private var activeIncomingProgressIDs: [String: UUID] = [:]
     private var activeOutgoingTransfers: [UUID: OutgoingTransferHandle] = [:]
+    private var probeEpoch: UInt64 = 0
+    private var probeInFlight = false
+    private var probingDeviceIDs: [String: UInt64] = [:]
+    private var lastInboundProbeAt: [String: TimeInterval] = [:]
+    private var pendingProbeWorkItem: DispatchWorkItem?
     private var pairingTimer: Timer?
     private var activeQRToken: String?
     private var pathMonitor: NWPathMonitor?
@@ -150,31 +143,25 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
     }
 
     var onlineTrustedPeers: [MirageSyncDiscoveredPeer] {
-        let trusted = trustedIDs
-        return discoveredPeers.filter { !$0.deviceID.isEmpty && trusted.contains($0.deviceID) }
+        MirageSyncPeerFilter.onlineTrustedPeers(
+            discovered: discoveredPeers,
+            verifiedSaved: Array(verifiedOnlinePeers.values),
+            trusted: trustedPeers
+        )
     }
 
-    var reachableTrustedPeers: [MirageSyncDiscoveredPeer] {
-        let online = onlineTrustedPeers
-        let onlineIDs = Set(online.map(\.deviceID))
-        var combined = online
-        for trusted in trustedPeers where !onlineIDs.contains(trusted.deviceID) {
-            guard !trusted.lastHost.isEmpty, trusted.lastPort > 0 else { continue }
-            combined.append(MirageSyncDiscoveredPeer(
-                serviceName: "saved-\(trusted.deviceID)",
-                deviceID: trusted.deviceID,
-                name: trusted.deviceName,
-                platform: trusted.platform,
-                capabilities: trusted.capabilities,
-                host: trusted.lastHost,
-                port: trusted.lastPort
-            ))
-        }
-        return combined
+    var onlineTrustedIDs: Set<String> {
+        Set(onlineTrustedPeers.map(\.deviceID))
     }
 
     var hasOnlineTrustedPeer: Bool {
         !onlineTrustedPeers.isEmpty
+    }
+
+    func refreshSavedPeerReachability(force: Bool = false) {
+        DispatchQueue.main.async { [weak self] in
+            self?.refreshSavedPeerReachabilityOnMain(force: force)
+        }
     }
 
     // MARK: - Lifecycle & Pairing
@@ -255,15 +242,36 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
                 )
                 let remote = session.remotePeer
                 session.close()
+                let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
                 let trusted = self.trustStore.find(deviceID: remote.deviceID) ?? MirageSyncTrustedPeer(
                     deviceID: remote.deviceID,
                     deviceName: remote.deviceName,
                     platform: remote.platform,
                     fingerprintHex: remote.fingerprintHex,
-                    pairedAtMs: Int64(Date().timeIntervalSince1970 * 1000)
+                    pairedAtMs: Int64(Date().timeIntervalSince1970 * 1000),
+                    lastHost: trimmedHost,
+                    lastPort: port,
+                    capabilities: remote.capabilities
                 )
                 Task { @MainActor in
                     self.refreshTrustedPeersOnMain()
+                    if self.isRunning,
+                       let saved = self.trustStore.find(deviceID: remote.deviceID),
+                       !saved.lastHost.isEmpty,
+                       saved.lastPort > 0,
+                       saved.lastHost == trimmedHost,
+                       saved.lastPort == port,
+                       !self.discoveredPeers.contains(where: { $0.deviceID == saved.deviceID }) {
+                        self.verifiedOnlinePeers[saved.deviceID] = MirageSyncDiscoveredPeer(
+                            serviceName: "saved-\(saved.deviceID)",
+                            deviceID: saved.deviceID,
+                            name: saved.deviceName,
+                            platform: saved.platform,
+                            capabilities: saved.capabilities,
+                            host: saved.lastHost,
+                            port: saved.lastPort
+                        )
+                    }
                     completion(.success(trusted))
                 }
             } catch {
@@ -275,13 +283,25 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
     }
 
     func removeTrustedPeer(id: String) {
+        let (invalidatedEpoch, interruptedProbe) = invalidateProbes()
         try? trustStore.remove(deviceID: id)
         server?.disconnectPeer(deviceID: id)
         cancelOutgoingTransfers(forPeerDeviceID: id)
         resumeStore.removePeer(peerID: id)
         MirageSyncLibraryIngestor.synchronizeRevocationBoundary()
         DispatchQueue.main.async { [weak self] in
-            self?.refreshTrustedPeersOnMain()
+            guard let self else { return }
+            self.verifiedOnlinePeers.removeValue(forKey: id)
+            self.lastInboundProbeAt.removeValue(forKey: id)
+            let activeEpoch = self.currentProbeEpoch()
+            self.probingDeviceIDs = self.probingDeviceIDs.filter { $0.key != id && $0.value == activeEpoch }
+            self.refreshTrustedPeersOnMain()
+            if activeEpoch == invalidatedEpoch {
+                self.isProbingSavedPeers = false
+                if interruptedProbe && self.isRunning {
+                    self.refreshSavedPeerReachabilityOnMain(force: false)
+                }
+            }
         }
     }
 
@@ -381,6 +401,8 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
             var tempExportDir: URL?
             var acquiredTransferID: String?
             var releaseOutcome: MirageSyncResumeStore.ReleaseOutcome = .keepForResume
+            var didStartConnect = false
+            var connectedToPeer = false
             defer {
                 if let acquiredTransferID {
                     self.resumeStore.releaseTransferID(acquiredTransferID, outcome: releaseOutcome)
@@ -453,6 +475,7 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
                 let offer = builtOffer.withTransferID(transferID)
 
                 MobileTransferProgressModel.shared.waitForDevice(id: progressID)
+                didStartConnect = true
                 let session = try MirageSyncClient.connect(
                     host: peer.host,
                     port: peer.port,
@@ -461,6 +484,7 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
                     trustStore: self.trustStore,
                     isCancelled: { handle.isCancelled }
                 )
+                connectedToPeer = true
                 defer { session.close() }
                 try handle.attach(session: session)
                 guard self.trustStore.isTrusted(
@@ -499,6 +523,25 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
                     Task { @MainActor in completion(.success(())) }
                 }
             } catch {
+                if !peer.deviceID.isEmpty,
+                   MirageSyncPeerFilter.shouldEvictVerifiedPeer(
+                       for: error,
+                       didStartConnect: didStartConnect,
+                       connectedToPeer: connectedToPeer
+                   ) {
+                    let evictID = peer.deviceID
+                    let failedHost = peer.host
+                    let failedPort = peer.port
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self,
+                              let current = self.verifiedOnlinePeers[evictID],
+                              current.host == failedHost,
+                              current.port == failedPort else {
+                            return
+                        }
+                        self.verifiedOnlinePeers.removeValue(forKey: evictID)
+                    }
+                }
                 if acquiredTransferID != nil {
                     if case MirageSyncError.cancelled = error {
                         releaseOutcome = .aborted
@@ -528,10 +571,11 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
             try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
 
             let handlers = MirageSyncServer.Handlers(
-                onPeerConnected: { [weak self] _, _ in
+                onPeerConnected: { [weak self] peer, _ in
                     guard let self else { return }
                     DispatchQueue.main.async {
                         self.refreshTrustedPeersOnMain()
+                        self.probeSavedPeerIfNeededOnMain(deviceID: peer.deviceID)
                     }
                 },
                 onTransferProgress: { [weak self] transferID, received, total, _ in
@@ -573,6 +617,7 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
 
             restartBonjourOnMain(identity: identity, port: port)
             startNetworkMonitorOnMain()
+            scheduleSavedPeerReachabilityProbeOnMain(delay: 1.2, force: true)
         } catch {
             stopOnMain()
             errorMessage = error.localizedDescription
@@ -596,6 +641,14 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
         pathMonitor?.cancel()
         pathMonitor = nil
 
+        pendingProbeWorkItem?.cancel()
+        pendingProbeWorkItem = nil
+        invalidateProbes()
+        probingDeviceIDs.removeAll()
+        lastInboundProbeAt.removeAll()
+        verifiedOnlinePeers.removeAll()
+        isProbingSavedPeers = false
+
         stopBonjourOnMain()
 
         cancelAllOutgoingTransfers()
@@ -614,7 +667,215 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
     }
 
     private func refreshTrustedPeersOnMain() {
-        trustedPeers = trustStore.list()
+        let updated = trustStore.list()
+        trustedPeers = updated
+        let trustedByID = Dictionary(
+            updated.map { ($0.deviceID, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let bonjourIDs = Set(discoveredPeers.map(\.deviceID).filter { !$0.isEmpty })
+        pruneVerifiedOnlinePeersOnMain(trustedByID: trustedByID, bonjourIDs: bonjourIDs)
+    }
+
+    private func pruneVerifiedOnlinePeersOnMain(
+        trustedByID: [String: MirageSyncTrustedPeer],
+        bonjourIDs: Set<String>
+    ) {
+        for (key, verified) in Array(verifiedOnlinePeers) {
+            let isValid = !bonjourIDs.contains(key)
+                && trustedByID[key].map {
+                    !$0.lastHost.isEmpty
+                        && $0.lastPort > 0
+                        && verified.host == $0.lastHost
+                        && verified.port == $0.lastPort
+                } ?? false
+            if !isValid {
+                verifiedOnlinePeers.removeValue(forKey: key)
+            }
+        }
+    }
+
+    private func currentProbeEpoch() -> UInt64 {
+        stateLock.withLock { probeEpoch }
+    }
+
+    @discardableResult
+    private func invalidateProbes() -> (epoch: UInt64, wasInFlight: Bool) {
+        stateLock.withLock {
+            let hadInFlight = probeInFlight
+            probeEpoch &+= 1
+            probeInFlight = false
+            return (probeEpoch, hadInFlight)
+        }
+    }
+
+    private func scheduleSavedPeerReachabilityProbeOnMain(delay: TimeInterval = 1.2, force: Bool = false) {
+        pendingProbeWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pendingProbeWorkItem = nil
+            self.refreshSavedPeerReachabilityOnMain(force: force)
+        }
+        pendingProbeWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func refreshSavedPeerReachabilityOnMain(force: Bool) {
+        guard isRunning else { return }
+        if !force && stateLock.withLock({ probeInFlight }) {
+            return
+        }
+        pendingProbeWorkItem?.cancel()
+        pendingProbeWorkItem = nil
+        guard let identity = stateLock.withLock({ localIdentity }) ?? (try? loadOrCreateIdentity()) else {
+            return
+        }
+
+        let bonjourIDs = Set(discoveredPeers.map(\.deviceID).filter { !$0.isEmpty })
+        let trustedList = trustStore.list()
+        trustedPeers = trustedList
+        let trustedByID = Dictionary(
+            trustedList.map { ($0.deviceID, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        pruneVerifiedOnlinePeersOnMain(trustedByID: trustedByID, bonjourIDs: bonjourIDs)
+
+        let candidates = trustedList.filter { peer in
+            !bonjourIDs.contains(peer.deviceID) && !peer.lastHost.isEmpty && peer.lastPort > 0
+        }
+        guard !candidates.isEmpty else {
+            invalidateProbes()
+            probingDeviceIDs.removeAll()
+            isProbingSavedPeers = false
+            return
+        }
+
+        let myEpoch: UInt64? = stateLock.withLock {
+            if !force && probeInFlight {
+                return nil
+            }
+            probeEpoch &+= 1
+            probeInFlight = true
+            return probeEpoch
+        }
+        guard let myEpoch else { return }
+        probingDeviceIDs.removeAll()
+        isProbingSavedPeers = true
+
+        let group = DispatchGroup()
+        let concurrencyLimit = DispatchSemaphore(value: 4)
+        for peer in candidates {
+            group.enter()
+            probeQueue.async { [weak self] in
+                defer { group.leave() }
+                guard let self else { return }
+                concurrencyLimit.wait()
+                defer { concurrencyLimit.signal() }
+                guard self.currentProbeEpoch() == myEpoch else { return }
+                let result = MirageSyncClient.probeTrustedPeer(
+                    peer,
+                    local: identity,
+                    trustStore: self.trustStore,
+                    connectTimeoutSeconds: 1.5,
+                    handshakeTimeoutSeconds: 2.0,
+                    isCancelled: { self.currentProbeEpoch() != myEpoch }
+                )
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.isRunning, self.currentProbeEpoch() == myEpoch else { return }
+                    self.applyProbeResultOnMain(result, for: peer)
+                }
+            }
+        }
+        group.notify(queue: .main) { [weak self] in
+            guard let self, self.currentProbeEpoch() == myEpoch else { return }
+            self.stateLock.withLock { self.probeInFlight = false }
+            self.isProbingSavedPeers = false
+        }
+    }
+
+    private func probeSavedPeerIfNeededOnMain(deviceID: String) {
+        guard isRunning, !deviceID.isEmpty else { return }
+        let bonjourIDs = Set(discoveredPeers.map(\.deviceID).filter { !$0.isEmpty })
+        guard !bonjourIDs.contains(deviceID) else {
+            verifiedOnlinePeers.removeValue(forKey: deviceID)
+            return
+        }
+        guard let peer = trustStore.find(deviceID: deviceID),
+              !peer.lastHost.isEmpty,
+              peer.lastPort > 0 else {
+            return
+        }
+        if let existing = verifiedOnlinePeers[deviceID],
+           existing.host == peer.lastHost,
+           existing.port == peer.lastPort {
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let last = lastInboundProbeAt[deviceID], now - last < 30 {
+            return
+        }
+        guard probingDeviceIDs[deviceID] == nil,
+              let identity = stateLock.withLock({ localIdentity }) else {
+            return
+        }
+        lastInboundProbeAt[deviceID] = now
+        let myEpoch = currentProbeEpoch()
+        probingDeviceIDs[deviceID] = myEpoch
+        probeQueue.async { [weak self] in
+            guard let self else { return }
+            let result = MirageSyncClient.probeTrustedPeer(
+                peer,
+                local: identity,
+                trustStore: self.trustStore,
+                connectTimeoutSeconds: 1.5,
+                handshakeTimeoutSeconds: 2.0,
+                isCancelled: { self.currentProbeEpoch() != myEpoch }
+            )
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if self.probingDeviceIDs[deviceID] == myEpoch {
+                    self.probingDeviceIDs.removeValue(forKey: deviceID)
+                }
+                guard self.isRunning, self.currentProbeEpoch() == myEpoch else { return }
+                self.applyProbeResultOnMain(result, for: peer)
+            }
+        }
+    }
+
+    private func applyProbeResultOnMain(
+        _ result: MirageSyncPeerProbeResult,
+        for peer: MirageSyncTrustedPeer
+    ) {
+        let bonjourIDs = Set(discoveredPeers.map(\.deviceID).filter { !$0.isEmpty })
+        guard !bonjourIDs.contains(peer.deviceID) else {
+            verifiedOnlinePeers.removeValue(forKey: peer.deviceID)
+            return
+        }
+        switch result {
+        case .reachable(let verified):
+            refreshTrustedPeersOnMain()
+            if let latest = trustStore.find(deviceID: peer.deviceID),
+               latest.lastHost == verified.host,
+               latest.lastPort == verified.port {
+                verifiedOnlinePeers[peer.deviceID] = MirageSyncDiscoveredPeer(
+                    serviceName: "saved-\(latest.deviceID)",
+                    deviceID: latest.deviceID,
+                    name: latest.deviceName,
+                    platform: latest.platform,
+                    capabilities: latest.capabilities.isEmpty ? verified.capabilities : latest.capabilities,
+                    host: latest.lastHost,
+                    port: latest.lastPort
+                )
+            } else {
+                verifiedOnlinePeers.removeValue(forKey: peer.deviceID)
+            }
+        case .unreachable, .authRejected:
+            if let current = verifiedOnlinePeers[peer.deviceID],
+               current.host == peer.lastHost,
+               current.port == peer.lastPort {
+                verifiedOnlinePeers.removeValue(forKey: peer.deviceID)
+            }
+        }
     }
 
     private func updateActiveQRURIOnMain(
@@ -703,7 +964,13 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
         if let qrToken = activeQRToken {
             updateActiveQRURIOnMain(addresses: updated, qrToken: qrToken, identity: identity)
         }
+        invalidateProbes()
+        probingDeviceIDs.removeAll()
+        verifiedOnlinePeers.removeAll()
+        lastInboundProbeAt.removeAll()
+        isProbingSavedPeers = false
         restartBonjourOnMain(identity: identity, port: listenPort)
+        scheduleSavedPeerReachabilityProbeOnMain(delay: 1.2, force: true)
     }
 
     private func loadOrCreateIdentity() throws -> MirageSyncLocalIdentity {
@@ -1037,7 +1304,12 @@ extension MirageSyncService: NetServiceBrowserDelegate, NetServiceDelegate {
 
     func netServiceBrowser(_ browser: NetServiceBrowser, didRemove service: NetService, moreComing: Bool) {
         pendingResolveServices.removeValue(forKey: service.name)?.stop()
-        resolvedByServiceName.removeValue(forKey: service.name)
+        let removed = resolvedByServiceName.removeValue(forKey: service.name)
+        if let removedID = removed?.deviceID,
+           !removedID.isEmpty,
+           !resolvedByServiceName.values.contains(where: { $0.deviceID == removedID }) {
+            verifiedOnlinePeers.removeValue(forKey: removedID)
+        }
         if !moreComing {
             publishDiscoveredPeers()
         }
@@ -1097,6 +1369,9 @@ extension MirageSyncService: NetServiceBrowserDelegate, NetServiceDelegate {
             port: port
         )
         resolvedByServiceName[sender.name] = peer
+        if !remoteDeviceID.isEmpty {
+            verifiedOnlinePeers.removeValue(forKey: remoteDeviceID)
+        }
         if !remoteDeviceID.isEmpty,
            let (existing, generation) = trustStore.findWithGeneration(deviceID: remoteDeviceID) {
             let updatedCaps = caps.isEmpty ? existing.capabilities : caps

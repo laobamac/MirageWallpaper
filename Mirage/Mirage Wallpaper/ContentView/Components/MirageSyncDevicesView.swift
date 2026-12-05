@@ -209,12 +209,25 @@ struct MirageSyncDevicesView: View {
 
     private var trustedPeersCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("已信任设备")
-                .font(.headline)
+            HStack {
+                Text("已信任设备")
+                    .font(.headline)
+                Spacer()
+                Button {
+                    peerSyncService.refreshSavedPeerReachability(force: true)
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.plain)
+                .disabled(peerSyncService.isProbingSavedPeers)
+                .help("刷新")
+            }
+            let onlineIDs = peerSyncService.onlineTrustedIDs
             ForEach(peerSyncService.trustedPeers) { peer in
+                let isOnline = onlineIDs.contains(peer.deviceID)
                 HStack(spacing: 12) {
                     Image(systemName: peer.platformSymbolName)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(isOnline ? .green : .secondary)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(verbatim: peer.deviceName)
                             .font(.body)
@@ -227,6 +240,14 @@ struct MirageSyncDevicesView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
+                    if isOnline {
+                        Text("已信任 · 在线")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.green)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.green.opacity(0.14), in: Capsule())
+                    }
                     Button {
                         peerSyncService.removeTrustedPeer(id: peer.deviceID)
                     } label: {

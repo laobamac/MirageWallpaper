@@ -61,7 +61,55 @@ enum MirageSyncEndpointParser {
 
 // MARK: - Client
 
+enum MirageSyncPeerProbeResult: Sendable, Equatable {
+    case reachable(MirageSyncDiscoveredPeer)
+    case unreachable
+    case authRejected(status: String)
+}
+
 enum MirageSyncClient {
+    static func probeTrustedPeer(
+        _ peer: MirageSyncTrustedPeer,
+        local: MirageSyncLocalIdentity,
+        trustStore: MirageSyncTrustStoreProtocol,
+        connectTimeoutSeconds: TimeInterval = 1.5,
+        handshakeTimeoutSeconds: TimeInterval = 2.0,
+        isCancelled: () -> Bool = { false }
+    ) -> MirageSyncPeerProbeResult {
+        let host = peer.lastHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !host.isEmpty, peer.lastPort > 0 else {
+            return .unreachable
+        }
+        do {
+            let session = try connect(
+                host: host,
+                port: peer.lastPort,
+                local: local,
+                auth: .trusted(expectedServerDeviceID: peer.deviceID),
+                trustStore: trustStore,
+                connectTimeoutSeconds: connectTimeoutSeconds,
+                handshakeTimeoutSeconds: handshakeTimeoutSeconds,
+                isCancelled: isCancelled
+            )
+            let remote = session.remotePeer
+            session.close()
+            let caps = remote.capabilities.isEmpty ? peer.capabilities : remote.capabilities
+            return .reachable(MirageSyncDiscoveredPeer(
+                serviceName: "saved-\(remote.deviceID)",
+                deviceID: remote.deviceID,
+                name: remote.deviceName,
+                platform: remote.platform,
+                capabilities: caps,
+                host: host,
+                port: peer.lastPort
+            ))
+        } catch MirageSyncError.authRejected(let status, _) {
+            return .authRejected(status: status)
+        } catch {
+            return .unreachable
+        }
+    }
+
     static func connect(
         host: String,
         port: UInt16,

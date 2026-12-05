@@ -77,6 +77,105 @@ struct MirageSyncTrustedPeer: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+struct MirageSyncDiscoveredPeer: Identifiable, Equatable, Hashable, Sendable {
+    var id: String { deviceID.isEmpty ? serviceName : deviceID }
+    let serviceName: String
+    let deviceID: String
+    let name: String
+    let platform: String
+    let capabilities: [String]
+    let host: String
+    let port: UInt16
+
+    var platformSymbolName: String {
+        MirageSyncProtocol.symbolName(forPlatform: platform)
+    }
+
+    func hasCapability(_ capability: MirageSyncProtocol.Capability) -> Bool {
+        capabilities.isEmpty || capabilities.contains(capability.rawValue)
+    }
+}
+
+enum MirageSyncPeerFilter {
+    static func onlineTrustedPeers(
+        discovered: [MirageSyncDiscoveredPeer],
+        verifiedSaved: [MirageSyncDiscoveredPeer] = [],
+        trusted: [MirageSyncTrustedPeer]
+    ) -> [MirageSyncDiscoveredPeer] {
+        let trustedByID = Dictionary(
+            trusted.map { ($0.deviceID, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var seen = Set<String>()
+        var result: [MirageSyncDiscoveredPeer] = []
+
+        // 1. Live Bonjour-discovered trusted peers take priority.
+        for peer in discovered where !peer.deviceID.isEmpty && trustedByID[peer.deviceID] != nil {
+            if seen.insert(peer.deviceID).inserted {
+                result.append(peer)
+            }
+        }
+
+        // 2. Live-verified saved-endpoint trusted peers (e.g. manually paired without Bonjour).
+        let sortedVerified = verifiedSaved.sorted { lhs, rhs in
+            let order = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+            if order != .orderedSame {
+                return order == .orderedAscending
+            }
+            return lhs.deviceID < rhs.deviceID
+        }
+        for peer in sortedVerified where !peer.deviceID.isEmpty {
+            guard let trustedRecord = trustedByID[peer.deviceID],
+                  !trustedRecord.lastHost.isEmpty,
+                  trustedRecord.lastPort > 0,
+                  peer.host == trustedRecord.lastHost,
+                  peer.port == trustedRecord.lastPort,
+                  seen.insert(peer.deviceID).inserted else {
+                continue
+            }
+            result.append(MirageSyncDiscoveredPeer(
+                serviceName: "saved-\(trustedRecord.deviceID)",
+                deviceID: trustedRecord.deviceID,
+                name: trustedRecord.deviceName,
+                platform: trustedRecord.platform,
+                capabilities: trustedRecord.capabilities.isEmpty ? peer.capabilities : trustedRecord.capabilities,
+                host: trustedRecord.lastHost,
+                port: trustedRecord.lastPort
+            ))
+        }
+        return result
+    }
+
+    static func shouldEvictVerifiedPeer(
+        for error: Error,
+        didStartConnect: Bool,
+        connectedToPeer: Bool
+    ) -> Bool {
+        if case MirageSyncError.cancelled = error {
+            return false
+        }
+        if case MirageSyncError.authRejected = error {
+            return true
+        }
+        if case MirageSyncError.transferFailed(let code, _) = error,
+           code == MirageSyncProtocol.ErrorCode.authFailed.rawValue
+            || code == MirageSyncProtocol.ErrorCode.pinRequired.rawValue {
+            return true
+        }
+        guard didStartConnect, !connectedToPeer else {
+            return false
+        }
+        switch error {
+        case is POSIXError,
+             MirageSyncError.io,
+             MirageSyncError.protocolError:
+            return true
+        default:
+            return false
+        }
+    }
+}
+
 protocol MirageSyncTrustStoreProtocol: AnyObject, Sendable {
     func find(deviceID: String) -> MirageSyncTrustedPeer?
     func save(_ peer: MirageSyncTrustedPeer) throws

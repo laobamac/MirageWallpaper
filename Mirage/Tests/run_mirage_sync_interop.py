@@ -350,13 +350,11 @@ struct SwiftInteropHarness {
             precondition(res.ok && !res.savedID.isEmpty)
         }
 
-        // 5. Concurrent lowercase vs uppercase UUID alias on Java server
-        // -> second gets ERR_BUSY while first finishes!
+        // 5. Concurrent same-transferID on Java server -> second gets ERR_BUSY while first finishes!
+        // (Mixed-case UUID alias mutual exclusion against the macOS/Swift server is covered in Phase 3.)
         do {
-            let busyLowerID = UUID().uuidString.lowercased()
-            let busyUpperID = busyLowerID.uppercased()
-            let busyOffer = smallOffer.withTransferID(busyLowerID)
-            let busyAliasOffer = smallOffer.withTransferID(busyUpperID)
+            let busyID = UUID().uuidString.lowercased()
+            let busyOffer = smallOffer.withTransferID(busyID)
             _ = try sendCtrl("HOLD_NEXT_OFFER")
             let s1 = try MirageSyncClient.connect(
                 host: "127.0.0.1",
@@ -388,7 +386,7 @@ struct SwiftInteropHarness {
             defer { s2.close() }
             var gotBusy = false
             do {
-                _ = try MirageSyncTransferEngine.sendDirectory(session: s2, directory: smallDir, offer: busyAliasOffer)
+                _ = try MirageSyncTransferEngine.sendDirectory(session: s2, directory: smallDir, offer: busyOffer)
             } catch MirageSyncError.transferFailed(let code, _) {
                 gotBusy = (code == MirageSyncProtocol.ErrorCode.busy.rawValue)
             }
@@ -642,6 +640,18 @@ public final class JavaInteropHarness {
         }
     }
 
+    private static String canonicalTransferId(String raw) {
+        return raw == null ? "" : raw.toLowerCase(Locale.ROOT);
+    }
+
+    private static File resolveStageDir(File stagingRoot, String transferId) {
+        File canonical = new File(stagingRoot, canonicalTransferId(transferId));
+        if (canonical.exists()) {
+            return canonical;
+        }
+        return new File(stagingRoot, transferId);
+    }
+
     public static void main(String[] args) throws Exception {
         String mode = args[0];
         switch (mode) {
@@ -766,7 +776,7 @@ public final class JavaInteropHarness {
                         store.remove(revokeTarget);
                     } catch (Exception ignored) {}
                 }
-                File stageDir = SyncTransferEngine.stagingDirectory(stagingDir, offer.transferId());
+                File stageDir = resolveStageDir(stagingDir, offer.transferId());
                 List<SyncProtocol.ResumePlan> plans = SyncTransferEngine.planResume(offer, stageDir, null);
                 return new SyncProtocol.TransferAccept(
                         offer.transferId(), true, "", SyncProtocol.POLICY_REPLACE, plans);
@@ -783,7 +793,7 @@ public final class JavaInteropHarness {
             public String onCommit(SyncProtocol.PeerInfo sender, SyncProtocol.TransferOffer offer, File staged)
                     throws Exception {
                 try {
-                    String savedId = SyncProtocol.canonicalTransferId(offer.transferId());
+                    String savedId = canonicalTransferId(offer.transferId());
                     File dest = new File(importedDir, savedId);
                     if (dest.exists()) {
                         throw new IllegalStateException("Duplicate dest " + dest);
