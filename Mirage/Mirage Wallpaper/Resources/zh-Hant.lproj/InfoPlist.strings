@@ -4,3 +4,4 @@
 */
 
 "NSAudioCaptureUsageDescription" = "Mirage 會擷取系統音訊，以驅動音訊回應式桌布。";
+"NSLocalNetworkUsageDescription" = "Mirage 需要存取區域網路，以在區域網路內探索、配對 Mirage 及 Android 裝置並互傳桌布。";

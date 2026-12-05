@@ -256,20 +256,34 @@ final class MobileDevicesViewModel: ObservableObject, MobilePairingServiceDelega
 }
 
 struct MobileDevicesView: View {
+    private enum Mode: Hashable {
+        case mirageSync
+        case officialApp
+    }
+
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var viewModel: MobileDevicesViewModel
+    @ObservedObject var peerSyncService: MirageSyncService
+
+    @State private var selectedMode: Mode = .mirageSync
 
     private let background = Color(nsColor: .windowBackgroundColor)
 
     init(
         initialScreen: MobileDevicesScreen = .welcome,
-        devices: [MobileDevice] = []
+        devices: [MobileDevice] = [],
+        peerSyncService: MirageSyncService = AppDelegate.shared.peerSyncService
     ) {
         viewModel = MobileDevicesViewModel(screen: initialScreen, devices: devices)
+        self.peerSyncService = peerSyncService
     }
 
-    init(viewModel: MobileDevicesViewModel) {
+    init(
+        viewModel: MobileDevicesViewModel,
+        peerSyncService: MirageSyncService = AppDelegate.shared.peerSyncService
+    ) {
         self.viewModel = viewModel
+        self.peerSyncService = peerSyncService
     }
 
     var body: some View {
@@ -277,39 +291,72 @@ struct MobileDevicesView: View {
             background
                 .ignoresSafeArea()
 
-            Group {
-                switch viewModel.screen {
-                case .welcome:
-                    welcomePage
-                case .pairing(let pin):
-                    pairingPage(pin: pin)
-                case .devices:
-                    devicesPage
+            VStack(spacing: 0) {
+                Picker("移动设备模式", selection: $selectedMode) {
+                    Text("Mirage 互传").tag(Mode.mirageSync)
+                    Text("官方 App (MPKG)").tag(Mode.officialApp)
                 }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 280)
+                .padding(.top, 16)
+                .padding(.bottom, 4)
+
+                Group {
+                    switch selectedMode {
+                    case .mirageSync:
+                        MirageSyncDevicesView(peerSyncService: peerSyncService)
+                    case .officialApp:
+                        switch viewModel.screen {
+                        case .welcome:
+                            welcomePage
+                        case .pairing(let pin):
+                            pairingPage(pin: pin)
+                        case .devices:
+                            devicesPage
+                        }
+                    }
+                }
+                .frame(maxWidth: 1_000, maxHeight: 1_000)
             }
-            .frame(maxWidth: 1_000, maxHeight: 1_000)
         }
         .overlay(alignment: .topTrailing) {
             closeButton
                 .padding(14)
         }
-        .frame(width: 560, height: 460)
+        .frame(width: 580, height: 560)
         .foregroundStyle(.primary)
         .alert(
             "移动设备连接失败",
             isPresented: Binding(
-                get: { viewModel.errorMessage != nil },
-                set: { if !$0 { viewModel.errorMessage = nil } }
+                get: { viewModel.errorMessage != nil || peerSyncService.errorMessage != nil },
+                set: {
+                    if !$0 {
+                        viewModel.errorMessage = nil
+                        peerSyncService.errorMessage = nil
+                    }
+                }
             )
         ) {
-            Button("好", role: .cancel) { viewModel.errorMessage = nil }
+            Button("好", role: .cancel) {
+                viewModel.errorMessage = nil
+                peerSyncService.errorMessage = nil
+            }
         } message: {
-            Text(viewModel.errorMessage ?? "")
+            Text(peerSyncService.errorMessage ?? viewModel.errorMessage ?? "")
+        }
+        .onAppear {
+            if !peerSyncService.isRunning {
+                peerSyncService.start()
+            }
         }
         .onDisappear {
             viewModel.closePairingUI()
+            peerSyncService.cancelPairing()
         }
     }
+
+    // MARK: - Official App (MPKG)
 
     private var welcomePage: some View {
         VStack(spacing: 0) {

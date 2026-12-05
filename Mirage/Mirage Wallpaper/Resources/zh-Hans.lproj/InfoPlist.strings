@@ -4,3 +4,4 @@
 */
 
 "NSAudioCaptureUsageDescription" = "Mirage 会采集系统音频，以驱动音频响应式壁纸。";
+"NSLocalNetworkUsageDescription" = "Mirage 需要访问本地网络，以在局域网内发现、配对 Mirage 及 Android 设备并互传壁纸。";

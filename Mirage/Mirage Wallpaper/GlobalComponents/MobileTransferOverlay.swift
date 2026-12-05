@@ -63,18 +63,34 @@ struct MobileTransferOverlay: View {
                     .tint(progressColor(for: job.phase))
             }
 
-            Button {
-                // Hides only the progress card; the socket transfer continues.
-                model.dismiss(id: job.id)
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
+            HStack(spacing: 4) {
+                if isActive(job.phase) && model.canCancel(id: job.id) {
+                    Button {
+                        model.cancel(id: job.id)
+                    } label: {
+                        Image(systemName: "stop.circle")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(L("取消传输"))
+                }
+
+                Button {
+                    // Hides only the progress card; the socket transfer continues.
+                    model.dismiss(id: job.id)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("关闭")
             }
-            .buttonStyle(.plain)
-            .help("关闭")
         }
         .padding(.horizontal, 15)
         .padding(.vertical, 12)
@@ -91,6 +107,8 @@ struct MobileTransferOverlay: View {
         switch job.destination {
         case .device(let deviceName):
             return L("正在将“%@”传输至“%@”", job.wallpaperTitle, deviceName)
+        case .incoming(let peerName):
+            return L("正在从“%@”接收“%@”", peerName, job.wallpaperTitle)
         case .file:
             return L("正在导出“%@”", job.wallpaperTitle)
         }
@@ -106,12 +124,16 @@ struct MobileTransferOverlay: View {
             return L("正在连接移动设备")
         case .uploading:
             return L("正在上传至移动设备")
+        case .receiving:
+            return L("正在接收原版壁纸")
         case .completed:
             return L("已完成")
         case .failed(let message):
             switch job.destination {
             case .device:
                 return L("传输失败：%@", message)
+            case .incoming:
+                return L("接收失败：%@", message)
             case .file:
                 return L("导出失败：%@", message)
             }
@@ -124,10 +146,12 @@ struct MobileTransferOverlay: View {
             return "checkmark.circle.fill"
         case .failed:
             return "exclamationmark.triangle.fill"
-        case .preparing, .converting, .waitingForDevice, .uploading:
+        case .preparing, .converting, .waitingForDevice, .uploading, .receiving:
             switch job.destination {
             case .device:
                 return "iphone.radiowaves.left.and.right"
+            case .incoming:
+                return "arrow.down.circle.fill"
             case .file:
                 return "arrow.down.doc"
             }
@@ -140,7 +164,7 @@ struct MobileTransferOverlay: View {
             return .green
         case .failed:
             return .red
-        case .preparing, .converting, .waitingForDevice, .uploading:
+        case .preparing, .converting, .waitingForDevice, .uploading, .receiving:
             return .accentColor
         }
     }
@@ -151,7 +175,7 @@ struct MobileTransferOverlay: View {
             return .green
         case .failed:
             return .red
-        case .preparing, .converting, .waitingForDevice, .uploading:
+        case .preparing, .converting, .waitingForDevice, .uploading, .receiving:
             return .accentColor
         }
     }
@@ -164,7 +188,7 @@ struct MobileTransferOverlay: View {
 
     private func isActive(_ phase: MobileTransferProgressModel.Phase) -> Bool {
         switch phase {
-        case .preparing, .converting, .waitingForDevice, .uploading:
+        case .preparing, .converting, .waitingForDevice, .uploading, .receiving:
             return true
         case .completed, .failed:
             return false
