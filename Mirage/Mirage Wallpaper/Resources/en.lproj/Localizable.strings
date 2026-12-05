@@ -1520,6 +1520,7 @@
 "配对或身份验证失败，请核对 PIN 后重试" = "Pairing or authentication failed; check the PIN and try again";
 "目标设备存储空间不足" = "Insufficient storage space on the target device";
 "对方拒绝了此次壁纸传输" = "The peer declined this wallpaper transfer";
+"该壁纸传输正在进行中，请稍后重试" = "This wallpaper transfer is already in progress. Please try again later.";
 "传输文件校验不匹配，请重试" = "Transferred file checksum mismatch; please try again";
 "传输失败（%@）" = "Transfer failed (%@)";
 "互传已取消" = "Sync transfer cancelled";

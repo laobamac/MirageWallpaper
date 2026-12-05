@@ -27,6 +27,7 @@ struct MirageSyncIngestRequest: Sendable {
 /// moves them into `MirageWallpaper`'s managed workshop or local imported wallpaper library.
 enum MirageSyncLibraryIngestor {
     static let staleStageMaxAge: TimeInterval = 24 * 60 * 60
+    private static let ingestLock = NSLock()
 
     static func ingestDirectory(
         managedWorkshopDir: URL,
@@ -49,75 +50,79 @@ enum MirageSyncLibraryIngestor {
             && request.conflictPolicy != .keepBoth
 
         if useWorkshop {
-            try fm.createDirectory(at: managedWorkshopDir, withIntermediateDirectories: true)
-            guard MirageSyncManifestBuilder.isPlainDirectory(managedWorkshopDir.path) else {
-                throw MirageSyncError.io("Workshop directory is a symlink")
-            }
-            let target = managedWorkshopDir.appending(path: request.workshopID, directoryHint: .isDirectory)
-            guard !MirageSyncManifestBuilder.isSymbolicLink(target.path) else {
-                throw MirageSyncError.io("Workshop destination is a symlink")
-            }
-            let existed = fm.fileExists(atPath: target.path)
-            if existed, request.conflictPolicy == .skipIfExists {
-                try? fm.removeItem(at: stagedDir)
+            return try ingestLock.withLock {
+                try fm.createDirectory(at: managedWorkshopDir, withIntermediateDirectories: true)
+                guard MirageSyncManifestBuilder.isPlainDirectory(managedWorkshopDir.path) else {
+                    throw MirageSyncError.io("Workshop directory is a symlink")
+                }
+                let target = managedWorkshopDir.appending(path: request.workshopID, directoryHint: .isDirectory)
+                guard !MirageSyncManifestBuilder.isSymbolicLink(target.path) else {
+                    throw MirageSyncError.io("Workshop destination is a symlink")
+                }
+                let existed = fm.fileExists(atPath: target.path)
+                if existed, request.conflictPolicy == .skipIfExists {
+                    try? fm.removeItem(at: stagedDir)
+                    return MirageSyncIngestResult(
+                        savedID: request.workshopID,
+                        destinationDirectory: target,
+                        type: validated.type,
+                        title: validated.title,
+                        replaced: false,
+                        skipped: true,
+                        isWorkshop: true
+                    )
+                }
+                if existed {
+                    let backup = managedWorkshopDir.appending(
+                        path: "\(request.workshopID).previous.\(UUID().uuidString)",
+                        directoryHint: .isDirectory
+                    )
+                    if fm.fileExists(atPath: backup.path) {
+                        try? fm.removeItem(at: backup)
+                    }
+                    try moveDirectory(from: target, to: backup)
+                    do {
+                        try moveDirectory(from: stagedDir, to: target)
+                    } catch {
+                        if !fm.fileExists(atPath: target.path), fm.fileExists(atPath: backup.path) {
+                            try? moveDirectory(from: backup, to: target)
+                        }
+                        throw error
+                    }
+                    try? fm.removeItem(at: backup)
+                } else {
+                    try moveDirectory(from: stagedDir, to: target)
+                }
                 return MirageSyncIngestResult(
                     savedID: request.workshopID,
                     destinationDirectory: target,
                     type: validated.type,
                     title: validated.title,
-                    replaced: false,
-                    skipped: true,
+                    replaced: existed,
+                    skipped: false,
                     isWorkshop: true
                 )
             }
-            if existed {
-                let backup = managedWorkshopDir.appending(
-                    path: "\(request.workshopID).previous",
-                    directoryHint: .isDirectory
-                )
-                if fm.fileExists(atPath: backup.path) {
-                    try? fm.removeItem(at: backup)
-                }
-                try moveDirectory(from: target, to: backup)
-                do {
-                    try moveDirectory(from: stagedDir, to: target)
-                } catch {
-                    if !fm.fileExists(atPath: target.path), fm.fileExists(atPath: backup.path) {
-                        try? moveDirectory(from: backup, to: target)
-                    }
-                    throw error
-                }
-                try? fm.removeItem(at: backup)
-            } else {
-                try moveDirectory(from: stagedDir, to: target)
+        }
+
+        return try ingestLock.withLock {
+            try fm.createDirectory(at: importedDir, withIntermediateDirectories: true)
+            guard MirageSyncManifestBuilder.isPlainDirectory(importedDir.path) else {
+                throw MirageSyncError.io("Imported directory is a symlink")
             }
+            let stem = sanitizeFolderName(validated.title)
+            let target = uniqueDestination(named: stem, in: importedDir)
+            try moveDirectory(from: stagedDir, to: target)
             return MirageSyncIngestResult(
-                savedID: request.workshopID,
+                savedID: target.lastPathComponent,
                 destinationDirectory: target,
                 type: validated.type,
                 title: validated.title,
-                replaced: existed,
+                replaced: false,
                 skipped: false,
-                isWorkshop: true
+                isWorkshop: false
             )
         }
-
-        try fm.createDirectory(at: importedDir, withIntermediateDirectories: true)
-        guard MirageSyncManifestBuilder.isPlainDirectory(importedDir.path) else {
-            throw MirageSyncError.io("Imported directory is a symlink")
-        }
-        let stem = sanitizeFolderName(validated.title)
-        let target = uniqueDestination(named: stem, in: importedDir)
-        try moveDirectory(from: stagedDir, to: target)
-        return MirageSyncIngestResult(
-            savedID: target.lastPathComponent,
-            destinationDirectory: target,
-            type: validated.type,
-            title: validated.title,
-            replaced: false,
-            skipped: false,
-            isWorkshop: false
-        )
     }
 
     static func cleanupAbandonedStages(in stagingRoot: URL, now: Date = Date()) {

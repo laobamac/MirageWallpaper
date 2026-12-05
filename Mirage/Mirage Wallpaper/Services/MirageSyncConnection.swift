@@ -355,10 +355,19 @@ final class MirageSyncServer: @unchecked Sendable {
     }
 
     func isPeerStillTrusted(_ peer: MirageSyncPeerInfo) -> Bool {
-        guard let known = trustStore.find(deviceID: peer.deviceID) else {
-            return false
-        }
-        return MirageSyncCrypto.constantTimeEquals(known.fingerprintHex, peer.fingerprintHex)
+        trustStore.isTrusted(
+            deviceID: peer.deviceID,
+            fingerprintHex: peer.fingerprintHex,
+            generation: 0
+        )
+    }
+
+    func isSessionStillTrusted(_ session: MirageSyncSession) -> Bool {
+        trustStore.isTrusted(
+            deviceID: session.remotePeer.deviceID,
+            fingerprintHex: session.remotePeer.fingerprintHex,
+            generation: session.trustGeneration
+        )
     }
 
     func disconnectPeer(deviceID: String) {
@@ -454,18 +463,18 @@ final class MirageSyncServer: @unchecked Sendable {
                 activeSessions[fd] = established
                 return true
             }
-            guard registered, isPeerStillTrusted(established.remotePeer) else {
+            guard registered, isSessionStillTrusted(established) else {
                 established.close()
                 return
             }
             handlers.onPeerConnected?(established.remotePeer, established.safetyCode)
 
-            while isRunning, !established.isClosed, isPeerStillTrusted(established.remotePeer) {
+            while isRunning, !established.isClosed, isSessionStillTrusted(established) {
                 let frame = try transport.readFrame(
                     idleTimeout: sessionIdleTimeout,
                     isCancelled: { [weak self] in
                         guard let self, self.isRunning, !established.isClosed else { return true }
-                        return !self.isPeerStillTrusted(established.remotePeer)
+                        return !self.isSessionStillTrusted(established)
                     }
                 )
                 switch frame.type {
@@ -477,7 +486,7 @@ final class MirageSyncServer: @unchecked Sendable {
 
                 case .transferOffer:
                     let offerDict = try frame.jsonDictionary()
-                    guard isPeerStillTrusted(established.remotePeer) else {
+                    guard isSessionStillTrusted(established) else {
                         let offerID = MirageSyncProtocol.nonNullString(offerDict["transferId"]) ?? ""
                         let reject = MirageSyncTransferAccept(
                             transferID: offerID,
@@ -500,7 +509,7 @@ final class MirageSyncServer: @unchecked Sendable {
                         stagingRoot: stagingRoot,
                         delegate: delegate,
                         isAuthorized: { [weak self] in
-                            self?.isPeerStillTrusted(established.remotePeer) ?? false
+                            self?.isSessionStillTrusted(established) ?? false
                         },
                         isCancelled: { [weak self] in
                             !(self?.isRunning ?? false) || established.isClosed

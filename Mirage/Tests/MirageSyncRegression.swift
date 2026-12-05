@@ -128,6 +128,7 @@ struct MirageSyncRegression {
         try verifyResumePersistenceAndStagingIntegrity()
         try verifyLarge10000FileManifestRoundTrip()
         try verifyTimeoutsAndActiveCancellation()
+        try verifyRound2SecurityAndConcurrency()
         print("MirageSyncRegression: ok")
     }
 
@@ -564,13 +565,23 @@ struct MirageSyncRegression {
         }
 
         // 5c. Infinity-probe (pA = w*M) must NOT early-abort before CLIENT_PAKE_CONFIRM and must lock out after 5 tries.
-        let freshPIN = gate.openPINWindow()
+        let infGate = MirageSyncPairingGate()
+        let infServer = MirageSyncServer(
+            identity: serverIdentity,
+            trustStore: serverTrust,
+            pairingGate: infGate,
+            stagingRoot: root.appending(path: "stg-inf"),
+            delegate: handler
+        )
+        try infServer.start(port: 0, loopbackOnly: true)
+        defer { infServer.stop() }
+        let freshPIN = infGate.openPINWindow()
         let zeroScalar = MirageSyncSPAKE2.Scalar.fromBigEndian32(Data(repeating: 0, count: 32))!
         let wActive = try MirageSyncSPAKE2.derivePasswordScalar(pin: freshPIN)
         let wMProbe = MirageSyncSPAKE2.makeClientShare(x: zeroScalar, w: wActive)
         var lockedOutSeen = false
         for attempt in 1...6 {
-            let rawFD = try dialLoopbackRaw(port: port)
+            let rawFD = try dialLoopbackRaw(port: infServer.boundPort)
             let transport = MirageSyncTransport(socket: rawFD)
             defer { transport.close() }
             do {
@@ -1619,6 +1630,557 @@ struct MirageSyncRegression {
                 Thread.sleep(forTimeInterval: 0.05)
             }
             precondition(handler.abortedTransferIDs.contains(offer.transferID))
+        }
+    }
+
+    private static func verifyRound2SecurityAndConcurrency() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "MirageSyncR2-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // 1. Constant-time SPAKE2 infinity helper selects fallbackRandomK branchlessly on pA == w*M.
+        do {
+            let w = try MirageSyncSPAKE2.derivePasswordScalar(pin: "135790")
+            let y = MirageSyncSPAKE2.randomNonZeroScalar()
+            let zero = MirageSyncSPAKE2.Scalar.fromBigEndian32(Data(repeating: 0, count: 32))!
+            let pAInf = MirageSyncSPAKE2.makeClientShare(x: zero, w: w)
+            let fallback = MirageSyncCrypto.randomBytes(65)
+            let infRes = try MirageSyncSPAKE2.computeServerSharedPointConstantTime(
+                y: y, w: w, peerShareA: pAInf, fallbackRandomK: fallback
+            )
+            precondition(infRes.isInvalidShare && infRes.sharedK == fallback)
+
+            let x = MirageSyncSPAKE2.randomNonZeroScalar()
+            let pAValid = MirageSyncSPAKE2.makeClientShare(x: x, w: w)
+            let validRes = try MirageSyncSPAKE2.computeServerSharedPointConstantTime(
+                y: y, w: w, peerShareA: pAValid, fallbackRandomK: fallback
+            )
+            let expectedK = try MirageSyncSPAKE2.computeServerSharedPoint(y: y, w: w, peerShareA: pAValid)!
+            precondition(!validRes.isInvalidShare && validRes.sharedK == expectedK)
+        }
+
+        // 2a. 200 disconnect probes after SERVER_HELLO MUST NOT exceed 5 SERVER_HELLO(ok) & lock out.
+        let serverId = makeIdentity(id: "R2-SRV", name: "R2Srv", platform: "macos")
+        let clientId = makeIdentity(id: "R2-CLI", name: "R2Cli", platform: "android")
+        do {
+            let trust = MirageSyncFileTrustStore(fileURL: root.appending(path: "probe-trust.json"))
+            let gate = MirageSyncPairingGate()
+            let handler = TestReceiveHandler(
+                workshopDir: root.appending(path: "ws1"),
+                importedDir: root.appending(path: "imp1"),
+                stagingDir: root.appending(path: "stg1")
+            )
+            let server = MirageSyncServer(
+                identity: serverId,
+                trustStore: trust,
+                pairingGate: gate,
+                stagingRoot: root.appending(path: "stg1"),
+                delegate: handler
+            )
+            try server.start(port: 0, loopbackOnly: true)
+            defer { server.stop() }
+            let port = server.boundPort
+            _ = gate.openPINWindow()
+
+            let dummyW = try MirageSyncSPAKE2.derivePasswordScalar(pin: "000000")
+            var okCount = 0
+            for _ in 0..<200 {
+                do {
+                    let fd = try dialLoopbackRaw(port: port)
+                    let tr = MirageSyncTransport(socket: fd)
+                    defer { tr.close() }
+                    try tr.exchangeMagic(idleTimeout: 5)
+                    let x = MirageSyncSPAKE2.randomNonZeroScalar()
+                    let pA = MirageSyncSPAKE2.makeClientShare(x: x, w: dummyW)
+                    let rawCH = try JSONSerialization.data(withJSONObject: [
+                        "version": MirageSyncProtocol.version,
+                        "kex": MirageSyncProtocol.KeyExchangeMode.spake2P256.rawValue,
+                        "pakePub": pA.base64EncodedString(),
+                        "clientNonce": MirageSyncCrypto.randomBytes(32).base64EncodedString(),
+                    ])
+                    try tr.writePlainFrame(type: .clientHello, payload: rawCH, idleTimeout: 5)
+                    let sh = try tr.readPlainFrame(maximum: MirageSyncProtocol.maxHandshakeFrame, idleTimeout: 5)
+                    let shDict = try sh.jsonDictionary()
+                    if MirageSyncProtocol.nonNullString(shDict["status"]) == MirageSyncProtocol.AuthStatus.ok.rawValue {
+                        okCount += 1
+                    }
+                } catch {}
+            }
+            precondition(okCount == 5 && !gate.isPINOpen() && gate.isIPLockedOut("127.0.0.1"))
+        }
+
+        // 2b. 4 disconnect probes + 5th attempt with real PIN still succeeds AND clears IP lockout.
+        do {
+            let srvTrust = MirageSyncFileTrustStore(fileURL: root.appending(path: "att5-st.json"))
+            let cliTrust = MirageSyncFileTrustStore(fileURL: root.appending(path: "att5-ct.json"))
+            let gate = MirageSyncPairingGate()
+            let handler = TestReceiveHandler(
+                workshopDir: root.appending(path: "ws2"),
+                importedDir: root.appending(path: "imp2"),
+                stagingDir: root.appending(path: "stg2")
+            )
+            let server = MirageSyncServer(
+                identity: serverId,
+                trustStore: srvTrust,
+                pairingGate: gate,
+                stagingRoot: root.appending(path: "stg2"),
+                delegate: handler
+            )
+            try server.start(port: 0, loopbackOnly: true)
+            defer { server.stop() }
+            let pin = gate.openPINWindow()
+            let dummyW = try MirageSyncSPAKE2.derivePasswordScalar(pin: "000000")
+            for _ in 0..<4 {
+                let fd = try dialLoopbackRaw(port: server.boundPort)
+                let tr = MirageSyncTransport(socket: fd)
+                defer { tr.close() }
+                try tr.exchangeMagic(idleTimeout: 5)
+                let rawCH = try JSONSerialization.data(withJSONObject: [
+                    "version": MirageSyncProtocol.version,
+                    "kex": MirageSyncProtocol.KeyExchangeMode.spake2P256.rawValue,
+                    "pakePub": MirageSyncSPAKE2.makeClientShare(x: MirageSyncSPAKE2.randomNonZeroScalar(), w: dummyW)
+                        .base64EncodedString(),
+                    "clientNonce": MirageSyncCrypto.randomBytes(32).base64EncodedString(),
+                ])
+                try tr.writePlainFrame(type: .clientHello, payload: rawCH, idleTimeout: 5)
+                _ = try tr.readPlainFrame(maximum: MirageSyncProtocol.maxHandshakeFrame, idleTimeout: 5)
+            }
+            let s5 = try MirageSyncClient.connect(
+                host: "127.0.0.1",
+                port: server.boundPort,
+                local: clientId,
+                auth: .pin(pin),
+                trustStore: cliTrust
+            )
+            s5.close()
+            precondition(!gate.isIPLockedOut("127.0.0.1"))
+            let sTrusted = try MirageSyncClient.connect(
+                host: "127.0.0.1",
+                port: server.boundPort,
+                local: clientId,
+                auth: .trusted(expectedServerDeviceID: serverId.deviceID),
+                trustStore: cliTrust
+            )
+            precondition(sTrusted.remotePeer.maxOfferFrame == MirageSyncProtocol.maxOfferFrame)
+            sTrusted.close()
+        }
+
+        // 2c. 5 disconnects across 5 distinct IPs exhaust PIN window immediately.
+        do {
+            let gate = MirageSyncPairingGate()
+            _ = gate.openPINWindow()
+            for idx in 1...5 {
+                let res = gate.beginSPAKE2PIN(remoteIP: "10.0.0.\(idx)")
+                guard case .ready(_, _, let attemptID) = res else {
+                    preconditionFailure("Expected ready on IP \(idx)")
+                }
+                gate.abandonSPAKE2Attempt(attemptID: attemptID)
+            }
+            precondition(!gate.isPINOpen())
+            guard case .pinRequired = gate.beginSPAKE2PIN(remoteIP: "10.0.0.6") else {
+                preconditionFailure("Expected pinRequired on 6th distinct IP")
+            }
+        }
+
+        // 3. Trusted reconnect revocation race MUST NOT resurrect deleted trust on server or client.
+        final class HookedTrustStore: MirageSyncTrustStoreProtocol, @unchecked Sendable {
+            private let inner: MirageSyncFileTrustStore
+            var beforeUpdateIfTrusted: (() -> Void)?
+
+            init(_ inner: MirageSyncFileTrustStore) {
+                self.inner = inner
+            }
+
+            func find(deviceID: String) -> MirageSyncTrustedPeer? { inner.find(deviceID: deviceID) }
+            func save(_ peer: MirageSyncTrustedPeer) throws { try inner.save(peer) }
+            func remove(deviceID: String) throws { try inner.remove(deviceID: deviceID) }
+            func list() -> [MirageSyncTrustedPeer] { inner.list() }
+            func findWithGeneration(deviceID: String) -> (peer: MirageSyncTrustedPeer, generation: UInt64)? {
+                inner.findWithGeneration(deviceID: deviceID)
+            }
+            @discardableResult
+            func saveTrustedPeer(_ peer: MirageSyncTrustedPeer) throws -> UInt64 {
+                try inner.saveTrustedPeer(peer)
+            }
+            func updateIfTrusted(
+                _ peer: MirageSyncTrustedPeer,
+                expectedFingerprintHex: String,
+                expectedGeneration: UInt64
+            ) throws -> Bool {
+                beforeUpdateIfTrusted?()
+                return try inner.updateIfTrusted(
+                    peer,
+                    expectedFingerprintHex: expectedFingerprintHex,
+                    expectedGeneration: expectedGeneration
+                )
+            }
+            func isTrusted(deviceID: String, fingerprintHex: String, generation: UInt64) -> Bool {
+                inner.isTrusted(deviceID: deviceID, fingerprintHex: fingerprintHex, generation: generation)
+            }
+        }
+
+        do {
+            let srvFile = MirageSyncFileTrustStore(fileURL: root.appending(path: "race-st.json"))
+            let cliFile = MirageSyncFileTrustStore(fileURL: root.appending(path: "race-ct.json"))
+            let srvHook = HookedTrustStore(srvFile)
+            let cliHook = HookedTrustStore(cliFile)
+            let gate = MirageSyncPairingGate()
+            let handler = TestReceiveHandler(
+                workshopDir: root.appending(path: "ws3"),
+                importedDir: root.appending(path: "imp3"),
+                stagingDir: root.appending(path: "stg3")
+            )
+            let server = MirageSyncServer(
+                identity: serverId,
+                trustStore: srvHook,
+                pairingGate: gate,
+                stagingRoot: root.appending(path: "stg3"),
+                delegate: handler
+            )
+            try server.start(port: 0, loopbackOnly: true)
+            defer { server.stop() }
+
+            let pin1 = gate.openPINWindow()
+            try MirageSyncClient.connect(
+                host: "127.0.0.1",
+                port: server.boundPort,
+                local: clientId,
+                auth: .pin(pin1),
+                trustStore: cliHook
+            ).close()
+
+            // Server race: remove + disconnect fires between findWithGeneration and updateIfTrusted
+            // with changed metadata (port/name) so a non-atomic save() WOULD have resurrected it!
+            let idBumpedName = MirageSyncLocalIdentity(
+                deviceID: clientId.deviceID,
+                deviceName: "R2Cli-Renamed",
+                platform: clientId.platform,
+                appVersion: "2.0",
+                capabilities: clientId.capabilities,
+                signingKey: clientId.signingKey
+            )
+            srvHook.beforeUpdateIfTrusted = {
+                try? srvFile.remove(deviceID: clientId.deviceID)
+                server.disconnectPeer(deviceID: clientId.deviceID)
+            }
+            var serverRaceRejected = false
+            do {
+                _ = try MirageSyncClient.connect(
+                    host: "127.0.0.1",
+                    port: server.boundPort,
+                    local: idBumpedName,
+                    auth: .trusted(expectedServerDeviceID: serverId.deviceID),
+                    trustStore: cliHook
+                )
+            } catch MirageSyncError.authRejected(let status, _) {
+                serverRaceRejected = (status == MirageSyncProtocol.AuthStatus.pinRequired.rawValue)
+            }
+            srvHook.beforeUpdateIfTrusted = nil
+            precondition(serverRaceRejected && srvFile.find(deviceID: clientId.deviceID) == nil)
+
+            // Also verify remove + re-pair with identical identity key invalidates older generation!
+            let pin2 = gate.openPINWindow()
+            try MirageSyncClient.connect(
+                host: "127.0.0.1",
+                port: server.boundPort,
+                local: clientId,
+                auth: .pin(pin2),
+                trustStore: cliHook
+            ).close()
+            let sessionGen1 = try MirageSyncClient.connect(
+                host: "127.0.0.1",
+                port: server.boundPort,
+                local: clientId,
+                auth: .trusted(expectedServerDeviceID: serverId.deviceID),
+                trustStore: cliHook
+            )
+            defer { sessionGen1.close() }
+            let gen1OnServer = srvFile.findWithGeneration(deviceID: clientId.deviceID)!.generation
+            try srvFile.remove(deviceID: clientId.deviceID)
+            let pin3 = gate.openPINWindow()
+            try MirageSyncClient.connect(
+                host: "127.0.0.1",
+                port: server.boundPort,
+                local: clientId,
+                auth: .pin(pin3),
+                trustStore: cliHook
+            ).close()
+            let gen2OnServer = srvFile.findWithGeneration(deviceID: clientId.deviceID)!.generation
+            precondition(gen2OnServer != gen1OnServer)
+            precondition(!srvFile.isTrusted(
+                deviceID: clientId.deviceID,
+                fingerprintHex: clientId.fingerprintHex,
+                generation: gen1OnServer
+            ))
+            let genCheckDir = root.appending(path: "gen-check", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: genCheckDir, withIntermediateDirectories: true)
+            try Data("{\"title\":\"Gen\",\"type\":\"video\",\"file\":\"v.mp4\"}".utf8)
+                .write(to: genCheckDir.appending(path: "project.json"))
+            try Data("abc".utf8).write(to: genCheckDir.appending(path: "v.mp4"))
+            let genOffer = try MirageSyncManifestBuilder.build(directory: genCheckDir)
+            var staleGenRejected = false
+            do {
+                _ = try MirageSyncTransferEngine.sendDirectory(
+                    session: sessionGen1,
+                    directory: genCheckDir,
+                    offer: genOffer
+                )
+            } catch {
+                staleGenRejected = true
+            }
+            precondition(staleGenRejected)
+
+            // Client race: remove server from client trust store mid-reconnect
+            cliHook.beforeUpdateIfTrusted = {
+                try? cliFile.remove(deviceID: serverId.deviceID)
+            }
+            var clientRaceRejected = false
+            do {
+                _ = try MirageSyncClient.connect(
+                    host: "127.0.0.1",
+                    port: server.boundPort,
+                    local: clientId,
+                    auth: .trusted(expectedServerDeviceID: serverId.deviceID),
+                    trustStore: cliHook
+                )
+            } catch MirageSyncError.authRejected(let status, _) {
+                clientRaceRejected = (status == MirageSyncProtocol.AuthStatus.pinRequired.rawValue)
+            }
+            cliHook.beforeUpdateIfTrusted = nil
+            precondition(clientRaceRejected && cliFile.find(deviceID: serverId.deviceID) == nil)
+        }
+
+        // 4. Concurrent same-transferID mutual exclusion on sender ResumeStore & receiver TransferEngine.
+        do {
+            let resumeStore = MirageSyncResumeStore(fileURL: root.appending(path: "concurrent-resume.json"))
+            let r1 = resumeStore.acquireTransferID(peerID: "P1", sourceKey: "W1", manifestFingerprint: "FP1")
+            guard case .acquired(let tid1) = r1 else { preconditionFailure("Expected first acquire") }
+            let r2 = resumeStore.acquireTransferID(peerID: "P1", sourceKey: "W1", manifestFingerprint: "FP1")
+            precondition(r2 == .alreadyInFlight(tid1))
+
+            resumeStore.releaseTransferID(tid1, outcome: .keepForResume)
+            let r3 = resumeStore.acquireTransferID(peerID: "P1", sourceKey: "W1", manifestFingerprint: "FP1")
+            precondition(r3 == .acquired(tid1))
+
+            resumeStore.releaseTransferID(tid1, outcome: .completed)
+            let r4 = resumeStore.acquireTransferID(peerID: "P1", sourceKey: "W1", manifestFingerprint: "FP1")
+            guard case .acquired(let tid2) = r4, tid2 != tid1 else {
+                preconditionFailure("Expected fresh transferID after completion")
+            }
+            resumeStore.releaseTransferID(tid2, outcome: .aborted)
+
+            // Receiver concurrent duplicate transferID test over two real loopback connections
+            let srvTrust = MirageSyncFileTrustStore(fileURL: root.appending(path: "busy-st.json"))
+            let cliTrust = MirageSyncFileTrustStore(fileURL: root.appending(path: "busy-ct.json"))
+            let gate = MirageSyncPairingGate()
+            let srcDir = root.appending(path: "busy-src", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: srcDir, withIntermediateDirectories: true)
+            try Data("{\"title\":\"BusyTest\",\"type\":\"video\",\"file\":\"v.mp4\"}".utf8)
+                .write(to: srcDir.appending(path: "project.json"))
+            try MirageSyncCrypto.randomBytes(120_000).write(to: srcDir.appending(path: "v.mp4"))
+            let fixedID = UUID().uuidString
+            let offer = try MirageSyncManifestBuilder.build(directory: srcDir).withTransferID(fixedID)
+
+            let workshopDir = root.appending(path: "ws4", directoryHint: .isDirectory)
+            let importedDir = root.appending(path: "imp4", directoryHint: .isDirectory)
+            let stagingDir = root.appending(path: "stg4", directoryHint: .isDirectory)
+            let handler = TestReceiveHandler(
+                workshopDir: workshopDir,
+                importedDir: importedDir,
+                stagingDir: stagingDir
+            )
+            let firstStarted = DispatchSemaphore(value: 0)
+            let offerCallbacks = LockedBox<Int>(0)
+            let server = MirageSyncServer(
+                identity: serverId,
+                trustStore: srvTrust,
+                pairingGate: gate,
+                stagingRoot: stagingDir,
+                delegate: handler
+            )
+            try server.start(port: 0, loopbackOnly: true)
+            defer { server.stop() }
+
+            let pin = gate.openPINWindow()
+            try MirageSyncClient.connect(
+                host: "127.0.0.1",
+                port: server.boundPort,
+                local: clientId,
+                auth: .pin(pin),
+                trustStore: cliTrust
+            ).close()
+
+            handler.onOfferReceived = { _ in
+                offerCallbacks.set(offerCallbacks.get() + 1)
+                firstStarted.signal()
+            }
+            defer { handler.onOfferReceived = nil }
+
+            let s1 = try MirageSyncClient.connect(
+                host: "127.0.0.1",
+                port: server.boundPort,
+                local: clientId,
+                auth: .trusted(expectedServerDeviceID: serverId.deviceID),
+                trustStore: cliTrust
+            )
+            defer { s1.close() }
+            let s2 = try MirageSyncClient.connect(
+                host: "127.0.0.1",
+                port: server.boundPort,
+                local: clientId,
+                auth: .trusted(expectedServerDeviceID: serverId.deviceID),
+                trustStore: cliTrust
+            )
+            defer { s2.close() }
+
+            // Start transfer #1 manually so it sits active in receiveTransfer mid-stream.
+            let encOffer = try MirageSyncProtocol.encodeOffer(offer)
+            try s1.transport.writeFrame(type: .transferOffer, plaintext: encOffer, idleTimeout: 5)
+            let acc1Frame = try s1.transport.readFrameExpecting(.transferAccept, idleTimeout: 5)
+            let acc1 = try MirageSyncTransferAccept(dictionary: try acc1Frame.jsonDictionary())
+            precondition(acc1.accepted && firstStarted.wait(timeout: .now() + 5) == .success)
+
+            // Start concurrent transfer #2 with identical transferID: must fail immediately with ERR_BUSY
+            // WITHOUT invoking delegate.onOfferReceived again or deleting s1's staging!
+            var secondGotBusy = false
+            do {
+                _ = try MirageSyncTransferEngine.sendDirectory(
+                    session: s2,
+                    directory: srcDir,
+                    offer: offer
+                )
+            } catch MirageSyncError.transferFailed(let code, _) {
+                secondGotBusy = (code == MirageSyncProtocol.ErrorCode.busy.rawValue)
+            }
+            precondition(secondGotBusy && offerCallbacks.get() == 1)
+            precondition(FileManager.default.fileExists(
+                atPath: stagingDir.appending(path: fixedID).path
+            ))
+
+            // Complete transfer #1 across the wire -> must succeed and ingest cleanly!
+            for entry in offer.files {
+                let data = try Data(contentsOf: srcDir.appending(path: entry.path))
+                try s1.transport.writeJSON(type: .fileHeader, object: [
+                    "transferId": offer.transferID,
+                    "index": entry.index,
+                    "offset": 0,
+                    "length": data.count,
+                ], idleTimeout: 5)
+                if !data.isEmpty {
+                    try s1.transport.writeFileChunk(fileIndex: entry.index, offset: 0, data: data, idleTimeout: 5)
+                }
+            }
+            try s1.transport.writeJSON(type: .transferCommit, object: ["transferId": offer.transferID], idleTimeout: 5)
+            let res1Frame = try s1.transport.readFrameExpecting(.transferResult, idleTimeout: 5)
+            let res1 = try MirageSyncTransferResult(dictionary: try res1Frame.jsonDictionary())
+            precondition(res1.ok && !res1.savedID.isEmpty)
+        }
+
+        // 5. Negotiated maxOfferFrame cap + v1 CLIENT_HELLO -> SERVER_HELLO version_mismatch.
+        do {
+            let dummyDir = root.appending(path: "neg-dir", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: dummyDir, withIntermediateDirectories: true)
+            try Data("{\"title\":\"Neg\",\"type\":\"video\",\"file\":\"v.mp4\"}".utf8)
+                .write(to: dummyDir.appending(path: "project.json"))
+            var entries: [MirageSyncFileEntry] = []
+            let pjHash = MirageSyncCrypto.hexEncode(
+                MirageSyncCrypto.sha256(Data("{\"title\":\"Neg\",\"type\":\"video\",\"file\":\"v.mp4\"}".utf8))
+            )
+            entries.append(MirageSyncFileEntry(index: 0, path: "project.json", size: 46, sha256: pjHash))
+            let zHash = String(repeating: "a", count: 64)
+            for idx in 1..<MirageSyncProtocol.maxFiles {
+                entries.append(MirageSyncFileEntry(index: idx, path: "a/b/\(idx).bin", size: 1, sha256: zHash))
+            }
+            let largeOffer = MirageSyncTransferOffer(
+                transferID: UUID().uuidString,
+                wallpaperID: "",
+                sourceKind: MirageSyncProtocol.SourceKind.local.rawValue,
+                title: "Neg",
+                type: "video",
+                contentRating: "Everyone",
+                description: "",
+                baked: false,
+                dependencyID: "",
+                totalBytes: 46 + UInt64(MirageSyncProtocol.maxFiles - 1),
+                files: entries
+            )
+            let encLen = try MirageSyncProtocol.encodeOffer(largeOffer).count
+            precondition(encLen > MirageSyncProtocol.maxEncryptedFrame)
+
+            let limitedPeer = MirageSyncPeerInfo(
+                deviceID: serverId.deviceID,
+                deviceName: serverId.deviceName,
+                platform: serverId.platform,
+                appVersion: "1.0",
+                capabilities: serverId.capabilityWireStrings,
+                fingerprintHex: serverId.fingerprintHex,
+                maxOfferFrame: MirageSyncProtocol.maxEncryptedFrame
+            )
+            let listener = try createLoopbackListener()
+            defer { Darwin.close(listener.fd) }
+            let fd = try dialLoopbackRaw(port: listener.port)
+            let tr = MirageSyncTransport(socket: fd)
+            try tr.enableEncryption(
+                sendKey: MirageSyncCrypto.randomBytes(32),
+                recvKey: MirageSyncCrypto.randomBytes(32)
+            )
+            let limitedSession = MirageSyncSession(
+                socket: fd,
+                transport: tr,
+                localIdentity: clientId,
+                remotePeer: limitedPeer,
+                safetyCode: "123456",
+                initiatedByLocal: true
+            )
+            defer { limitedSession.close() }
+            var limitRejected = false
+            do {
+                _ = try MirageSyncTransferEngine.sendDirectory(
+                    session: limitedSession,
+                    directory: dummyDir,
+                    offer: largeOffer
+                )
+            } catch MirageSyncError.invalidManifest(let msg) {
+                limitRejected = msg.contains("negotiated")
+            }
+            precondition(limitRejected)
+
+            // v1 CLIENT_HELLO against v2 server -> clean SERVER_HELLO(version_mismatch)
+            let srvTrust = MirageSyncFileTrustStore(fileURL: root.appending(path: "v1-st.json"))
+            let gate = MirageSyncPairingGate()
+            let handler = TestReceiveHandler(
+                workshopDir: root.appending(path: "ws5"),
+                importedDir: root.appending(path: "imp5"),
+                stagingDir: root.appending(path: "stg5")
+            )
+            let server = MirageSyncServer(
+                identity: serverId,
+                trustStore: srvTrust,
+                pairingGate: gate,
+                stagingRoot: root.appending(path: "stg5"),
+                delegate: handler
+            )
+            try server.start(port: 0, loopbackOnly: true)
+            defer { server.stop() }
+            let cliFD = try dialLoopbackRaw(port: server.boundPort)
+            let cliTr = MirageSyncTransport(socket: cliFD)
+            defer { cliTr.close() }
+            try cliTr.exchangeMagic(idleTimeout: 5)
+            let v1Hello = try JSONSerialization.data(withJSONObject: [
+                "version": 1,
+                "ephemeralPub": MirageSyncCrypto.generateEphemeralKey().publicKey.x963Representation.base64EncodedString(),
+                "clientNonce": MirageSyncCrypto.randomBytes(32).base64EncodedString(),
+            ])
+            try cliTr.writePlainFrame(type: .clientHello, payload: v1Hello, idleTimeout: 5)
+            let resp = try cliTr.readPlainFrame(maximum: MirageSyncProtocol.maxHandshakeFrame, idleTimeout: 5)
+            let respDict = try resp.jsonDictionary()
+            precondition(
+                resp.type == .serverHello
+                    && MirageSyncProtocol.int64Value(respDict["version"]) == Int64(MirageSyncProtocol.version)
+                    && MirageSyncProtocol.nonNullString(respDict["status"])
+                        == MirageSyncProtocol.AuthStatus.versionMismatch.rawValue
+            )
         }
     }
 }

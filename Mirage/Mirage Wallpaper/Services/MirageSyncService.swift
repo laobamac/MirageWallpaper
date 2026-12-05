@@ -29,7 +29,7 @@ struct MirageSyncDiscoveredPeer: Identifiable, Equatable, Hashable, Sendable {
     }
 }
 
-/// Manages Mirage Sync Protocol v1 (`MRGSYNC1`) peer discovery via Bonjour (`_mirage-sync._tcp.`),
+/// Manages Mirage Sync Protocol v2 (`MRGSYNC1`) peer discovery via Bonjour (`_mirage-sync._tcp.`),
 /// persistent identity & trust storage, pairing PIN/QR sessions, and bidirectional original
 /// `video` / `scene` / `web` transfers.
 final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
@@ -53,19 +53,29 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
     private final class OutgoingTransferHandle: @unchecked Sendable {
         let peerDeviceID: String
         private let lock = NSLock()
+        private var resolvedPeerDeviceID: String
         private var cancelled = false
         private var session: MirageSyncSession?
 
         init(peerDeviceID: String) {
             self.peerDeviceID = peerDeviceID
+            self.resolvedPeerDeviceID = peerDeviceID
         }
 
         var isCancelled: Bool {
             lock.withLock { cancelled }
         }
 
+        func matches(peerDeviceID: String) -> Bool {
+            lock.withLock {
+                !peerDeviceID.isEmpty
+                    && (self.peerDeviceID == peerDeviceID || self.resolvedPeerDeviceID == peerDeviceID)
+            }
+        }
+
         func attach(session: MirageSyncSession) throws {
             let shouldCancel = lock.withLock { () -> Bool in
+                self.resolvedPeerDeviceID = session.remotePeer.deviceID
                 if cancelled { return true }
                 self.session = session
                 return false
@@ -281,7 +291,7 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
 
     private func cancelOutgoingTransfers(forPeerDeviceID deviceID: String) {
         let handles = stateLock.withLock {
-            activeOutgoingTransfers.values.filter { $0.peerDeviceID == deviceID }
+            activeOutgoingTransfers.values.filter { $0.matches(peerDeviceID: deviceID) }
         }
         for handle in handles {
             handle.cancel()
@@ -368,8 +378,12 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
         transferQueue.async { [weak self] in
             guard let self else { return }
             var tempExportDir: URL?
-            var resolvedTransferID: String?
+            var acquiredTransferID: String?
+            var releaseOutcome: MirageSyncResumeStore.ReleaseOutcome = .keepForResume
             defer {
+                if let acquiredTransferID {
+                    self.resumeStore.releaseTransferID(acquiredTransferID, outcome: releaseOutcome)
+                }
                 self.stateLock.withLock {
                     _ = self.activeOutgoingTransfers.removeValue(forKey: progressID)
                 }
@@ -420,12 +434,21 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
                 )
                 let manifestFingerprint = MirageSyncCrypto.manifestFingerprint(for: builtOffer)
                 let peerKey = peer.deviceID.isEmpty ? "\(peer.host):\(peer.port)" : peer.deviceID
-                let transferID = self.resumeStore.resolveTransferID(
+                let transferID: String
+                switch self.resumeStore.acquireTransferID(
                     peerID: peerKey,
                     sourceKey: wallpaper.id,
                     manifestFingerprint: manifestFingerprint
-                )
-                resolvedTransferID = transferID
+                ) {
+                case .acquired(let id):
+                    transferID = id
+                case .alreadyInFlight:
+                    throw MirageSyncError.transferFailed(
+                        code: MirageSyncProtocol.ErrorCode.busy.rawValue,
+                        message: ""
+                    )
+                }
+                acquiredTransferID = transferID
                 let offer = builtOffer.withTransferID(transferID)
 
                 MobileTransferProgressModel.shared.waitForDevice(id: progressID)
@@ -439,12 +462,28 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
                 )
                 defer { session.close() }
                 try handle.attach(session: session)
+                guard self.trustStore.isTrusted(
+                    deviceID: session.remotePeer.deviceID,
+                    fingerprintHex: session.remotePeer.fingerprintHex,
+                    generation: session.trustGeneration
+                ) else {
+                    throw MirageSyncError.authRejected(
+                        status: MirageSyncProtocol.AuthStatus.failed.rawValue,
+                        message: L("该设备已从信任列表中移除。")
+                    )
+                }
 
                 try MirageSyncTransferEngine.sendDirectory(
                     session: session,
                     directory: sourceDirectory,
                     offer: offer,
-                    isCancelled: { handle.isCancelled },
+                    isCancelled: {
+                        handle.isCancelled || !self.trustStore.isTrusted(
+                            deviceID: session.remotePeer.deviceID,
+                            fingerprintHex: session.remotePeer.fingerprintHex,
+                            generation: session.trustGeneration
+                        )
+                    },
                     onProgress: { sent, total, _ in
                         MobileTransferProgressModel.shared.updateUpload(
                             id: progressID,
@@ -453,21 +492,21 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
                         )
                     }
                 )
-                self.resumeStore.markCompleted(transferID: offer.transferID)
+                releaseOutcome = .completed
                 MobileTransferProgressModel.shared.complete(id: progressID)
                 if let completion {
                     Task { @MainActor in completion(.success(())) }
                 }
             } catch {
-                if let resolvedTransferID {
+                if acquiredTransferID != nil {
                     if case MirageSyncError.cancelled = error {
-                        self.resumeStore.markAborted(transferID: resolvedTransferID)
+                        releaseOutcome = .aborted
                     } else if case MirageSyncError.transferFailed(let code, _) = error,
                               code == MirageSyncProtocol.ErrorCode.checksumMismatch.rawValue
                                 || code == MirageSyncProtocol.ErrorCode.userDeclined.rawValue
                                 || code == MirageSyncProtocol.ErrorCode.invalidManifest.rawValue
                                 || code == MirageSyncProtocol.ErrorCode.unsupportedType.rawValue {
-                        self.resumeStore.markAborted(transferID: resolvedTransferID)
+                        releaseOutcome = .aborted
                     }
                 }
                 MobileTransferProgressModel.shared.fail(id: progressID, message: error.localizedDescription)
@@ -996,6 +1035,12 @@ extension MirageSyncService: NetServiceBrowserDelegate, NetServiceDelegate {
                 txt[key] = str
             }
         }
+        if let advertisedVersion = txt["v"], !advertisedVersion.isEmpty,
+           advertisedVersion != "\(MirageSyncProtocol.version)" {
+            resolvedByServiceName.removeValue(forKey: sender.name)
+            publishDiscoveredPeers()
+            return
+        }
         let remoteDeviceID = txt["id"] ?? ""
         if let localID = stateLock.withLock({ localIdentity?.deviceID }),
            !remoteDeviceID.isEmpty,
@@ -1023,7 +1068,8 @@ extension MirageSyncService: NetServiceBrowserDelegate, NetServiceDelegate {
             port: port
         )
         resolvedByServiceName[sender.name] = peer
-        if !remoteDeviceID.isEmpty, let existing = trustStore.find(deviceID: remoteDeviceID) {
+        if !remoteDeviceID.isEmpty,
+           let (existing, generation) = trustStore.findWithGeneration(deviceID: remoteDeviceID) {
             let updatedCaps = caps.isEmpty ? existing.capabilities : caps
             let updated = MirageSyncTrustedPeer(
                 deviceID: existing.deviceID,
@@ -1035,8 +1081,12 @@ extension MirageSyncService: NetServiceBrowserDelegate, NetServiceDelegate {
                 lastPort: port,
                 capabilities: updatedCaps
             )
-            if updated != existing {
-                try? trustStore.save(updated)
+            if updated != existing,
+               (try? trustStore.updateIfTrusted(
+                   updated,
+                   expectedFingerprintHex: existing.fingerprintHex,
+                   expectedGeneration: generation
+               )) == true {
                 refreshTrustedPeersOnMain()
             }
         }

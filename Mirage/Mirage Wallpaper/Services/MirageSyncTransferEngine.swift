@@ -52,6 +52,31 @@ enum MirageSyncTransferEngine {
 
     private static let minFreeSpaceBufferBytes: UInt64 = 32 * 1024 * 1024
 
+    private struct ActiveTransferKey: Hashable {
+        let stagingRootPath: String
+        let transferID: String
+    }
+
+    private final class ActiveTransferRegistry: @unchecked Sendable {
+        static let shared = ActiveTransferRegistry()
+        private let lock = NSLock()
+        private var active: Set<ActiveTransferKey> = []
+
+        func acquire(stagingRoot: URL, transferID: String) -> ActiveTransferKey? {
+            let canonicalRoot = stagingRoot.standardizedFileURL.resolvingSymlinksInPath().path
+            let key = ActiveTransferKey(stagingRootPath: canonicalRoot, transferID: transferID)
+            return lock.withLock {
+                active.insert(key).inserted ? key : nil
+            }
+        }
+
+        func release(_ key: ActiveTransferKey) {
+            _ = lock.withLock {
+                active.remove(key)
+            }
+        }
+    }
+
     // MARK: - Resume Planning & Send
 
     static func planResume(
@@ -106,6 +131,13 @@ enum MirageSyncTransferEngine {
     ) throws -> MirageSyncTransferResult {
         try MirageSyncProtocol.validateOffer(offer)
         let encodedOffer = try MirageSyncProtocol.encodeOffer(offer)
+        let negotiatedFrameLimit = min(MirageSyncProtocol.maxOfferFrame, session.remotePeer.maxOfferFrame)
+        let negotiatedPlaintextLimit = max(0, negotiatedFrameLimit - MirageSyncProtocol.gcmTagBytes)
+        guard encodedOffer.count <= negotiatedPlaintextLimit else {
+            throw MirageSyncError.invalidManifest(
+                "Transfer offer exceeds peer negotiated frame limit (\(encodedOffer.count) > \(negotiatedPlaintextLimit) bytes)"
+            )
+        }
         guard MirageSyncManifestBuilder.isPlainDirectory(directory.path) else {
             throw MirageSyncError.io(L("源壁纸目录不可用"))
         }
@@ -208,6 +240,34 @@ enum MirageSyncTransferEngine {
     ) throws -> MirageSyncTransferResult {
         let transport = session.transport
         let transferID = offer.transferID
+
+        do {
+            try MirageSyncProtocol.validateOffer(offer)
+        } catch {
+            sendRejectBestEffort(transport: transport, transferID: transferID, reason: .invalidManifest)
+            throw error
+        }
+
+        guard isAuthorized() else {
+            sendRejectBestEffort(transport: transport, transferID: transferID, reason: .authFailed)
+            throw MirageSyncError.authRejected(
+                status: MirageSyncProtocol.AuthStatus.failed.rawValue,
+                message: L("该设备已从信任列表中移除。")
+            )
+        }
+
+        guard let activeLease = ActiveTransferRegistry.shared.acquire(
+            stagingRoot: stagingRoot,
+            transferID: transferID
+        ) else {
+            sendRejectBestEffort(transport: transport, transferID: transferID, reason: .busy)
+            throw MirageSyncError.transferFailed(
+                code: MirageSyncProtocol.ErrorCode.busy.rawValue,
+                message: ""
+            )
+        }
+        defer { ActiveTransferRegistry.shared.release(activeLease) }
+
         var didAcceptOffer = false
         var didInvokeCommit = false
 

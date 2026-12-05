@@ -75,6 +75,7 @@ final class MirageSyncSession: @unchecked Sendable {
     let remotePeer: MirageSyncPeerInfo
     let safetyCode: String
     let initiatedByLocal: Bool
+    let trustGeneration: UInt64
 
     init(
         socket: Int32,
@@ -82,7 +83,8 @@ final class MirageSyncSession: @unchecked Sendable {
         localIdentity: MirageSyncLocalIdentity,
         remotePeer: MirageSyncPeerInfo,
         safetyCode: String,
-        initiatedByLocal: Bool
+        initiatedByLocal: Bool,
+        trustGeneration: UInt64 = 0
     ) {
         self.socket = socket
         self.transport = transport
@@ -90,6 +92,7 @@ final class MirageSyncSession: @unchecked Sendable {
         self.remotePeer = remotePeer
         self.safetyCode = safetyCode
         self.initiatedByLocal = initiatedByLocal
+        self.trustGeneration = trustGeneration
     }
 
     deinit {
@@ -362,6 +365,7 @@ enum MirageSyncHandshake {
                 "identityPub": localPubX963.base64EncodedString(),
                 "identitySig": clientSignature.base64EncodedString(),
                 "authMode": auth.mode.rawValue,
+                "maxOfferFrame": MirageSyncProtocol.maxOfferFrame,
             ]
             if auth.mode == .qr, let qrPairingKey {
                 let proof = MirageSyncCrypto.computeClientPairingProof(
@@ -416,9 +420,10 @@ enum MirageSyncHandshake {
                 )
             }
 
+            let sessionTrustGeneration: UInt64
             switch auth.mode {
             case .trusted:
-                guard let trusted = trustStore.find(deviceID: serverPeer.deviceID) else {
+                guard let (trusted, trustedGeneration) = trustStore.findWithGeneration(deviceID: serverPeer.deviceID) else {
                     throw MirageSyncError.authRejected(
                         status: MirageSyncProtocol.AuthStatus.pinRequired.rawValue,
                         message: ""
@@ -430,15 +435,24 @@ enum MirageSyncHandshake {
                         message: L("对方设备密钥已变更，请移除旧信任记录后重新配对。")
                     )
                 }
-                try saveTrustedPeer(
+                let updated = try updateTrustedPeerMetadata(
                     serverPeer,
+                    existing: trusted,
+                    expectedGeneration: trustedGeneration,
                     into: trustStore,
                     host: remoteHost,
                     port: remotePort
                 )
+                guard updated else {
+                    throw MirageSyncError.authRejected(
+                        status: MirageSyncProtocol.AuthStatus.pinRequired.rawValue,
+                        message: L("该设备已从信任列表中移除。")
+                    )
+                }
+                sessionTrustGeneration = trustedGeneration
 
             case .pin:
-                try saveTrustedPeer(
+                sessionTrustGeneration = try saveNewlyPairedPeer(
                     serverPeer,
                     into: trustStore,
                     host: remoteHost,
@@ -466,7 +480,7 @@ enum MirageSyncHandshake {
                         message: ""
                     )
                 }
-                try saveTrustedPeer(
+                sessionTrustGeneration = try saveNewlyPairedPeer(
                     serverPeer,
                     into: trustStore,
                     host: remoteHost,
@@ -480,7 +494,8 @@ enum MirageSyncHandshake {
                 localIdentity: local,
                 remotePeer: serverPeer,
                 safetyCode: keys.safetyCode,
-                initiatedByLocal: true
+                initiatedByLocal: true,
+                trustGeneration: sessionTrustGeneration
             )
         } catch {
             transport.close()
@@ -521,9 +536,11 @@ enum MirageSyncHandshake {
             }
             let clientHello = try clientHelloFrame.jsonDictionary()
             guard MirageSyncProtocol.int64Value(clientHello["version"]) == Int64(MirageSyncProtocol.version) else {
-                throw MirageSyncError.authRejected(
-                    status: MirageSyncProtocol.AuthStatus.versionMismatch.rawValue,
-                    message: ""
+                try rejectPlainServerHello(
+                    transport: transport,
+                    status: .versionMismatch,
+                    deadline: deadline,
+                    isCancelled: isCancelled
                 )
             }
 
@@ -623,6 +640,7 @@ enum MirageSyncHandshake {
             }
 
             var derivedQRPairingKey: Data?
+            let trustedEntryForUpdate: (peer: MirageSyncTrustedPeer, generation: UInt64)?
             switch kexMode {
             case .spake2P256:
                 guard authMode == .pin else {
@@ -634,6 +652,7 @@ enum MirageSyncHandshake {
                         isCancelled: isCancelled
                     )
                 }
+                trustedEntryForUpdate = nil
 
             case .ecdhP256:
                 switch authMode {
@@ -656,7 +675,7 @@ enum MirageSyncHandshake {
                             isCancelled: isCancelled
                         )
                     }
-                    guard let known = trustStore.find(deviceID: clientPeer.deviceID) else {
+                    guard let knownEntry = trustStore.findWithGeneration(deviceID: clientPeer.deviceID) else {
                         try rejectAuth(
                             transport: transport,
                             status: .pinRequired,
@@ -665,6 +684,7 @@ enum MirageSyncHandshake {
                             isCancelled: isCancelled
                         )
                     }
+                    let known = knownEntry.peer
                     guard MirageSyncCrypto.constantTimeEquals(known.fingerprintHex, clientPeer.fingerprintHex) else {
                         let failStatus = gate.recordTrustedAuthFailure(
                             remoteIP: remoteIP,
@@ -680,6 +700,7 @@ enum MirageSyncHandshake {
                         )
                     }
                     gate.clearThrottle(remoteIP: remoteIP, submittedID: clientPeer.deviceID)
+                    trustedEntryForUpdate = knownEntry
 
                 case .qr:
                     guard let proofB64 = MirageSyncProtocol.nonNullString(clientAuth["pairingProof"]),
@@ -729,17 +750,41 @@ enum MirageSyncHandshake {
                         )
                     }
                     derivedQRPairingKey = matchedKey
+                    trustedEntryForUpdate = nil
                 }
             }
 
             let candidateHost = (remoteIP == "unknown" || remoteIP.isEmpty) ? "" : remoteIP
-            try saveTrustedPeer(
-                clientPeer,
-                into: trustStore,
-                host: candidateHost,
-                port: 0,
-                defaultPortIfUnknown: MirageSyncProtocol.defaultPort
-            )
+            let sessionTrustGeneration: UInt64
+            if let trustedEntry = trustedEntryForUpdate {
+                let updated = try updateTrustedPeerMetadata(
+                    clientPeer,
+                    existing: trustedEntry.peer,
+                    expectedGeneration: trustedEntry.generation,
+                    into: trustStore,
+                    host: candidateHost,
+                    port: 0,
+                    defaultPortIfUnknown: MirageSyncProtocol.defaultPort
+                )
+                guard updated else {
+                    try rejectAuth(
+                        transport: transport,
+                        status: .pinRequired,
+                        wireMessage: "Trust revoked",
+                        deadline: deadline,
+                        isCancelled: isCancelled
+                    )
+                }
+                sessionTrustGeneration = trustedEntry.generation
+            } else {
+                sessionTrustGeneration = try saveNewlyPairedPeer(
+                    clientPeer,
+                    into: trustStore,
+                    host: candidateHost,
+                    port: 0,
+                    defaultPortIfUnknown: MirageSyncProtocol.defaultPort
+                )
+            }
 
             let localPubX963 = local.publicKeyX963
             let localFingerprint = MirageSyncCrypto.fingerprintHex(localPubX963)
@@ -759,6 +804,7 @@ enum MirageSyncHandshake {
                 "capabilities": local.capabilityWireStrings,
                 "identityPub": localPubX963.base64EncodedString(),
                 "identitySig": serverSignature.base64EncodedString(),
+                "maxOfferFrame": MirageSyncProtocol.maxOfferFrame,
             ]
             if let derivedQRPairingKey {
                 let serverProof = MirageSyncCrypto.computeServerPairingProof(
@@ -780,7 +826,8 @@ enum MirageSyncHandshake {
                 localIdentity: local,
                 remotePeer: clientPeer,
                 safetyCode: keys.safetyCode,
-                initiatedByLocal: false
+                initiatedByLocal: false,
+                trustGeneration: sessionTrustGeneration
             )
         } catch {
             transport.close()
@@ -810,10 +857,12 @@ enum MirageSyncHandshake {
         let beginResult = gate.beginSPAKE2PIN(remoteIP: remoteIP)
         let activePIN: String
         let generation: UInt64
+        let attemptID: UInt64
         switch beginResult {
-        case .ready(let pin, let gen):
+        case .ready(let pin, let gen, let id):
             activePIN = pin
             generation = gen
+            attemptID = id
         case .pinRequired:
             try rejectPlainServerHello(
                 transport: transport,
@@ -830,13 +879,24 @@ enum MirageSyncHandshake {
             )
         }
 
+        var attemptCompleted = false
+        defer {
+            if !attemptCompleted {
+                gate.abandonSPAKE2Attempt(attemptID: attemptID)
+            }
+        }
+
         let w = try MirageSyncSPAKE2.derivePasswordScalar(pin: activePIN)
         let y = MirageSyncSPAKE2.randomNonZeroScalar()
         let pB = MirageSyncSPAKE2.makeServerShare(y: y, w: w)
         let serverNonce = MirageSyncCrypto.randomBytes(nonceBytes)
-        let maybeK = try MirageSyncSPAKE2.computeServerSharedPoint(y: y, w: w, peerShareA: pA)
-        let invalidShare = (maybeK == nil)
-        let effectiveK = maybeK ?? MirageSyncCrypto.randomBytes(65)
+        let fallbackRandomK = MirageSyncCrypto.randomBytes(65)
+        let serverK = try MirageSyncSPAKE2.computeServerSharedPointConstantTime(
+            y: y,
+            w: w,
+            peerShareA: pA,
+            fallbackRandomK: fallbackRandomK
+        )
 
         let serverHelloDict: [String: Any] = [
             "version": MirageSyncProtocol.version,
@@ -861,7 +921,7 @@ enum MirageSyncHandshake {
         let spakeKeys = MirageSyncSPAKE2.deriveTranscriptAndKeys(
             pA: pA,
             pB: pB,
-            sharedK: effectiveK,
+            sharedK: serverK.sharedK,
             wBytes: w.bigEndianData,
             aad: aad
         )
@@ -880,13 +940,17 @@ enum MirageSyncHandshake {
             submittedConfirm = nil
         }
 
-        let verifyStatus = gate.verifyAndConsumeSPAKE2PIN(
+        attemptCompleted = true
+        let verifyStatus = gate.completeSPAKE2PIN(
+            attemptID: attemptID,
             remoteIP: remoteIP,
             submittedID: "spake2:\(remoteIP)",
             expectedGeneration: generation
         ) {
-            guard !invalidShare, let submittedConfirm else { return false }
-            return MirageSyncCrypto.constantTimeEquals(submittedConfirm, spakeKeys.cA)
+            let matches = submittedConfirm.map {
+                MirageSyncCrypto.constantTimeEquals($0, spakeKeys.cA)
+            } ?? false
+            return matches && !serverK.isInvalidShare
         }
 
         guard verifyStatus == .ok else {
@@ -948,14 +1012,55 @@ enum MirageSyncHandshake {
         throw MirageSyncError.authRejected(status: status.rawValue, message: "")
     }
 
-    private static func saveTrustedPeer(
+    @discardableResult
+    private static func saveNewlyPairedPeer(
         _ peer: MirageSyncPeerInfo,
         into trustStore: MirageSyncTrustStoreProtocol,
         host: String = "",
         port: UInt16 = 0,
         defaultPortIfUnknown: UInt16 = 0
-    ) throws {
+    ) throws -> UInt64 {
         let existing = trustStore.find(deviceID: peer.deviceID)
+        let record = buildMergedTrustedPeer(
+            peer,
+            existing: existing,
+            host: host,
+            port: port,
+            defaultPortIfUnknown: defaultPortIfUnknown
+        )
+        return try trustStore.saveTrustedPeer(record)
+    }
+
+    private static func updateTrustedPeerMetadata(
+        _ peer: MirageSyncPeerInfo,
+        existing: MirageSyncTrustedPeer,
+        expectedGeneration: UInt64,
+        into trustStore: MirageSyncTrustStoreProtocol,
+        host: String = "",
+        port: UInt16 = 0,
+        defaultPortIfUnknown: UInt16 = 0
+    ) throws -> Bool {
+        let record = buildMergedTrustedPeer(
+            peer,
+            existing: existing,
+            host: host,
+            port: port,
+            defaultPortIfUnknown: defaultPortIfUnknown
+        )
+        return try trustStore.updateIfTrusted(
+            record,
+            expectedFingerprintHex: existing.fingerprintHex,
+            expectedGeneration: expectedGeneration
+        )
+    }
+
+    private static func buildMergedTrustedPeer(
+        _ peer: MirageSyncPeerInfo,
+        existing: MirageSyncTrustedPeer?,
+        host: String,
+        port: UInt16,
+        defaultPortIfUnknown: UInt16
+    ) -> MirageSyncTrustedPeer {
         let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedHost: String
         if !trimmedHost.isEmpty {
@@ -984,7 +1089,7 @@ enum MirageSyncHandshake {
 
         let resolvedCaps = peer.capabilities.isEmpty ? (existing?.capabilities ?? []) : peer.capabilities
         let pairedAt = existing?.pairedAtMs ?? Int64(Date().timeIntervalSince1970 * 1000)
-        try trustStore.save(MirageSyncTrustedPeer(
+        return MirageSyncTrustedPeer(
             deviceID: peer.deviceID,
             deviceName: peer.deviceName,
             platform: peer.platform,
@@ -993,7 +1098,7 @@ enum MirageSyncHandshake {
             lastHost: resolvedHost,
             lastPort: resolvedPort,
             capabilities: resolvedCaps
-        ))
+        )
     }
 
     private static func rejectAuth(
@@ -1039,13 +1144,22 @@ enum MirageSyncHandshake {
             .filter { !$0.isEmpty && $0.count <= 64 }
         var seen = Set<String>()
         let uniqueCaps = rawCaps.filter { seen.insert($0).inserted }
+        let rawMaxOffer = MirageSyncProtocol.int64Value(authDict["maxOfferFrame"])
+            .flatMap(Int.init(exactly:))
+        let maxOfferFrame: Int
+        if let rawMaxOffer, rawMaxOffer >= 4096 {
+            maxOfferFrame = min(rawMaxOffer, MirageSyncProtocol.maxOfferFrame)
+        } else {
+            maxOfferFrame = MirageSyncProtocol.maxEncryptedFrame
+        }
         return MirageSyncPeerInfo(
             deviceID: deviceID,
             deviceName: MirageSyncProtocol.nonNullString(authDict["deviceName"]) ?? "Mirage",
             platform: MirageSyncProtocol.nonNullString(authDict["platform"]) ?? "",
             appVersion: MirageSyncProtocol.nonNullString(authDict["appVersion"]) ?? "",
             capabilities: uniqueCaps,
-            fingerprintHex: MirageSyncCrypto.fingerprintHex(pubX963)
+            fingerprintHex: MirageSyncCrypto.fingerprintHex(pubX963),
+            maxOfferFrame: maxOfferFrame
         )
     }
 }

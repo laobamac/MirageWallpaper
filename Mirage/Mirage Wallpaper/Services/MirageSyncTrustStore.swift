@@ -82,6 +82,48 @@ protocol MirageSyncTrustStoreProtocol: AnyObject, Sendable {
     func save(_ peer: MirageSyncTrustedPeer) throws
     func remove(deviceID: String) throws
     func list() -> [MirageSyncTrustedPeer]
+    func findWithGeneration(deviceID: String) -> (peer: MirageSyncTrustedPeer, generation: UInt64)?
+    @discardableResult
+    func saveTrustedPeer(_ peer: MirageSyncTrustedPeer) throws -> UInt64
+    func updateIfTrusted(
+        _ peer: MirageSyncTrustedPeer,
+        expectedFingerprintHex: String,
+        expectedGeneration: UInt64
+    ) throws -> Bool
+    func isTrusted(deviceID: String, fingerprintHex: String, generation: UInt64) -> Bool
+}
+
+extension MirageSyncTrustStoreProtocol {
+    func findWithGeneration(deviceID: String) -> (peer: MirageSyncTrustedPeer, generation: UInt64)? {
+        find(deviceID: deviceID).map { ($0, 1) }
+    }
+
+    @discardableResult
+    func saveTrustedPeer(_ peer: MirageSyncTrustedPeer) throws -> UInt64 {
+        try save(peer)
+        return 1
+    }
+
+    func updateIfTrusted(
+        _ peer: MirageSyncTrustedPeer,
+        expectedFingerprintHex: String,
+        expectedGeneration: UInt64
+    ) throws -> Bool {
+        _ = expectedGeneration
+        guard let existing = find(deviceID: peer.deviceID),
+              MirageSyncCrypto.constantTimeEquals(existing.fingerprintHex, expectedFingerprintHex),
+              MirageSyncCrypto.constantTimeEquals(existing.fingerprintHex, peer.fingerprintHex) else {
+            return false
+        }
+        try save(peer)
+        return true
+    }
+
+    func isTrusted(deviceID: String, fingerprintHex: String, generation: UInt64) -> Bool {
+        _ = generation
+        guard let existing = find(deviceID: deviceID) else { return false }
+        return MirageSyncCrypto.constantTimeEquals(existing.fingerprintHex, fingerprintHex)
+    }
 }
 
 // MARK: - File Store
@@ -90,6 +132,8 @@ final class MirageSyncFileTrustStore: MirageSyncTrustStoreProtocol, @unchecked S
     private let lock = NSLock()
     private let fileURL: URL
     private var peers: [String: MirageSyncTrustedPeer] = [:]
+    private var generations: [String: UInt64] = [:]
+    private var nextGeneration: UInt64 = 1
 
     init(fileURL: URL) {
         self.fileURL = fileURL
@@ -97,6 +141,8 @@ final class MirageSyncFileTrustStore: MirageSyncTrustStoreProtocol, @unchecked S
            let decoded = try? JSONDecoder().decode([MirageSyncTrustedPeer].self, from: data) {
             for peer in decoded where MirageSyncProtocol.isValidDeviceID(peer.deviceID) {
                 peers[peer.deviceID] = peer
+                generations[peer.deviceID] = nextGeneration
+                nextGeneration &+= 1
             }
         }
     }
@@ -105,19 +151,76 @@ final class MirageSyncFileTrustStore: MirageSyncTrustStoreProtocol, @unchecked S
         lock.withLock { peers[deviceID] }
     }
 
+    func findWithGeneration(deviceID: String) -> (peer: MirageSyncTrustedPeer, generation: UInt64)? {
+        lock.withLock {
+            guard let peer = peers[deviceID], let gen = generations[deviceID] else { return nil }
+            return (peer, gen)
+        }
+    }
+
     func save(_ peer: MirageSyncTrustedPeer) throws {
+        _ = try saveTrustedPeer(peer)
+    }
+
+    @discardableResult
+    func saveTrustedPeer(_ peer: MirageSyncTrustedPeer) throws -> UInt64 {
         guard MirageSyncProtocol.isValidDeviceID(peer.deviceID) else {
             throw MirageSyncError.protocolError("Invalid peer deviceId")
         }
-        try lock.withLock {
+        return try lock.withLock {
+            let gen = max(1, nextGeneration)
+            nextGeneration = gen &+ 1
+            if nextGeneration == 0 { nextGeneration = 1 }
             peers[peer.deviceID] = peer
+            generations[peer.deviceID] = gen
             try persistLocked()
+            return gen
+        }
+    }
+
+    func updateIfTrusted(
+        _ peer: MirageSyncTrustedPeer,
+        expectedFingerprintHex: String,
+        expectedGeneration: UInt64
+    ) throws -> Bool {
+        guard MirageSyncProtocol.isValidDeviceID(peer.deviceID) else {
+            throw MirageSyncError.protocolError("Invalid peer deviceId")
+        }
+        return try lock.withLock {
+            guard let existing = peers[peer.deviceID],
+                  let currentGen = generations[peer.deviceID],
+                  currentGen == expectedGeneration,
+                  MirageSyncCrypto.constantTimeEquals(existing.fingerprintHex, expectedFingerprintHex),
+                  MirageSyncCrypto.constantTimeEquals(existing.fingerprintHex, peer.fingerprintHex) else {
+                return false
+            }
+            if existing != peer {
+                peers[peer.deviceID] = peer
+                try persistLocked()
+            }
+            return true
+        }
+    }
+
+    func isTrusted(deviceID: String, fingerprintHex: String, generation: UInt64) -> Bool {
+        lock.withLock {
+            guard let existing = peers[deviceID],
+                  let currentGen = generations[deviceID] else {
+                return false
+            }
+            if generation != 0 && currentGen != generation {
+                return false
+            }
+            return MirageSyncCrypto.constantTimeEquals(existing.fingerprintHex, fingerprintHex)
         }
     }
 
     func remove(deviceID: String) throws {
         try lock.withLock {
             peers.removeValue(forKey: deviceID)
+            generations.removeValue(forKey: deviceID)
+            nextGeneration &+= 1
+            if nextGeneration == 0 { nextGeneration = 1 }
             try persistLocked()
         }
     }
@@ -159,7 +262,7 @@ final class MirageSyncPairingGate: @unchecked Sendable {
     }
 
     enum SPAKE2PINBeginResult: Sendable {
-        case ready(pin: String, generation: UInt64)
+        case ready(pin: String, generation: UInt64, attemptID: UInt64)
         case pinRequired
         case lockedOut
     }
@@ -168,6 +271,15 @@ final class MirageSyncPairingGate: @unchecked Sendable {
         var failures = 0
         var nextAllowedNs: UInt64 = 0
         var lockedUntilNs: UInt64 = 0
+    }
+
+    private struct PendingSPAKE2Attempt {
+        let id: UInt64
+        let remoteIP: String
+        let generation: UInt64
+        let triggeredIPLockout: Bool
+        let triggeredGlobalLockout: Bool
+        let globalWindowStartNs: UInt64
     }
 
     private static let backoffStartFailures = 3
@@ -189,9 +301,17 @@ final class MirageSyncPairingGate: @unchecked Sendable {
     private var pinDeadlineNs: UInt64 = 0
     private var pinFailures = 0
     private var pinGeneration: UInt64 = 0
+    private var pendingSPAKE2Attempts: [UInt64: PendingSPAKE2Attempt] = [:]
+    private var nextAttemptID: UInt64 = 1
 
     private var activeQRToken = ""
     private var qrDeadlineNs: UInt64 = 0
+
+    func isPINOpen() -> Bool {
+        lock.withLock {
+            isPINAvailableForNewAttemptLocked(now: DispatchTime.now().uptimeNanoseconds)
+        }
+    }
 
     @discardableResult
     func openPINWindow(ttlMs: UInt64 = 300_000) -> String {
@@ -205,6 +325,7 @@ final class MirageSyncPairingGate: @unchecked Sendable {
             pinDeadlineNs = now &+ max(1_000, ttlMs) * 1_000_000
             pinFailures = 0
             pinGeneration &+= 1
+            pendingSPAKE2Attempts.removeAll()
             globalFailures = 0
             globalWindowStartNs = 0
             globalLockoutUntilNs = 0
@@ -227,66 +348,129 @@ final class MirageSyncPairingGate: @unchecked Sendable {
             activePIN = ""
             pinDeadlineNs = 0
             pinGeneration &+= 1
+            pendingSPAKE2Attempts.removeAll()
             activeQRToken = ""
             qrDeadlineNs = 0
         }
     }
 
+    /// Pre-charges an IP + PIN attempt before returning the active PIN so emitting
+    /// password-dependent SPAKE2 `SERVER_HELLO` messages cannot bypass the 5-attempt budget via
+    /// disconnects, drops, or timeouts.
     func beginSPAKE2PIN(remoteIP: String) -> SPAKE2PINBeginResult {
-        lock.withLock {
+        let initialWait: UInt64? = lock.withLock { () -> UInt64? in
             let now = DispatchTime.now().uptimeNanoseconds
             pruneLocked(now: now)
-            if globalLockoutUntilNs > now { return .lockedOut }
+            if isIPLockedOutLocked(remoteIP, now: now) {
+                return nil
+            }
+            if let entry = throttles["ip:\(remoteIP)"], entry.nextAllowedNs > now {
+                return min(entry.nextAllowedNs - now, Self.maxBackoffWaitNs)
+            }
+            return 0
+        }
+        guard let initialWait else {
+            return .lockedOut
+        }
+        if initialWait > 0 {
+            Thread.sleep(forTimeInterval: TimeInterval(initialWait) / 1_000_000_000.0)
+        }
+
+        return lock.withLock {
+            let now = DispatchTime.now().uptimeNanoseconds
+            pruneLocked(now: now)
+            if isIPLockedOutLocked(remoteIP, now: now) {
+                return .lockedOut
+            }
+            guard isPINAvailableForNewAttemptLocked(now: now) else {
+                return .pinRequired
+            }
+
+            pinFailures += 1
+
+            let hadGlobalLock = globalLockoutUntilNs > now
+            if globalWindowStartNs == 0 || now &- globalWindowStartNs >= Self.lockoutNs {
+                globalWindowStartNs = now
+                globalFailures = 0
+            }
+            globalFailures += 1
+            var triggeredGlobalLockout = false
+            if globalFailures >= Self.globalFailureLimit {
+                globalLockoutUntilNs = now &+ Self.lockoutNs
+                triggeredGlobalLockout = !hadGlobalLock
+            }
+
             let ipKey = "ip:\(remoteIP)"
-            if let locked = activeLockouts[ipKey], locked.lockedUntilNs > now { return .lockedOut }
-            if let entry = throttles[ipKey], entry.lockedUntilNs > now { return .lockedOut }
-            guard isPINOpenLocked(now: now) else { return .pinRequired }
-            return .ready(pin: activePIN, generation: pinGeneration)
+            let triggeredIPLockout = chargeSingleThrottleLocked(key: ipKey, now: now)
+            triggeredGlobalLockout = triggeredGlobalLockout || (!hadGlobalLock && globalLockoutUntilNs > now)
+
+            let attemptID = max(1, nextAttemptID)
+            nextAttemptID = attemptID &+ 1
+            if nextAttemptID == 0 { nextAttemptID = 1 }
+            pendingSPAKE2Attempts[attemptID] = PendingSPAKE2Attempt(
+                id: attemptID,
+                remoteIP: remoteIP,
+                generation: pinGeneration,
+                triggeredIPLockout: triggeredIPLockout,
+                triggeredGlobalLockout: triggeredGlobalLockout,
+                globalWindowStartNs: globalWindowStartNs
+            )
+            return .ready(pin: activePIN, generation: pinGeneration, attemptID: attemptID)
         }
     }
 
-    func verifyAndConsumeSPAKE2PIN(
+    func completeSPAKE2PIN(
+        attemptID: UInt64,
         remoteIP: String,
         submittedID: String,
         expectedGeneration: UInt64,
         verifier: () -> Bool
     ) -> VerifyStatus {
-        let initialCheck: UInt64 = lock.withLock {
-            let now0 = DispatchTime.now().uptimeNanoseconds
-            return checkThrottleLocked(remoteIP: remoteIP, submittedID: submittedID, now: now0)
-        }
-        if initialCheck == UInt64.max {
-            return .lockedOut
-        }
-        let waitNs = min(initialCheck, Self.maxBackoffWaitNs)
-        if waitNs > 0 {
-            Thread.sleep(forTimeInterval: TimeInterval(waitNs) / 1_000_000_000.0)
-        }
-
+        _ = submittedID
         return lock.withLock {
-            let now = DispatchTime.now().uptimeNanoseconds
-            if checkThrottleLocked(remoteIP: remoteIP, submittedID: submittedID, now: now) == UInt64.max {
-                return .lockedOut
-            }
-            guard isPINOpenLocked(now: now), pinGeneration == expectedGeneration else {
+            guard let attempt = pendingSPAKE2Attempts.removeValue(forKey: attemptID) else {
                 return .pinRequired
             }
+            let now = DispatchTime.now().uptimeNanoseconds
+            pruneLocked(now: now)
+            guard attempt.generation == pinGeneration,
+                  expectedGeneration == pinGeneration,
+                  !activePIN.isEmpty,
+                  pinDeadlineNs > now else {
+                finalizeExhaustedPINIfNeededLocked()
+                return .pinRequired
+            }
+
             if verifier() {
                 activePIN = ""
                 pinDeadlineNs = 0
                 pinFailures = 0
                 pinGeneration &+= 1
-                clearThrottleLocked(remoteIP: remoteIP, submittedID: submittedID)
+                pendingSPAKE2Attempts.removeAll()
+
+                if globalWindowStartNs == attempt.globalWindowStartNs && globalFailures > 0 {
+                    globalFailures -= 1
+                }
+                if attempt.triggeredGlobalLockout && globalFailures < Self.globalFailureLimit {
+                    globalLockoutUntilNs = 0
+                }
+                let ipKey = "ip:\(remoteIP)"
+                if attempt.triggeredIPLockout || activeLockouts[ipKey] == nil {
+                    activeLockouts.removeValue(forKey: ipKey)
+                    throttles.removeValue(forKey: ipKey)
+                }
                 return .ok
             }
-            pinFailures += 1
-            if pinFailures >= Self.lockoutFailures {
-                activePIN = ""
-                pinDeadlineNs = 0
-                pinGeneration &+= 1
-            }
-            let locked = recordFailureLocked(remoteIP: remoteIP, submittedID: submittedID, now: now)
-            return locked ? .lockedOut : .failed
+
+            finalizeExhaustedPINIfNeededLocked()
+            return (attempt.triggeredIPLockout || attempt.triggeredGlobalLockout) ? .lockedOut : .failed
+        }
+    }
+
+    func abandonSPAKE2Attempt(attemptID: UInt64) {
+        lock.withLock {
+            guard pendingSPAKE2Attempts.removeValue(forKey: attemptID) != nil else { return }
+            finalizeExhaustedPINIfNeededLocked()
         }
     }
 
@@ -384,6 +568,53 @@ final class MirageSyncPairingGate: @unchecked Sendable {
         !activePIN.isEmpty && pinDeadlineNs > now
     }
 
+    private func isPINAvailableForNewAttemptLocked(now: UInt64) -> Bool {
+        isPINOpenLocked(now: now) && pinFailures < Self.lockoutFailures
+    }
+
+    private func isIPLockedOutLocked(_ remoteIP: String, now: UInt64) -> Bool {
+        if globalLockoutUntilNs > now { return true }
+        let key = "ip:\(remoteIP)"
+        if let locked = activeLockouts[key], locked.lockedUntilNs > now { return true }
+        if let entry = throttles[key], entry.lockedUntilNs > now { return true }
+        return false
+    }
+
+    private func finalizeExhaustedPINIfNeededLocked() {
+        if pinFailures >= Self.lockoutFailures && pendingSPAKE2Attempts.isEmpty && !activePIN.isEmpty {
+            activePIN = ""
+            pinDeadlineNs = 0
+            pinGeneration &+= 1
+        }
+    }
+
+    private func chargeSingleThrottleLocked(key: String, now: UInt64) -> Bool {
+        var entry = activeLockouts[key] ?? throttles[key] ?? Throttle()
+        if entry.lockedUntilNs > 0 && entry.lockedUntilNs <= now {
+            entry.failures = 0
+            entry.lockedUntilNs = 0
+            activeLockouts.removeValue(forKey: key)
+        }
+        entry.failures += 1
+        if entry.failures >= Self.lockoutFailures {
+            entry.lockedUntilNs = now &+ Self.lockoutNs
+            throttles.removeValue(forKey: key)
+            if activeLockouts.count < Self.maxLockouts {
+                activeLockouts[key] = entry
+            } else {
+                globalLockoutUntilNs = now &+ Self.lockoutNs
+            }
+            return true
+        }
+        if entry.failures >= Self.backoffStartFailures {
+            let shift = min(entry.failures - Self.backoffStartFailures, 4)
+            let delayMs = min(500, 50 << shift)
+            entry.nextAllowedNs = now &+ UInt64(delayMs) * 1_000_000
+        }
+        throttles[key] = entry
+        return false
+    }
+
     private func isQROpenLocked(now: UInt64) -> Bool {
         !activeQRToken.isEmpty && qrDeadlineNs > now
     }
@@ -417,29 +648,8 @@ final class MirageSyncPairingGate: @unchecked Sendable {
             lockedOut = true
         }
         for key in ["ip:\(remoteIP)", "pair:\(remoteIP)|\(submittedID)"] {
-            var entry = activeLockouts[key] ?? throttles[key] ?? Throttle()
-            if entry.lockedUntilNs > 0 && entry.lockedUntilNs <= now {
-                entry.failures = 0
-                entry.lockedUntilNs = 0
-                activeLockouts.removeValue(forKey: key)
-            }
-            entry.failures += 1
-            if entry.failures >= Self.lockoutFailures {
-                entry.lockedUntilNs = now &+ Self.lockoutNs
-                throttles.removeValue(forKey: key)
-                if activeLockouts.count < Self.maxLockouts {
-                    activeLockouts[key] = entry
-                } else {
-                    globalLockoutUntilNs = now &+ Self.lockoutNs
-                }
+            if chargeSingleThrottleLocked(key: key, now: now) {
                 lockedOut = true
-            } else {
-                if entry.failures >= Self.backoffStartFailures {
-                    let shift = min(entry.failures - Self.backoffStartFailures, 4)
-                    let delayMs = min(500, 50 << shift)
-                    entry.nextAllowedNs = now &+ UInt64(delayMs) * 1_000_000
-                }
-                throttles[key] = entry
             }
         }
         return lockedOut

@@ -8,12 +8,12 @@ import Foundation
 
 // MARK: - Constants & Capabilities
 
-/// Mirage Sync Protocol v1 (`MRGSYNC1`) wire constants, typed enumerations, data models,
+/// Mirage Sync Protocol v2 (`MRGSYNC1`) wire constants, typed enumerations, data models,
 /// and manifest validation. Depends only on `Foundation` so it is reusable in standalone tests.
 enum MirageSyncProtocol {
     static let magicText = "MRGSYNC1"
     static let magicBytes = Data(magicText.utf8)
-    static let version = 1
+    static let version = 2
     static let serviceType = "_mirage-sync._tcp."
     static let defaultPort: UInt16 = 7895
 
@@ -124,6 +124,7 @@ enum MirageSyncProtocol {
         case insufficientSpace = "ERR_INSUFFICIENT_SPACE"
         case unsupportedType = "ERR_UNSUPPORTED_TYPE"
         case invalidManifest = "ERR_INVALID_MANIFEST"
+        case busy = "ERR_BUSY"
         case checksumMismatch = "ERR_CHECKSUM_MISMATCH"
         case cancelled = "ERR_CANCELLED"
         case io = "ERR_IO"
@@ -366,6 +367,8 @@ enum MirageSyncError: LocalizedError, Sendable {
                 return L("对方拒绝了此次壁纸传输")
             case .unsupportedType:
                 return message.isEmpty ? L("目标设备不支持直接运行此类型的原版壁纸。") : message
+            case .busy:
+                return L("该壁纸传输正在进行中，请稍后重试")
             case .checksumMismatch:
                 return L("传输文件校验不匹配，请重试")
             default:
@@ -388,6 +391,7 @@ struct MirageSyncPeerInfo: Codable, Equatable, Sendable {
     let appVersion: String
     let capabilities: [String]
     let fingerprintHex: String
+    let maxOfferFrame: Int
 
     private enum CodingKeys: String, CodingKey {
         case deviceID = "deviceId"
@@ -396,6 +400,7 @@ struct MirageSyncPeerInfo: Codable, Equatable, Sendable {
         case appVersion
         case capabilities
         case fingerprintHex
+        case maxOfferFrame
     }
 
     init(
@@ -404,7 +409,8 @@ struct MirageSyncPeerInfo: Codable, Equatable, Sendable {
         platform: String,
         appVersion: String,
         capabilities: [String],
-        fingerprintHex: String
+        fingerprintHex: String,
+        maxOfferFrame: Int = MirageSyncProtocol.maxEncryptedFrame
     ) {
         self.deviceID = deviceID
         let cleanName = MirageSyncProtocol.sanitizeDisplay(deviceName, maxCodePoints: 64)
@@ -413,6 +419,23 @@ struct MirageSyncPeerInfo: Codable, Equatable, Sendable {
         self.appVersion = MirageSyncProtocol.sanitizeDisplay(appVersion, maxCodePoints: 32)
         self.capabilities = capabilities
         self.fingerprintHex = fingerprintHex.lowercased()
+        self.maxOfferFrame = maxOfferFrame >= 4096
+            ? min(maxOfferFrame, MirageSyncProtocol.maxOfferFrame)
+            : MirageSyncProtocol.maxEncryptedFrame
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            deviceID: try container.decode(String.self, forKey: .deviceID),
+            deviceName: try container.decodeIfPresent(String.self, forKey: .deviceName) ?? "Mirage",
+            platform: try container.decodeIfPresent(String.self, forKey: .platform) ?? "",
+            appVersion: try container.decodeIfPresent(String.self, forKey: .appVersion) ?? "",
+            capabilities: try container.decodeIfPresent([String].self, forKey: .capabilities) ?? [],
+            fingerprintHex: try container.decode(String.self, forKey: .fingerprintHex),
+            maxOfferFrame: try container.decodeIfPresent(Int.self, forKey: .maxOfferFrame)
+                ?? MirageSyncProtocol.maxEncryptedFrame
+        )
     }
 
     var platformSymbolName: String {

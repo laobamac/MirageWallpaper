@@ -18,12 +18,24 @@ final class MirageSyncResumeStore: @unchecked Sendable {
         let updatedAtMs: Int64
     }
 
+    enum AcquireResult: Equatable, Sendable {
+        case acquired(String)
+        case alreadyInFlight(String)
+    }
+
+    enum ReleaseOutcome: Equatable, Sendable {
+        case keepForResume
+        case completed
+        case aborted
+    }
+
     private static let maxRecords = 256
     private static let ttlSeconds: TimeInterval = MirageSyncLibraryIngestor.staleStageMaxAge
 
     private let lock = NSLock()
     private let fileURL: URL
     private var records: [Record] = []
+    private var inFlightTransferIDs: Set<String> = []
 
     init(fileURL: URL) {
         self.fileURL = fileURL
@@ -33,12 +45,12 @@ final class MirageSyncResumeStore: @unchecked Sendable {
         }
     }
 
-    func resolveTransferID(
+    func acquireTransferID(
         peerID: String,
         sourceKey: String,
         manifestFingerprint: String,
         now: Date = Date()
-    ) -> String {
+    ) -> AcquireResult {
         lock.withLock {
             let nowMs = Int64(now.timeIntervalSince1970 * 1000)
             pruneExpiredLocked(nowMs: nowMs)
@@ -47,6 +59,10 @@ final class MirageSyncResumeStore: @unchecked Sendable {
                 $0.peerID == peerID && $0.manifestFingerprint == manifestFingerprint
             }) {
                 let existing = records[index]
+                if inFlightTransferIDs.contains(existing.transferID) {
+                    return .alreadyInFlight(existing.transferID)
+                }
+                inFlightTransferIDs.insert(existing.transferID)
                 records[index] = Record(
                     peerID: peerID,
                     sourceKey: sourceKey,
@@ -55,12 +71,17 @@ final class MirageSyncResumeStore: @unchecked Sendable {
                     updatedAtMs: nowMs
                 )
                 try? persistLocked()
-                return existing.transferID
+                return .acquired(existing.transferID)
             }
 
-            records.removeAll { $0.peerID == peerID && $0.sourceKey == sourceKey }
+            records.removeAll { record in
+                record.peerID == peerID
+                    && record.sourceKey == sourceKey
+                    && !inFlightTransferIDs.contains(record.transferID)
+            }
 
             let transferID = UUID().uuidString
+            inFlightTransferIDs.insert(transferID)
             records.append(Record(
                 peerID: peerID,
                 sourceKey: sourceKey,
@@ -68,27 +89,56 @@ final class MirageSyncResumeStore: @unchecked Sendable {
                 transferID: transferID,
                 updatedAtMs: nowMs
             ))
-            if records.count > Self.maxRecords {
-                records.sort { $0.updatedAtMs > $1.updatedAtMs }
-                records = Array(records.prefix(Self.maxRecords))
-            }
+            trimOverflowLocked()
             try? persistLocked()
-            return transferID
+            return .acquired(transferID)
+        }
+    }
+
+    func resolveTransferID(
+        peerID: String,
+        sourceKey: String,
+        manifestFingerprint: String,
+        now: Date = Date()
+    ) -> String {
+        switch acquireTransferID(
+            peerID: peerID,
+            sourceKey: sourceKey,
+            manifestFingerprint: manifestFingerprint,
+            now: now
+        ) {
+        case .acquired(let id):
+            releaseTransferID(id, outcome: .keepForResume)
+            return id
+        case .alreadyInFlight(let id):
+            return id
+        }
+    }
+
+    func releaseTransferID(_ transferID: String, outcome: ReleaseOutcome) {
+        lock.withLock {
+            inFlightTransferIDs.remove(transferID)
+            guard outcome != .keepForResume else { return }
+            let before = records.count
+            records.removeAll { $0.transferID == transferID }
+            if records.count != before {
+                try? persistLocked()
+            }
         }
     }
 
     func markCompleted(transferID: String) {
-        remove(transferID: transferID)
+        releaseTransferID(transferID, outcome: .completed)
     }
 
     func markAborted(transferID: String) {
-        remove(transferID: transferID)
+        releaseTransferID(transferID, outcome: .aborted)
     }
 
     func removePeer(peerID: String) {
         lock.withLock {
             let before = records.count
-            records.removeAll { $0.peerID == peerID }
+            records.removeAll { $0.peerID == peerID && !inFlightTransferIDs.contains($0.transferID) }
             if records.count != before {
                 try? persistLocked()
             }
@@ -102,20 +152,21 @@ final class MirageSyncResumeStore: @unchecked Sendable {
         }
     }
 
-    private func remove(transferID: String) {
-        lock.withLock {
-            let before = records.count
-            records.removeAll { $0.transferID == transferID }
-            if records.count != before {
-                try? persistLocked()
-            }
-        }
+    private func trimOverflowLocked() {
+        guard records.count > Self.maxRecords else { return }
+        let inFlight = records.filter { inFlightTransferIDs.contains($0.transferID) }
+        let idleBudget = max(0, Self.maxRecords - inFlight.count)
+        let idle = records
+            .filter { !inFlightTransferIDs.contains($0.transferID) }
+            .sorted { $0.updatedAtMs > $1.updatedAtMs }
+        records = inFlight + Array(idle.prefix(idleBudget))
     }
 
     private func pruneExpiredLocked(nowMs: Int64) {
         let ttlMs = Int64(Self.ttlSeconds * 1000)
         records.removeAll { record in
-            nowMs - record.updatedAtMs > ttlMs || record.updatedAtMs > nowMs + ttlMs
+            guard !inFlightTransferIDs.contains(record.transferID) else { return false }
+            return nowMs - record.updatedAtMs > ttlMs || record.updatedAtMs > nowMs + ttlMs
         }
     }
 

@@ -136,15 +136,52 @@ enum MirageSyncSPAKE2 {
         return encoded
     }
 
+    struct ServerSharedPointResult: Sendable {
+        let sharedK: Data
+        let isInvalidShare: Bool
+    }
+
     /// Validates `peerShareA` and computes `K = y * (pA - w * M)`.
-    /// Returns `nil` when `pA == w * M` (or `K` is infinity) in constant time without early abort,
-    /// allowing the caller to mask confirmation verification against an oracle.
+    /// Returns `nil` when `pA == w * M` (or `K` is infinity) after executing identical
+    /// constant-time field inversion and affine encoding.
     static func computeServerSharedPoint(y: Scalar, w: Scalar, peerShareA: Data) throws -> Data? {
         let pA = try decodeAffinePoint(peerShareA)
         let wM = scalarMul(w, P256Constants.mProj)
         let unblinded = addComplete(pA, negate(wM))
         let kProj = scalarMul(y, unblinded)
-        return encodeAffineUncompressed(kProj)
+        let (encoded, isInf) = encodeAffineUncompressedConstantTime(kProj)
+        return isInf == 0 ? encoded : nil
+    }
+
+    /// Validates `peerShareA` and computes `K = y * (pA - w * M)` without branching on the
+    /// point-at-infinity condition (`pA == w * M`). Always executes field inversion, affine
+    /// encoding, and branchless byte selection against `fallbackRandomK`.
+    static func computeServerSharedPointConstantTime(
+        y: Scalar,
+        w: Scalar,
+        peerShareA: Data,
+        fallbackRandomK: Data
+    ) throws -> ServerSharedPointResult {
+        guard fallbackRandomK.count == 65 else {
+            throw MirageSyncError.protocolError("Invalid SPAKE2 fallback element length")
+        }
+        let pA = try decodeAffinePoint(peerShareA)
+        let wM = scalarMul(w, P256Constants.mProj)
+        let unblinded = addComplete(pA, negate(wM))
+        let kProj = scalarMul(y, unblinded)
+        let (encodedK, isInf) = encodeAffineUncompressedConstantTime(kProj)
+        let mask = UInt8(truncatingIfNeeded: UInt64(0) &- (isInf & 1))
+        var selected = [UInt8](repeating: 0, count: 65)
+        encodedK.withUnsafeBytes { encBytes in
+            fallbackRandomK.withUnsafeBytes { fbBytes in
+                for idx in 0..<65 {
+                    let a = encBytes[idx]
+                    let b = fbBytes[idx]
+                    selected[idx] = a ^ (mask & (a ^ b))
+                }
+            }
+        }
+        return ServerSharedPointResult(sharedK: Data(selected), isInvalidShare: isInf != 0)
     }
 
     static func deriveTranscriptAndKeys(
@@ -222,17 +259,21 @@ enum MirageSyncSPAKE2 {
     }
 
     private static func encodeAffineUncompressed(_ pt: ProjectivePoint) -> Data? {
-        if pt.z.isZero {
-            return nil
-        }
-        let zInv = fpInv(pt.z)
+        let (encoded, isInf) = encodeAffineUncompressedConstantTime(pt)
+        return isInf == 0 ? encoded : nil
+    }
+
+    private static func encodeAffineUncompressedConstantTime(_ pt: ProjectivePoint) -> (encoded: Data, isInfinity: UInt64) {
+        let isInf = pt.z.isZeroBit
+        let safeZ = U256.select(pt.z, P256Constants.oneMont, condition: isInf)
+        let zInv = fpInv(safeZ)
         let xAff = fromMont(montMul(pt.x, zInv))
         let yAff = fromMont(montMul(pt.y, zInv))
         var out = Data(capacity: 65)
         out.append(0x04)
         out.append(xAff.bigEndianData)
         out.append(yAff.bigEndianData)
-        return out
+        return (out, isInf)
     }
 
     private static func negate(_ pt: ProjectivePoint) -> ProjectivePoint {
@@ -344,9 +385,9 @@ enum MirageSyncSPAKE2 {
             (c, t1) = mulAdd2(a.l1, bi, t1, c)
             (c, t2) = mulAdd2(a.l2, bi, t2, c)
             (c, t3) = mulAdd2(a.l3, bi, t3, c)
-            let (s4, o4) = t4.addingReportingOverflow(c)
+            let s4 = t4 &+ c
+            let t5 = ((t4 & c) | ((t4 | c) & ~s4)) >> 63
             t4 = s4
-            let t5: UInt64 = o4 ? 1 : 0
 
             let m = t0 // -p0^-1 mod 2^64 == 1
             let (p0Hi, p0Lo) = mulAdd2(m, P256Constants.p.l0, t0, 0)
@@ -355,9 +396,10 @@ enum MirageSyncSPAKE2 {
             (c, t0) = mulAdd2(m, P256Constants.p.l1, t1, c)
             (c, t1) = mulAdd2(m, P256Constants.p.l2, t2, c)
             (c, t2) = mulAdd2(m, P256Constants.p.l3, t3, c)
-            let (f3, of3) = t4.addingReportingOverflow(c)
+            let f3 = t4 &+ c
+            let c3 = ((t4 & c) | ((t4 | c) & ~f3)) >> 63
             t3 = f3
-            t4 = t5 &+ (of3 ? 1 : 0)
+            t4 = t5 &+ c3
         }
 
         step(bi: b.l0)
@@ -374,9 +416,11 @@ enum MirageSyncSPAKE2 {
     @inline(__always)
     private static func mulAdd2(_ x: UInt64, _ y: UInt64, _ add1: UInt64, _ add2: UInt64) -> (hi: UInt64, lo: UInt64) {
         let prod = x.multipliedFullWidth(by: y)
-        let (s1, o1) = prod.low.addingReportingOverflow(add1)
-        let (s2, o2) = s1.addingReportingOverflow(add2)
-        let hi = prod.high &+ (o1 ? 1 : 0) &+ (o2 ? 1 : 0)
+        let s1 = prod.low &+ add1
+        let c1 = ((prod.low & add1) | ((prod.low | add1) & ~s1)) >> 63
+        let s2 = s1 &+ add2
+        let c2 = ((s1 & add2) | ((s1 | add2) & ~s2)) >> 63
+        let hi = prod.high &+ c1 &+ c2
         return (hi, s2)
     }
 
@@ -426,6 +470,12 @@ enum MirageSyncSPAKE2 {
             (l0 | l1 | l2 | l3) == 0
         }
 
+        var isZeroBit: UInt64 {
+            let any = l0 | l1 | l2 | l3
+            let nonZero = (any | (0 &- any)) >> 63
+            return nonZero ^ 1
+        }
+
         var bigEndianData: Data {
             var data = Data(capacity: 32)
             appendBE64(l3, to: &data)
@@ -444,34 +494,38 @@ enum MirageSyncSPAKE2 {
             }
         }
 
+        @inline(__always)
+        private static func adc(_ a: UInt64, _ b: UInt64, _ carryIn: UInt64) -> (UInt64, UInt64) {
+            let s1 = a &+ b
+            let c1 = ((a & b) | ((a | b) & ~s1)) >> 63
+            let s2 = s1 &+ carryIn
+            let c2 = (s1 & ~s2) >> 63
+            return (s2, c1 | c2)
+        }
+
+        @inline(__always)
+        private static func sbb(_ a: UInt64, _ b: UInt64, _ borrowIn: UInt64) -> (UInt64, UInt64) {
+            let d1 = a &- b
+            let b1 = ((~a & b) | (~(a ^ b) & d1)) >> 63
+            let d2 = d1 &- borrowIn
+            let b2 = (~d1 & d2) >> 63
+            return (d2, b1 | b2)
+        }
+
         func addCarry(_ other: U256) -> (U256, UInt64) {
-            let (s0, o0) = l0.addingReportingOverflow(other.l0)
-            let c0: UInt64 = o0 ? 1 : 0
-            let (s1a, o1a) = l1.addingReportingOverflow(other.l1)
-            let (s1, o1b) = s1a.addingReportingOverflow(c0)
-            let c1: UInt64 = (o1a || o1b) ? 1 : 0
-            let (s2a, o2a) = l2.addingReportingOverflow(other.l2)
-            let (s2, o2b) = s2a.addingReportingOverflow(c1)
-            let c2: UInt64 = (o2a || o2b) ? 1 : 0
-            let (s3a, o3a) = l3.addingReportingOverflow(other.l3)
-            let (s3, o3b) = s3a.addingReportingOverflow(c2)
-            let c3: UInt64 = (o3a || o3b) ? 1 : 0
+            let (s0, c0) = Self.adc(l0, other.l0, 0)
+            let (s1, c1) = Self.adc(l1, other.l1, c0)
+            let (s2, c2) = Self.adc(l2, other.l2, c1)
+            let (s3, c3) = Self.adc(l3, other.l3, c2)
             return (U256(s0, s1, s2, s3), c3)
         }
 
         func subBorrow(_ other: U256) -> (U256, UInt64) {
-            let (d0, b0) = l0.subtractingReportingOverflow(other.l0)
-            let bw0: UInt64 = b0 ? 1 : 0
-            let (d1a, b1a) = l1.subtractingReportingOverflow(other.l1)
-            let (d1, b1b) = d1a.subtractingReportingOverflow(bw0)
-            let bw1: UInt64 = (b1a || b1b) ? 1 : 0
-            let (d2a, b2a) = l2.subtractingReportingOverflow(other.l2)
-            let (d2, b2b) = d2a.subtractingReportingOverflow(bw1)
-            let bw2: UInt64 = (b2a || b2b) ? 1 : 0
-            let (d3a, b3a) = l3.subtractingReportingOverflow(other.l3)
-            let (d3, b3b) = d3a.subtractingReportingOverflow(bw2)
-            let bw3: UInt64 = (b3a || b3b) ? 1 : 0
-            return (U256(d0, d1, d2, d3), bw3)
+            let (d0, b0) = Self.sbb(l0, other.l0, 0)
+            let (d1, b1) = Self.sbb(l1, other.l1, b0)
+            let (d2, b2) = Self.sbb(l2, other.l2, b1)
+            let (d3, b3) = Self.sbb(l3, other.l3, b2)
+            return (U256(d0, d1, d2, d3), b3)
         }
 
         static func < (lhs: U256, rhs: U256) -> Bool {
