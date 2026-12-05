@@ -4200,6 +4200,7 @@ void ParseImageObj(ParseContext& context, wpscene::ImageObject& img_obj,
                     .output                   = matOutRT,
                     .sceneNode                = spEffNode.clone(),
                     .uses_pixel_position      = UsesPixelEffectPosition(wpmat),
+                    .uses_layer_geometry      = wpmat.use_puppet,
                     .final_quad_shader_values = std::move(final_quad_shader_values),
                 });
             }
