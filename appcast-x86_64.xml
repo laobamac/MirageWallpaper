@@ -7,6 +7,85 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         <title>Mirage</title>
         <item>
             <title>1.1.6</title>
+            <pubDate>Sat, 05 Dec 2026 03:16:31 +0000</pubDate>
+            <link>https://github.com/laobamac/MirageWallpaper</link>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>585</sparkle:version>
+            <sparkle:shortVersionString>1.1.6</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.2</sparkle:minimumSystemVersion>
+            <description sparkle:format="plain-text"><![CDATA[Commit: c992243f06abe840f0402ead8239d954c52f8b05
+Channel: beta
+
+ feat(mobile): replace scene export tools (#101)
+
+* feat(mobile): replace scene export tools with native C++20 converter
+
+Dynamic scene-to-mobile .mpkg export previously shelled out to a bundled
+static ffmpeg CLI and EtcTool, adding external build/fetch dependencies,
+increasing bundle size, incurring subprocess/staging overhead, and
+lacking support for presets, loose scenes, and property overrides.
+
+Replace the dynamic scene conversion core with an in-process C++20
+SceneMobileConverter linked directly into Mirage Wallpaper:
+
+- Implement an OpenGL ES 3.0 ETC2/EAC encoder with alpha-aware RGB
+  weighting, residual-guided refinement, and deterministic multi-threaded
+  row striping alongside DXT/image decoding, premultiplied-alpha vImage
+  scaling, and TEXV/TEXB/TEXS support.
+- Add a fixed-point, type-aware GLSL ES shader rewriter with zcompat
+  overrides and Wallpaper Engine stem patches.
+- Preserve defensive invariants via zero-copy streaming archive I/O,
+  atomic output replacement, a 512 MiB memory budget, LZ4 bomb guards,
+  and realpath containment checks.
+- Support loose scene dependency crawling, nested scene presets, and
+  user property overrides including scenetexture MPKG_VFS packaging.
+- Remove EtcTool bundling and static ffmpeg CLI builds, and wire the
+  C++ regression suite into macOS CI.
+
+* refactor(mobile): tidy scene converter style and compiler diagnostics
+
+Align the C++20 SceneMobileConverter module, Swift export bridge, and
+regression suite with repository conventions without changing behavior:
+
+- Strip trailing whitespace and tabs in ZCompatBuiltins, enforce
+  100-column wrapping and multi-line blocks, and unify copyright headers.
+- Remove unused scenePresetNotSupported error case, collapse duplicate
+  branches, and deduplicate TEX header parsing, archive path
+  normalization, and bounded file reads.
+- Make all headers self-sufficient, group includes consistently, align
+  C/Swift ABI declarations and status mappings, and keep
+  SceneMobileConverter.h ISO C11 pedantic-clean.
+- Fix implicit integer narrowing in ReadU16LE, adopt C++20
+  bit_cast/starts_with/ends_with/contains/from_chars and RAII wrappers,
+  and tighten warning flags in the regression runner.
+
+* fix(mobile): harden preset paths, shader rewriting, and asset packing
+
+- Isolate preset vs runtime override provenance so preset paths cannot escape wallpaper directories (also avoid base fallback promotion in Swift)
+- Replace speculative shader LHS/swizzle heuristics with strict positive operand-type probing and precedence checks
+- Preserve int types for sampleCount and loop indices, narrowing explicit float casts to shine_cast/godrays_cast
+- Extract full quoted paths in engine.registerAsset calls instead of a filename character whitelist
+- Loop-allocate unique case-insensitive VFS filenames for scenetexture overrides without overwriting collisions
+
+* fix(mobile): harden GLSL ES rewriter, codec bounds, and scene dependency checks
+
+- Handle member .length() calls, comma expressions, user-defined shadow functions, type-bracket arrays, anonymous structs, interface blocks, signed ternaries, and comment-safe BlendOpacity/mod rewrites in ShaderRewriter
+- Enforce overflow-safe dimension & 512 MiB bounds in Etc2Codec, pre-decode stbi_info_from_memory bomb guard & TEXS frame bounds in TexTranscoder
+- Replace whitelist/regex scanners in SceneDeps with linear bounded scanners and recursively crawl companion .mdl materials
+- Guard orthogonalprojection JSON parsing/overflow, overlay preview resolution, and mpkg_vfs:// validation in SceneConverter
+- Expand SceneMobileConverterRegression with adversarial tests (verified with -Werror, ASan+UBSan, glslangValidator, and 64 golden .mpkg files)
+
+* fix(mobile): respect integer sampler types and nested ternaries in shader rewriter
+
+- Track all GLSL ES 3.00 float and integer/unsigned sampler declarations (variables, arrays, parameters) in ShaderRewriter
+- Require positive float-sampler proof for generic texture/textureLod/textureProj calls so isampler*/usampler* expressions are not promoted to float
+- Track ternary nesting depth in find_ternary_branch_end to stop at enclosing colons
+- Add regression tests and verify on both arm64 and x86_64 (-Werror, ASan+UBSan, Swift/C++ 16-arg ABI, glslangValidator)
+]]></description>
+            <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-585-c992243f06ab-macOS-x86_64.zip" length="114488870" type="application/octet-stream" sparkle:edSignature="f0Tpj8voOgmZB84dawyToOK+TbxSJs/QrZtQ6R9A495MCCQVCDv+iFwzavU4OyCXNpqDysL3jg71W33m8jOXCA=="/>
+        </item>
+        <item>
+            <title>1.1.6</title>
             <pubDate>Fri, 04 Dec 2026 13:13:36 +0000</pubDate>
             <link>https://github.com/laobamac/MirageWallpaper</link>
             <sparkle:channel>beta</sparkle:channel>
@@ -89,23 +168,6 @@ fix(wallpaper): stabilize dynamic lock screen registration
 
 ]]></description>
             <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-580-7b3664818513-macOS-x86_64.zip" length="115618953" type="application/octet-stream" sparkle:edSignature="VFWXBq5YZS+jR0zGFpMXbLQbDiOFa4WWBoQvnEabIZzqiJChWYO7rRZFJaIHlNdAyPoTHAgvf4kHchWIQdRlBA=="/>
-        </item>
-        <item>
-            <title>1.1.6</title>
-            <pubDate>Wed, 25 Nov 2026 17:25:01 +0000</pubDate>
-            <link>https://github.com/laobamac/MirageWallpaper</link>
-            <sparkle:channel>beta</sparkle:channel>
-            <sparkle:version>579</sparkle:version>
-            <sparkle:shortVersionString>1.1.6</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.2</sparkle:minimumSystemVersion>
-            <description sparkle:format="plain-text"><![CDATA[Commit: 49562f28fd3c50e828518eb79afa89e99b416195
-Channel: beta
-
-feat(wallpaper): add notch optimization for static desktop images
-
-
-]]></description>
-            <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-579-49562f28fd3c-macOS-x86_64.zip" length="115610583" type="application/octet-stream" sparkle:edSignature="vdnLuxMadczPLg6O0nkWZ86VEhzdrc539ID0tv+7zbm5ls52k9R7V91XMfmPu6TQu6FjCaEIrT2JwTLZ2Ax2BA=="/>
         </item>
         <item>
             <title>1.1.6</title>
@@ -614,6 +676,6 @@ Builds use ad-hoc signing; macOS may require “Open Anyway” under System Sett
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: wlHoogn1HVnazwHdPq8vy9SANb1+rh1IKznE62ByH7wgEaRFmHJYkN0PZAGe04M1X2b/fmDZ+A/k9JqOkTX3DA==
-length: 48881
+edSignature: QAGA8TIbIIXwnZ9QHUDSfn+11fiHUYeWPk1ug+DvD4NytcAf3As7g3Dy1v+pacNFOPekihVATgZciiO9oNxgDQ==
+length: 53092
 -->
