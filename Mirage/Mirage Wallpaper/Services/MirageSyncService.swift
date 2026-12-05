@@ -1,0 +1,821 @@
+//
+//  Mirage Wallpaper
+//
+//  Copyright © 2026 王孝慈. All rights reserved.
+//
+
+import Combine
+import CryptoKit
+import Darwin
+import Foundation
+
+struct MirageSyncDiscoveredPeer: Identifiable, Equatable, Hashable, Sendable {
+    var id: String { deviceID.isEmpty ? serviceName : deviceID }
+    let serviceName: String
+    let deviceID: String
+    let name: String
+    let platform: String
+    let capabilities: [String]
+    let host: String
+    let port: UInt16
+
+    var platformSymbolName: String {
+        MirageSyncProtocol.symbolName(forPlatform: platform)
+    }
+
+    func hasCapability(_ capability: MirageSyncProtocol.Capability) -> Bool {
+        capabilities.isEmpty || capabilities.contains(capability.rawValue)
+    }
+}
+
+/// Manages Mirage Sync Protocol v1 (`MRGSYNC1`) peer discovery via Bonjour (`_mirage-sync._tcp.`),
+/// persistent identity & trust storage, pairing PIN/QR sessions, and bidirectional original
+/// `video` / `scene` / `web` transfers.
+final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
+    @Published private(set) var discoveredPeers: [MirageSyncDiscoveredPeer] = []
+    @Published private(set) var trustedPeers: [MirageSyncTrustedPeer] = []
+    @Published private(set) var activePIN: String?
+    @Published private(set) var activeQRURI: String?
+    @Published private(set) var localAddresses: [String] = []
+    @Published private(set) var listenPort: UInt16 = 0
+    @Published private(set) var isRunning = false
+    @Published var errorMessage: String?
+
+    private struct StoredIdentityMeta: Codable {
+        let deviceID: String
+
+        private enum CodingKeys: String, CodingKey {
+            case deviceID = "deviceId"
+        }
+    }
+
+    private let supportDir: URL
+    private let metadataURL: URL
+    private let keyURL: URL
+    private let stagingDir: URL
+    private let trustStore: MirageSyncFileTrustStore
+    private let pairingGate = MirageSyncPairingGate()
+
+    private let stateLock = NSLock()
+    private let transferQueue = DispatchQueue(
+        label: "cn.laobamac.Mirage.peer-sync-transfer",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+
+    private var localIdentity: MirageSyncLocalIdentity?
+    private var server: MirageSyncServer?
+    private var publisher: NetService?
+    private var browser: NetServiceBrowser?
+    private var pendingResolveServices: [String: NetService] = [:]
+    private var resolvedByServiceName: [String: MirageSyncDiscoveredPeer] = [:]
+    private var activeIncomingProgressIDs: [String: UUID] = [:]
+    private var pairingTimer: Timer?
+
+    override init() {
+        let support = FileManager.default.urls(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask
+        ).first ?? FileManager.default.homeDirectoryForCurrentUser
+        supportDir = support
+            .appending(path: "Mirage", directoryHint: .isDirectory)
+            .appending(path: "PeerSync", directoryHint: .isDirectory)
+        metadataURL = supportDir.appending(path: "identity.json", directoryHint: .notDirectory)
+        keyURL = supportDir.appending(path: "identity-key.bin", directoryHint: .notDirectory)
+        stagingDir = supportDir.appending(path: "staging", directoryHint: .isDirectory)
+        trustStore = MirageSyncFileTrustStore(
+            fileURL: supportDir.appending(path: "trusted-peers.json", directoryHint: .notDirectory)
+        )
+        super.init()
+        trustedPeers = trustStore.list()
+    }
+
+    var trustedIDs: Set<String> {
+        Set(trustedPeers.map(\.deviceID))
+    }
+
+    var onlineTrustedPeers: [MirageSyncDiscoveredPeer] {
+        let trusted = trustedIDs
+        return discoveredPeers.filter { !$0.deviceID.isEmpty && trusted.contains($0.deviceID) }
+    }
+
+    var hasOnlineTrustedPeer: Bool {
+        !onlineTrustedPeers.isEmpty
+    }
+
+    // MARK: - Lifecycle & Pairing
+
+    func start() {
+        DispatchQueue.main.async { [weak self] in
+            self?.startOnMain()
+        }
+    }
+
+    func stop() {
+        DispatchQueue.main.async { [weak self] in
+            self?.stopOnMain()
+        }
+    }
+
+    func beginPairing() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if !self.isRunning {
+                self.startOnMain()
+            }
+            guard self.isRunning, let identity = self.stateLock.withLock({ self.localIdentity }) else { return }
+            let ttlMs: UInt64 = 5 * 60 * 1000
+            let pin = self.pairingGate.openPINWindow(ttlMs: ttlMs)
+            let qrToken = self.pairingGate.openQRWindow(ttlMs: ttlMs)
+            let addresses = Self.activeIPv4Addresses()
+            self.localAddresses = addresses
+            self.activePIN = pin
+            if let host = addresses.first, self.listenPort > 0 {
+                let qrPayload = MirageSyncQRPairingPayload(
+                    version: MirageSyncProtocol.version,
+                    host: host,
+                    port: self.listenPort,
+                    fingerprintHex: identity.fingerprintHex,
+                    token: qrToken,
+                    deviceID: "",
+                    deviceName: ""
+                )
+                self.activeQRURI = qrPayload.uriString
+            } else {
+                self.activeQRURI = nil
+            }
+            self.pairingTimer?.invalidate()
+            self.pairingTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: false) { [weak self] _ in
+                self?.cancelPairing()
+            }
+        }
+    }
+
+    func cancelPairing() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.pairingTimer?.invalidate()
+            self.pairingTimer = nil
+            self.pairingGate.closePairingWindows()
+            self.activePIN = nil
+            self.activeQRURI = nil
+        }
+    }
+
+    func pairWithPeer(
+        host: String,
+        port: UInt16,
+        pin: String,
+        completion: @escaping @MainActor @Sendable (Result<MirageSyncTrustedPeer, Error>) -> Void
+    ) {
+        let cleanPIN = pin.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanPIN.isEmpty else {
+            Task { @MainActor in
+                let error = MirageSyncError.authRejected(
+                    status: MirageSyncProtocol.AuthStatus.failed.rawValue,
+                    message: L("请输入 6 位配对 PIN")
+                )
+                completion(.failure(error))
+            }
+            return
+        }
+        transferQueue.async { [weak self] in
+            guard let self else { return }
+            do {
+                let identity = try self.loadOrCreateIdentity()
+                let session = try MirageSyncClient.connect(
+                    host: host,
+                    port: port,
+                    local: identity,
+                    auth: .pin(cleanPIN),
+                    trustStore: self.trustStore
+                )
+                let remote = session.remotePeer
+                session.close()
+                let trusted = self.trustStore.find(deviceID: remote.deviceID) ?? MirageSyncTrustedPeer(
+                    deviceID: remote.deviceID,
+                    deviceName: remote.deviceName,
+                    platform: remote.platform,
+                    fingerprintHex: remote.fingerprintHex,
+                    pairedAtMs: Int64(Date().timeIntervalSince1970 * 1000)
+                )
+                Task { @MainActor in
+                    self.refreshTrustedPeersOnMain()
+                    completion(.success(trusted))
+                }
+            } catch {
+                Task { @MainActor in
+                    completion(.failure(error))
+                }
+            }
+        }
+    }
+
+    func removeTrustedPeer(id: String) {
+        try? trustStore.remove(deviceID: id)
+        DispatchQueue.main.async { [weak self] in
+            self?.refreshTrustedPeersOnMain()
+        }
+    }
+
+    // MARK: - Transfers
+
+    func send(
+        wallpaper: WEWallpaper,
+        to peer: MirageSyncDiscoveredPeer,
+        completion: (@MainActor @Sendable (Result<Void, Error>) -> Void)? = nil
+    ) {
+        let progressID = MobileTransferProgressModel.shared.start(
+            wallpaperTitle: wallpaper.project.title,
+            deviceName: peer.name,
+            initialPhase: .preparing
+        )
+
+        let syncType: MirageSyncProtocol.WallpaperType?
+        switch wallpaper.kind {
+        case .video: syncType = .video
+        case .scene: syncType = .scene
+        case .web: syncType = .web
+        case .unsupported: syncType = nil
+        }
+
+        guard wallpaper.isValid, let syncType else {
+            let error = MirageSyncError.invalidManifest(L("此壁纸类型暂不支持原版互传。"))
+            MobileTransferProgressModel.shared.fail(id: progressID, message: error.localizedDescription)
+            if let completion {
+                Task { @MainActor in completion(.failure(error)) }
+            }
+            return
+        }
+
+        guard peer.hasCapability(syncType.requiredCapability) else {
+            let error = MirageSyncError.transferFailed(
+                code: MirageSyncProtocol.ErrorCode.unsupportedType.rawValue,
+                message: L("目标设备不支持直接运行此类型的原版壁纸。")
+            )
+            MobileTransferProgressModel.shared.fail(id: progressID, message: error.localizedDescription)
+            if let completion {
+                Task { @MainActor in completion(.failure(error)) }
+            }
+            return
+        }
+
+        let isWorkshop = WallpaperLibrary.shared.isWorkshopSource(wallpaper)
+        let candidateWorkshopID = wallpaper.project.workshopid?.rawValue
+            ?? (isWorkshop ? wallpaper.wallpaperDirectory.lastPathComponent : "")
+        let sourceKind: MirageSyncProtocol.SourceKind =
+            (isWorkshop && MirageSyncLibraryIngestor.isValidWorkshopID(candidateWorkshopID))
+            ? .workshop
+            : .local
+
+        transferQueue.async { [weak self] in
+            guard let self else { return }
+            var tempExportDir: URL?
+            defer {
+                if let tempExportDir {
+                    try? FileManager.default.removeItem(at: tempExportDir)
+                }
+            }
+            do {
+                let identity = try self.loadOrCreateIdentity()
+                let sourceDirectory: URL
+                if wallpaper.isPreset && wallpaper.presetStatus == .resolved {
+                    let temp = self.stagingDir.appending(
+                        path: "preset-\(UUID().uuidString)",
+                        directoryHint: .isDirectory
+                    )
+                    tempExportDir = temp
+                    try Self.materializePresetWallpaper(wallpaper, to: temp)
+                    sourceDirectory = temp
+                } else {
+                    sourceDirectory = wallpaper.wallpaperDirectory
+                }
+
+                let metadata = MirageSyncManifestBuilder.Metadata(
+                    transferID: UUID().uuidString,
+                    wallpaperID: sourceKind == .workshop ? candidateWorkshopID : "",
+                    sourceKind: sourceKind,
+                    contentRating: wallpaper.project.contentrating ?? "Unknown",
+                    description: wallpaper.project.description ?? "",
+                    baked: wallpaper.project.mirageBake != nil,
+                    dependencyID: "",
+                    titleOverride: wallpaper.project.title
+                )
+                let offer = try MirageSyncManifestBuilder.build(
+                    directory: sourceDirectory,
+                    metadata: metadata,
+                    onProgress: { hashed, total, _ in
+                        MobileTransferProgressModel.shared.updatePreparation(
+                            id: progressID,
+                            completedBytes: hashed,
+                            totalBytes: total
+                        )
+                    }
+                )
+
+                MobileTransferProgressModel.shared.waitForDevice(id: progressID)
+                let session = try MirageSyncClient.connect(
+                    host: peer.host,
+                    port: peer.port,
+                    local: identity,
+                    auth: .trusted(expectedServerDeviceID: peer.deviceID.isEmpty ? nil : peer.deviceID),
+                    trustStore: self.trustStore
+                )
+                defer { session.close() }
+
+                try MirageSyncTransferEngine.sendDirectory(
+                    session: session,
+                    directory: sourceDirectory,
+                    offer: offer,
+                    onProgress: { sent, total, _ in
+                        MobileTransferProgressModel.shared.updateUpload(
+                            id: progressID,
+                            completedBytes: sent,
+                            totalBytes: total
+                        )
+                    }
+                )
+                MobileTransferProgressModel.shared.complete(id: progressID)
+                if let completion {
+                    Task { @MainActor in completion(.success(())) }
+                }
+            } catch {
+                MobileTransferProgressModel.shared.fail(id: progressID, message: error.localizedDescription)
+                if let completion {
+                    Task { @MainActor in completion(.failure(error)) }
+                }
+            }
+        }
+    }
+
+    // MARK: - Internal Implementation
+
+    private func startOnMain() {
+        guard !isRunning else { return }
+        do {
+            let identity = try loadOrCreateIdentity()
+            MirageSyncLibraryIngestor.cleanupAbandonedStages(in: stagingDir)
+            try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+
+            let handlers = MirageSyncServer.Handlers(
+                onPeerConnected: { [weak self] _, _ in
+                    guard let self else { return }
+                    DispatchQueue.main.async {
+                        self.refreshTrustedPeersOnMain()
+                    }
+                },
+                onTransferProgress: { [weak self] transferID, received, total, _ in
+                    guard let self else { return }
+                    let jobID = self.stateLock.withLock { self.activeIncomingProgressIDs[transferID] }
+                    if let jobID {
+                        MobileTransferProgressModel.shared.updateReceiving(
+                            id: jobID,
+                            completedBytes: received,
+                            totalBytes: total
+                        )
+                    }
+                },
+                onEvent: { message in
+                    MirageLogService.shared.append(message, source: "mirage-sync")
+                }
+            )
+            let created = MirageSyncServer(
+                identity: identity,
+                trustStore: trustStore,
+                pairingGate: pairingGate,
+                stagingRoot: stagingDir,
+                delegate: self,
+                handlers: handlers
+            )
+
+            do {
+                try created.start(port: MirageSyncProtocol.defaultPort, loopbackOnly: false)
+            } catch {
+                try created.start(port: 0, loopbackOnly: false)
+            }
+
+            let port = created.boundPort
+            server = created
+            listenPort = port
+            localAddresses = Self.activeIPv4Addresses()
+            isRunning = true
+
+            let service = NetService(
+                domain: "local.",
+                type: MirageSyncProtocol.serviceType,
+                name: "\(identity.deviceName)-\(String(identity.deviceID.prefix(6)))",
+                port: Int32(port)
+            )
+            let txt: [String: Data] = [
+                "v": Data("\(MirageSyncProtocol.version)".utf8),
+                "id": Data(identity.deviceID.utf8),
+                "name": Data(identity.deviceName.utf8),
+                "platform": Data(identity.platform.utf8),
+                "caps": Data(identity.capabilityWireStrings.joined(separator: ",").utf8),
+            ]
+            service.setTXTRecord(NetService.data(fromTXTRecord: txt))
+            service.delegate = self
+            service.publish()
+            publisher = service
+
+            let netBrowser = NetServiceBrowser()
+            netBrowser.delegate = self
+            netBrowser.searchForServices(ofType: MirageSyncProtocol.serviceType, inDomain: "local.")
+            browser = netBrowser
+        } catch {
+            stopOnMain()
+            errorMessage = error.localizedDescription
+            MirageLogService.shared.append(
+                "Failed to start Mirage sync service: \(error.localizedDescription)",
+                source: "mirage-sync"
+            )
+        }
+    }
+
+    private func stopOnMain() {
+        isRunning = false
+        listenPort = 0
+        pairingTimer?.invalidate()
+        pairingTimer = nil
+        pairingGate.closePairingWindows()
+        activePIN = nil
+        activeQRURI = nil
+
+        browser?.stop()
+        browser?.delegate = nil
+        browser = nil
+
+        publisher?.stop()
+        publisher?.delegate = nil
+        publisher = nil
+
+        for service in pendingResolveServices.values {
+            service.stop()
+            service.delegate = nil
+        }
+        pendingResolveServices.removeAll()
+        resolvedByServiceName.removeAll()
+        discoveredPeers = []
+
+        server?.stop()
+        server = nil
+    }
+
+    private func refreshTrustedPeersOnMain() {
+        trustedPeers = trustStore.list()
+    }
+
+    private func loadOrCreateIdentity() throws -> MirageSyncLocalIdentity {
+        if let cached = stateLock.withLock({ localIdentity }) {
+            return cached
+        }
+        try FileManager.default.createDirectory(
+            at: supportDir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+
+        let meta: StoredIdentityMeta
+        if let data = try? Data(contentsOf: metadataURL),
+           let decoded = try? JSONDecoder().decode(StoredIdentityMeta.self, from: data),
+           MirageSyncProtocol.isValidDeviceID(decoded.deviceID) {
+            meta = decoded
+        } else {
+            meta = StoredIdentityMeta(deviceID: UUID().uuidString.uppercased())
+            let data = try JSONEncoder().encode(meta)
+            try data.write(to: metadataURL, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: metadataURL.path)
+        }
+
+        let signingKey: P256.Signing.PrivateKey
+        if let keyData = try? Data(contentsOf: keyURL),
+           let loaded = try? P256.Signing.PrivateKey(rawRepresentation: keyData) {
+            signingKey = loaded
+        } else {
+            let created = MirageSyncCrypto.generateIdentityKey()
+            try created.rawRepresentation.write(to: keyURL, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyURL.path)
+            signingKey = created
+        }
+
+        let rawHostName = Host.current().localizedName ?? "Mac"
+        let cleanName = MirageSyncProtocol.sanitizeDisplay(rawHostName, maxCodePoints: 64)
+        let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0"
+        let identity = MirageSyncLocalIdentity(
+            deviceID: meta.deviceID,
+            deviceName: cleanName.isEmpty ? "Mac" : cleanName,
+            platform: "macos",
+            appVersion: appVersion,
+            capabilities: MirageSyncProtocol.Capability.allCases,
+            signingKey: signingKey
+        )
+        stateLock.withLock {
+            localIdentity = identity
+        }
+        return identity
+    }
+
+    private static func materializePresetWallpaper(_ wallpaper: WEWallpaper, to destination: URL) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: destination, withIntermediateDirectories: true)
+        let layers = [wallpaper.renderDirectory] + wallpaper.assetOverlayDirectories.reversed()
+        for layer in layers {
+            guard MirageSyncManifestBuilder.isPlainDirectory(layer.path) else { continue }
+            let layerResolved = layer.standardizedFileURL.resolvingSymlinksInPath()
+            let layerPrefix = layerResolved.path.hasSuffix("/") ? layerResolved.path : layerResolved.path + "/"
+            guard let enumerator = fm.enumerator(
+                at: layerResolved,
+                includingPropertiesForKeys: [.isSymbolicLinkKey, .isRegularFileKey, .isDirectoryKey],
+                options: []
+            ) else { continue }
+            for case let url as URL in enumerator {
+                if MirageSyncManifestBuilder.isSymbolicLink(url.path) { continue }
+                let values = try url.resourceValues(
+                    forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .isDirectoryKey]
+                )
+                if values.isSymbolicLink == true
+                    || values.isDirectory == true
+                    || values.isRegularFile != true {
+                    continue
+                }
+                let itemPath = url.standardizedFileURL.path
+                guard itemPath.hasPrefix(layerPrefix) else { continue }
+                let relative = String(itemPath.dropFirst(layerPrefix.count))
+                guard MirageSyncProtocol.isSafeRelativePath(relative) else { continue }
+                if relative.lowercased() == "project.json" { continue }
+                let target = destination.appending(path: relative, directoryHint: .notDirectory)
+                try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                if fm.fileExists(atPath: target.path) {
+                    try fm.removeItem(at: target)
+                }
+                try fm.copyItem(at: url, to: target)
+            }
+        }
+        var mergedProject = wallpaper.project
+        mergedProject.dependency = nil
+        mergedProject.preset = nil
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let projectData = try encoder.encode(mergedProject)
+        let projectURL = destination.appending(path: "project.json", directoryHint: .notDirectory)
+        try projectData.write(to: projectURL, options: .atomic)
+    }
+
+    // MARK: - Networking
+
+    static func activeIPv4Addresses() -> [String] {
+        var interfaces: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&interfaces) == 0, let first = interfaces else { return [] }
+        defer { freeifaddrs(interfaces) }
+
+        var preferred: [String] = []
+        var fallback: [String] = []
+        var cursor: UnsafeMutablePointer<ifaddrs>? = first
+        while let iface = cursor?.pointee {
+            defer { cursor = iface.ifa_next }
+            let flags = Int32(iface.ifa_flags)
+            guard (flags & IFF_UP) != 0,
+                  (flags & IFF_LOOPBACK) == 0,
+                  (flags & IFF_POINTOPOINT) == 0,
+                  let addr = iface.ifa_addr,
+                  addr.pointee.sa_family == UInt8(AF_INET) else { continue }
+            let ifName = iface.ifa_name.map { String(cString: $0) } ?? ""
+            guard !ifName.hasPrefix("utun"),
+                  !ifName.hasPrefix("ipsec"),
+                  !ifName.hasPrefix("ppp") else { continue }
+            var copy = addr.pointee
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            let resolved = getnameinfo(
+                &copy,
+                socklen_t(copy.sa_len),
+                &host,
+                socklen_t(host.count),
+                nil,
+                0,
+                NI_NUMERICHOST
+            )
+            if resolved == 0 {
+                let ip = String(cString: host)
+                if ip.hasPrefix("169.254.") || ip.hasPrefix("198.18.") { continue }
+                if ifName.hasPrefix("en") || isRFC1918LAN(ip) {
+                    if !preferred.contains(ip) { preferred.append(ip) }
+                } else if !fallback.contains(ip) {
+                    fallback.append(ip)
+                }
+            }
+        }
+        return preferred + fallback
+    }
+
+    private static func isRFC1918LAN(_ ip: String) -> Bool {
+        if ip.hasPrefix("192.168.") || ip.hasPrefix("10.") { return true }
+        if ip.hasPrefix("172.") {
+            let parts = ip.split(separator: ".")
+            if parts.count >= 2, let second = Int(parts[1]), (16...31).contains(second) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+// MARK: - MirageSyncReceiveDelegate
+
+extension MirageSyncService: MirageSyncReceiveDelegate {
+    func syncTransferEngine(
+        didReceiveOffer offer: MirageSyncTransferOffer,
+        from sender: MirageSyncPeerInfo
+    ) -> MirageSyncTransferAccept {
+        guard MirageSyncProtocol.isSupportedWallpaperType(offer.type) else {
+            return MirageSyncTransferAccept(
+                transferID: offer.transferID,
+                accepted: false,
+                reason: MirageSyncProtocol.ErrorCode.unsupportedType.rawValue,
+                conflictPolicy: .replace,
+                resume: []
+            )
+        }
+        let existingDir = syncTransferEngine(existingDirectoryFor: offer)
+        let offerStageDir = stagingDir.appending(path: offer.transferID, directoryHint: .isDirectory)
+        let plans = MirageSyncTransferEngine.planResume(
+            offer: offer,
+            stagingDir: offerStageDir,
+            existingDir: existingDir
+        )
+        let jobID = MobileTransferProgressModel.shared.startIncoming(
+            wallpaperTitle: offer.title,
+            peerName: sender.deviceName
+        )
+        stateLock.withLock {
+            activeIncomingProgressIDs[offer.transferID] = jobID
+        }
+        return MirageSyncTransferAccept(
+            transferID: offer.transferID,
+            accepted: true,
+            reason: "",
+            conflictPolicy: .replace,
+            resume: plans
+        )
+    }
+
+    func syncTransferEngine(existingDirectoryFor offer: MirageSyncTransferOffer) -> URL? {
+        guard MirageSyncProtocol.SourceKind(wireValue: offer.sourceKind) == .workshop,
+              MirageSyncLibraryIngestor.isValidWorkshopID(offer.wallpaperID) else {
+            return nil
+        }
+        return WallpaperLibrary.shared.managedWorkshopDirectory
+            .appending(path: offer.wallpaperID, directoryHint: .isDirectory)
+    }
+
+    func syncTransferEngine(
+        commitStagedDirectory stagedDir: URL,
+        for offer: MirageSyncTransferOffer,
+        from sender: MirageSyncPeerInfo
+    ) throws -> String {
+        let jobID = stateLock.withLock {
+            activeIncomingProgressIDs.removeValue(forKey: offer.transferID)
+        }
+        do {
+            let request = MirageSyncIngestRequest(
+                workshopID: offer.wallpaperID,
+                sourceKind: MirageSyncProtocol.SourceKind(wireValue: offer.sourceKind),
+                titleFallback: offer.title,
+                conflictPolicy: .replace
+            )
+            let result = try MirageSyncLibraryIngestor.ingestDirectory(
+                managedWorkshopDir: WallpaperLibrary.shared.managedWorkshopDirectory,
+                importedDir: WallpaperLibrary.shared.importedDirectory,
+                stagedDir: stagedDir,
+                request: request
+            )
+            if !result.skipped {
+                WallpaperLibrary.shared.recordAdded(
+                    at: result.destinationDirectory,
+                    workshopID: result.isWorkshop ? result.savedID : nil
+                )
+                DispatchQueue.main.async {
+                    WallpaperLibrary.shared.libraryDidChange(at: result.destinationDirectory)
+                }
+            }
+            if let jobID {
+                MobileTransferProgressModel.shared.complete(id: jobID)
+            }
+            return result.savedID
+        } catch {
+            if let jobID {
+                MobileTransferProgressModel.shared.fail(id: jobID, message: error.localizedDescription)
+            }
+            throw error
+        }
+    }
+}
+
+// MARK: - NetServiceBrowserDelegate & NetServiceDelegate
+
+extension MirageSyncService: NetServiceBrowserDelegate, NetServiceDelegate {
+    func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
+        pendingResolveServices[service.name] = service
+        service.delegate = self
+        service.resolve(withTimeout: 8.0)
+    }
+
+    func netServiceBrowser(_ browser: NetServiceBrowser, didRemove service: NetService, moreComing: Bool) {
+        pendingResolveServices.removeValue(forKey: service.name)?.stop()
+        resolvedByServiceName.removeValue(forKey: service.name)
+        if !moreComing {
+            publishDiscoveredPeers()
+        }
+    }
+
+    func netServiceDidResolveAddress(_ sender: NetService) {
+        updateDiscoveredService(sender)
+    }
+
+    func netService(_ sender: NetService, didUpdateTXTRecord data: Data) {
+        updateDiscoveredService(sender, overrideTXT: data)
+    }
+
+    func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
+        pendingResolveServices.removeValue(forKey: sender.name)
+    }
+
+    private func updateDiscoveredService(_ sender: NetService, overrideTXT: Data? = nil) {
+        guard let txtData = overrideTXT ?? sender.txtRecordData() else { return }
+        let rawTXT = NetService.dictionary(fromTXTRecord: txtData)
+        var txt: [String: String] = [:]
+        for (key, value) in rawTXT {
+            if let str = String(data: value, encoding: .utf8) {
+                txt[key] = str
+            }
+        }
+        let remoteDeviceID = txt["id"] ?? ""
+        if let localID = stateLock.withLock({ localIdentity?.deviceID }),
+           !remoteDeviceID.isEmpty,
+           remoteDeviceID == localID {
+            pendingResolveServices.removeValue(forKey: sender.name)
+            return
+        }
+        guard let host = Self.extractHost(from: sender), sender.port > 0,
+              let port = UInt16(exactly: sender.port) else {
+            return
+        }
+        let name = MirageSyncProtocol.sanitizeDisplay(txt["name"] ?? sender.name, maxCodePoints: 64)
+        let platform = MirageSyncProtocol.sanitizeDisplay(txt["platform"] ?? "", maxCodePoints: 32).lowercased()
+        let caps = (txt["caps"] ?? "")
+            .split(separator: ",")
+            .map { String($0).trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        let peer = MirageSyncDiscoveredPeer(
+            serviceName: sender.name,
+            deviceID: remoteDeviceID,
+            name: name.isEmpty ? sender.name : name,
+            platform: platform,
+            capabilities: caps,
+            host: host,
+            port: port
+        )
+        resolvedByServiceName[sender.name] = peer
+        publishDiscoveredPeers()
+    }
+
+    private func publishDiscoveredPeers() {
+        discoveredPeers = resolvedByServiceName.values.sorted {
+            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }
+    }
+
+    private static func extractHost(from service: NetService) -> String? {
+        if let addresses = service.addresses {
+            for data in addresses {
+                var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                let family = data.withUnsafeBytes { raw -> Int32 in
+                    guard let sa = raw.baseAddress?.assumingMemoryBound(to: sockaddr.self) else {
+                        return AF_UNSPEC
+                    }
+                    let fam = Int32(sa.pointee.sa_family)
+                    guard fam == AF_INET else { return AF_UNSPEC }
+                    let hostRc = getnameinfo(
+                        sa,
+                        socklen_t(data.count),
+                        &host,
+                        socklen_t(host.count),
+                        nil,
+                        0,
+                        NI_NUMERICHOST
+                    )
+                    return hostRc == 0 ? fam : AF_UNSPEC
+                }
+                if family == AF_INET {
+                    let ip = String(cString: host)
+                    if !ip.hasPrefix("127.") && !ip.hasPrefix("169.254.") && !ip.hasPrefix("198.18.") {
+                        return ip
+                    }
+                }
+            }
+        }
+        if let hostName = service.hostName, !hostName.isEmpty {
+            return hostName.hasSuffix(".") ? String(hostName.dropLast()) : hostName
+        }
+        return nil
+    }
+}

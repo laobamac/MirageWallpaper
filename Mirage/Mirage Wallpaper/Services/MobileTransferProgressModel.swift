@@ -15,6 +15,7 @@ final class MobileTransferProgressModel: ObservableObject {
 
     enum Destination: Equatable {
         case device(String)
+        case incoming(String)
         case file
     }
 
@@ -23,6 +24,7 @@ final class MobileTransferProgressModel: ObservableObject {
         case converting
         case waitingForDevice
         case uploading
+        case receiving
         case completed
         case failed(String)
     }
@@ -51,6 +53,18 @@ final class MobileTransferProgressModel: ObservableObject {
             wallpaperTitle: wallpaperTitle,
             destination: .device(deviceName),
             initialPhase: initialPhase
+        )
+    }
+
+    @discardableResult
+    func startIncoming(
+        wallpaperTitle: String,
+        peerName: String
+    ) -> UUID {
+        start(
+            wallpaperTitle: wallpaperTitle,
+            destination: .incoming(peerName),
+            initialPhase: .receiving
         )
     }
 
@@ -111,6 +125,11 @@ final class MobileTransferProgressModel: ObservableObject {
         update(id: id, phase: .uploading, progress: 0.5 + fraction * 0.5)
     }
 
+    func updateReceiving(id: UUID, completedBytes: UInt64, totalBytes: UInt64) {
+        let fraction = Self.fraction(completedBytes: completedBytes, totalBytes: totalBytes)
+        update(id: id, phase: .receiving, progress: fraction)
+    }
+
     func complete(id: UUID) {
         updateOnMain { [weak self] in
             guard let self,
@@ -158,7 +177,7 @@ final class MobileTransferProgressModel: ObservableObject {
             switch self.jobs[index].destination {
             case .device:
                 share = 0.5
-            case .file:
+            case .incoming, .file:
                 share = 1
             }
             self.jobs[index].phase = phase
@@ -198,7 +217,7 @@ final class MobileTransferProgressModel: ObservableObject {
         switch phase {
         case .preparing, .converting: return 0
         case .waitingForDevice: return 1
-        case .uploading: return 2
+        case .uploading, .receiving: return 2
         case .completed, .failed: return 3
         }
     }

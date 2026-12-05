@@ -8,26 +8,27 @@ import SwiftUI
 import AppKit
 
 struct ExplorerItemMenu: SubviewOfContentView {
-    
     @Bindable var viewModel: ContentViewModel
     @Bindable var wallpaperViewModel: WallpaperViewModel
     @Bindable var workshopViewModel: WorkshopViewModel
     @ObservedObject var mobileDevicesViewModel: MobileDevicesViewModel
-    
+    @ObservedObject var peerSyncService: MirageSyncService
+
     var hoveredWallpaper: WEWallpaper
-    
+
     init(contentViewModel viewModel: ContentViewModel,
          wallpaperViewModel: WallpaperViewModel,
          workshopViewModel: WorkshopViewModel = AppDelegate.shared.workshopViewModel,
          mobileDevicesViewModel: MobileDevicesViewModel = AppDelegate.shared.mobileDevicesViewModel,
+         peerSyncService: MirageSyncService = AppDelegate.shared.peerSyncService,
          current hoveredWallpaper: WEWallpaper) {
         self.wallpaperViewModel = wallpaperViewModel
         self.viewModel = viewModel
         self.workshopViewModel = workshopViewModel
         self.mobileDevicesViewModel = mobileDevicesViewModel
+        self.peerSyncService = peerSyncService
         self.hoveredWallpaper = hoveredWallpaper
     }
-    
     var body: some View {
         Group {
             Section {
@@ -202,16 +203,35 @@ struct ExplorerItemMenu: SubviewOfContentView {
 
     private var mobileTransferMenu: some View {
         Menu {
-            let connectedDevices = mobileDevicesViewModel.devices.filter(\.isConnected)
-            ForEach(connectedDevices) { device in
-                Button {
-                    sendToMobileDevice(device)
-                } label: {
-                    Label(L("发送至 %@", device.name), systemImage: "iphone")
+            let syncPeers = peerSyncService.onlineTrustedPeers
+            if !syncPeers.isEmpty {
+                Section("Mirage 互传（原版壁纸）") {
+                    ForEach(syncPeers) { peer in
+                        Button {
+                            peerSyncService.send(wallpaper: hoveredWallpaper, to: peer)
+                        } label: {
+                            Label(L("发送至 %@", peer.name), systemImage: peer.platformSymbolName)
+                        }
+                        .disabled(!canSendOriginalToPeer)
+                    }
                 }
-                .disabled(!canExportToMobile)
             }
-            if !connectedDevices.isEmpty { Divider() }
+
+            let connectedDevices = mobileDevicesViewModel.devices.filter(\.isConnected)
+            if !connectedDevices.isEmpty {
+                Section("官方 Wallpaper Engine (MPKG)") {
+                    ForEach(connectedDevices) { device in
+                        Button {
+                            sendToMobileDevice(device)
+                        } label: {
+                            Label(L("发送至 %@", device.name), systemImage: "iphone")
+                        }
+                        .disabled(!canExportToMobile)
+                    }
+                }
+            }
+
+            if !syncPeers.isEmpty || !connectedDevices.isEmpty { Divider() }
 
             Button(action: exportMPKG) {
                 Label("导出 .mpkg 文件", systemImage: "arrow.down.doc")
@@ -221,7 +241,7 @@ struct ExplorerItemMenu: SubviewOfContentView {
             Button {
                 AppDelegate.shared.navigationModel.isMobileDevicesPresented = true
             } label: {
-                Label("连接新的移动设备", systemImage: "iphone.badge.plus")
+                Label("管理设备与配对", systemImage: "iphone.badge.plus")
             }
         } label: {
             Label("发送到移动设备", systemImage: "iphone.radiowaves.left.and.right")
@@ -230,6 +250,10 @@ struct ExplorerItemMenu: SubviewOfContentView {
 
     private var canExportToMobile: Bool {
         hoveredWallpaper.isValid && [.video, .scene].contains(hoveredWallpaper.kind)
+    }
+
+    private var canSendOriginalToPeer: Bool {
+        hoveredWallpaper.isValid && [.video, .scene, .web].contains(hoveredWallpaper.kind)
     }
 
     private func sendToMobileDevice(_ device: MobileDevice) {

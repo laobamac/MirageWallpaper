@@ -4,3 +4,4 @@
 */
 
 "NSAudioCaptureUsageDescription" = "Mirage captures system audio for audio-responsive wallpapers.";
+"NSLocalNetworkUsageDescription" = "Mirage accesses the local network to discover, pair with, and transfer wallpapers between Mirage and Android devices.";
