@@ -863,6 +863,56 @@ void main() {
     CHECK(ss_out.find("int ct = (eqi ? x, 2 : 3) + 4;") != std::string::npos);
     CHECK(ss_out.find("float ox = 1.0 + 010;") != std::string::npos);
 
+    // 7. GLSL ES 3.00 integer/unsigned vs floating sampler typing (`isampler*`/`usampler*`).
+    std::string sampler_glsl = R"GLSL(
+uniform highp isampler2D itex;
+uniform highp usampler2D utex;
+uniform highp isampler3D itex3;
+uniform highp isampler2D itexArr[2];
+uniform sampler2D ftex;
+uniform sampler2D ftexArr[2];
+struct SamplerWrap { isampler2D tex; };
+uniform SamplerWrap swrap;
+int readIntParam(highp isampler2D s) {
+    return texture(s, vec2(0.0)).x + 1;
+}
+void main() {
+    int i1 = texture(itex, vec2(0.0)).x + 1;
+    int i2 = 1 + texture(itex, vec2(0.0)).x;
+    int i3 = min(texture(itex, vec2(0.0)).x, 2);
+    int i4 = textureLod(itex3, vec3(0.0), 0.0).x + 1;
+    int i5 = textureProj(itex, vec3(0.0, 0.0, 1.0)).x + 1;
+    int i6 = texture(itexArr[0], vec2(0.0)).x + 1;
+    int i7 = texture(swrap.tex, vec2(0.0)).x + 1;
+    uint u1 = texture(utex, vec2(0.0)).x + 1u;
+    int u2 = int(texture(utex, vec2(0.0)).x) + 1;
+    float f1 = texture(ftex, vec2(0.0)).x + 1;
+    float f2 = 1 + texture(ftexArr[0], vec2(0.0)).x;
+    float f3 = texSample2D(g_Texture0, vec2(0.0)).x + 1;
+    bool c1 = true;
+    bool c2 = false;
+    int nt = c1 ? c2 ? 1 : 2 : 3;
+}
+)GLSL";
+    auto [smp_out, _smp_ch] =
+        RewriteShaderForMobile("shaders/effects/samplers.frag", sampler_glsl, 0);
+    CHECK(smp_out.find("return texture(s, vec2(0.0)).x + 1;") != std::string::npos);
+    CHECK(smp_out.find("int i1 = texture(itex, vec2(0.0)).x + 1;") != std::string::npos);
+    CHECK(smp_out.find("int i2 = 1 + texture(itex, vec2(0.0)).x;") != std::string::npos);
+    CHECK(smp_out.find("int i3 = min(texture(itex, vec2(0.0)).x, 2);") != std::string::npos);
+    CHECK(smp_out.find("int i4 = textureLod(itex3, vec3(0.0), 0.0).x + 1;") != std::string::npos);
+    CHECK(smp_out.find("int i5 = textureProj(itex, vec3(0.0, 0.0, 1.0)).x + 1;") !=
+          std::string::npos);
+    CHECK(smp_out.find("int i6 = texture(itexArr[0], vec2(0.0)).x + 1;") != std::string::npos);
+    CHECK(smp_out.find("int i7 = texture(swrap.tex, vec2(0.0)).x + 1;") != std::string::npos);
+    CHECK(smp_out.find("uint u1 = texture(utex, vec2(0.0)).x + 1u;") != std::string::npos);
+    CHECK(smp_out.find("int u2 = int(texture(utex, vec2(0.0)).x) + 1;") != std::string::npos);
+    CHECK(smp_out.find("float f1 = texture(ftex, vec2(0.0)).x + 1.0;") != std::string::npos);
+    CHECK(smp_out.find("float f2 = 1.0 + texture(ftexArr[0], vec2(0.0)).x;") != std::string::npos);
+    CHECK(smp_out.find("float f3 = texSample2D(g_Texture0, vec2(0.0)).x + 1.0;") !=
+          std::string::npos);
+    CHECK(smp_out.find("int nt = c1 ? c2 ? 1 : 2 : 3;") != std::string::npos);
+
     // Narrowed shine_cast / godrays_cast explicit-cast patch preserves int loop & array safety.
     std::string cast_src = R"GLSL(
 uniform sampler2D g_Texture0;

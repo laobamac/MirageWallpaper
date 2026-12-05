@@ -352,6 +352,15 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
         "int", "uint", "bool", "ivec2", "ivec3", "ivec4",
         "uvec2", "uvec3", "uvec4", "bvec2", "bvec3", "bvec4",
     };
+    static const std::unordered_set<std::string_view> kFloatSamplerTypes = {
+        "sampler2D", "sampler3D", "samplerCube", "sampler2DArray",
+        "sampler2DShadow", "samplerCubeShadow", "sampler2DArrayShadow",
+        "samplerExternalOES",
+    };
+    static const std::unordered_set<std::string_view> kIntSamplerTypes = {
+        "isampler2D", "isampler3D", "isamplerCube", "isampler2DArray",
+        "usampler2D", "usampler3D", "usamplerCube", "usampler2DArray",
+    };
 
     auto tokens = TokenizeShader(src);
     auto tok_sv = [&](size_t idx) -> std::string_view {
@@ -427,13 +436,15 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
     };
 
     auto is_decl_separator_keyword = [&](std::string_view id) -> bool {
-        return kFloatingTypes.contains(id) || kIntTypes.contains(id) || struct_types.contains(id) ||
+        return kFloatingTypes.contains(id) || kIntTypes.contains(id) ||
+               kFloatSamplerTypes.contains(id) || kIntSamplerTypes.contains(id) ||
+               struct_types.contains(id) ||
                id == "in" || id == "out" || id == "inout" || id == "const" || id == "uniform" ||
                id == "highp" || id == "mediump" || id == "lowp" || id == "flat" ||
                id == "smooth" || id == "noperspective" || id == "centroid" ||
                id == "invariant" || id == "precise" || id == "layout" ||
-               id == "sampler2D" || id == "sampler3D" || id == "samplerCube" ||
-               id == "isampler2D" || id == "usampler2D" || id == "sampler2DShadow";
+               id == "coherent" || id == "volatile" || id == "restrict" ||
+               id == "readonly" || id == "writeonly" || id == "buffer" || id == "shared";
     };
 
     auto record_post_brace_declarators = [&](size_t start_pos, std::string_view type_tag) -> size_t {
@@ -515,7 +526,9 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
         }
 
         bool is_value_type =
-            kFloatingTypes.contains(t) || kIntTypes.contains(t) || struct_types.contains(t);
+            kFloatingTypes.contains(t) || kIntTypes.contains(t) ||
+            kFloatSamplerTypes.contains(t) || kIntSamplerTypes.contains(t) ||
+            struct_types.contains(t);
         if (!is_value_type && t != "void") continue;
 
         // Support GLSL ES 3.00 type-bracket array declarations (`int[2] arr;`, `float[2] f();`).
@@ -566,7 +579,8 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
                         cur_is_array = true;
                     } else if (kFloatingTypes.contains(kt)) {
                         cur_float = true;
-                    } else if (kIntTypes.contains(kt) || struct_types.contains(kt)) {
+                    } else if (kIntTypes.contains(kt) || kFloatSamplerTypes.contains(kt) ||
+                               kIntSamplerTypes.contains(kt) || struct_types.contains(kt)) {
                         cur_float = false;
                     }
                 }
@@ -660,14 +674,45 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
         return it != replacements.end() && it->second.find('.') != std::string::npos;
     };
 
+    auto is_builtin_we_float_sampler = [](std::string_view name) -> bool {
+        if (!name.starts_with("g_Texture") || name.size() <= 9) return false;
+        for (size_t i = 9; i < name.size(); ++i) {
+            if (!IsDigitChar(name[i])) return false;
+        }
+        return true;
+    };
+
+    auto is_float_sampler_var = [&](std::string_view name) -> bool {
+        auto it = declared_types.find(name);
+        if (it != declared_types.end() && !it->second.empty()) {
+            for (auto decl_t : it->second) {
+                if (!kFloatSamplerTypes.contains(decl_t)) return false;
+            }
+            return true;
+        }
+        return is_builtin_we_float_sampler(name);
+    };
+
+    auto is_non_float_sampler_var = [&](std::string_view name) -> bool {
+        auto it = declared_types.find(name);
+        if (it == declared_types.end() || it->second.empty()) return false;
+        for (auto decl_t : it->second) {
+            if (!kFloatSamplerTypes.contains(decl_t)) return true;
+        }
+        return false;
+    };
+
     auto is_non_call_keyword = [](std::string_view sv) -> bool {
         return sv == "return" || sv == "if" || sv == "while" || sv == "for" ||
                sv == "switch" || sv == "case" || sv == "else";
     };
 
-    auto is_tex_sample_fn = [](std::string_view fn) -> bool {
-        return fn == "texSample2D" || fn == "texture2D" || fn == "texture" ||
-               fn == "textureLod" || fn == "textureProj";
+    auto is_legacy_float_tex_fn = [](std::string_view fn) -> bool {
+        return fn == "texSample2D" || fn == "texture2D";
+    };
+
+    auto is_generic_es3_tex_fn = [](std::string_view fn) -> bool {
+        return fn == "texture" || fn == "textureLod" || fn == "textureProj";
     };
 
     auto op_precedence = [](std::string_view op) -> int {
@@ -709,11 +754,47 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
         const decltype(is_float_lit_or_promoted)& fn_is_float_lit;
         const decltype(is_float_swizzle)& fn_is_float_swizzle;
         const decltype(is_non_call_keyword)& fn_is_non_call_kw;
-        const decltype(is_tex_sample_fn)& fn_is_tex_sample;
+        const decltype(is_legacy_float_tex_fn)& fn_is_legacy_tex;
+        const decltype(is_generic_es3_tex_fn)& fn_is_generic_tex;
+        const decltype(is_float_sampler_var)& fn_is_float_sampler;
+        const decltype(is_non_float_sampler_var)& fn_is_non_float_sampler;
 
         std::string_view sv(size_t code_idx) const {
             const Token& tk = tokens[code[code_idx]];
             return std::string_view(src).substr(tk.start, tk.length);
+        }
+
+        // Extracts the base identifier of the first argument of a sampler call (e.g. `tex` from
+        // `texture(tex, uv)` or `texture(texArr[i], uv)`). Returns empty if complex/member access.
+        std::string_view first_arg_base_ident(size_t open_p, size_t end_pos) const {
+            int pdep = 0;
+            int bdep = 0;
+            size_t lo = open_p + 1;
+            size_t hi = end_pos;
+            for (size_t k = open_p + 1; k < end_pos; ++k) {
+                std::string_view kt = sv(k);
+                if (kt == "(") ++pdep;
+                else if (kt == ")" && pdep > 0) --pdep;
+                else if (kt == "[") ++bdep;
+                else if (kt == "]" && bdep > 0) --bdep;
+                else if (kt == "," && pdep == 0 && bdep == 0) {
+                    hi = k;
+                    break;
+                }
+            }
+            while (lo + 1 < hi && sv(lo) == "(" && match_paren[lo] == hi - 1) {
+                ++lo;
+                --hi;
+            }
+            while (hi > lo && sv(hi - 1) == "]" &&
+                   match_bracket[hi - 1] != std::string::npos &&
+                   match_bracket[hi - 1] >= lo) {
+                hi = match_bracket[hi - 1];
+            }
+            if (hi == lo + 1 && tokens[code[lo]].kind == TokKind::Ident) {
+                return sv(lo);
+            }
+            return {};
         }
 
         bool ending_at_is_float(size_t end_pos, int depth) const {
@@ -764,7 +845,19 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
                     if (user_fn_returns.contains(fn)) {
                         return fn_is_user_float_fn(fn);
                     }
-                    if (fn_is_tex_sample(fn)) return true;
+                    if (fn_is_legacy_tex(fn)) {
+                        std::string_view sampler_id = first_arg_base_ident(open_p, end_pos);
+                        if (!sampler_id.empty() && fn_is_non_float_sampler(sampler_id)) {
+                            return false;
+                        }
+                        return true;
+                    }
+                    if (fn_is_generic_tex(fn)) {
+                        // GLSL ES 3.00 `texture`/`textureLod`/`textureProj` return `ivec4`/`uvec4`
+                        // for `isampler*`/`usampler*`; require positive proof of a float sampler.
+                        std::string_view sampler_id = first_arg_base_ident(open_p, end_pos);
+                        return !sampler_id.empty() && fn_is_float_sampler(sampler_id);
+                    }
                     if (kFloatCalls.contains(fn) && !kIntegerOverloads.contains(fn)) return true;
                     if (kIntegerOverloads.contains(fn)) {
                         int pdep = 1;
@@ -931,7 +1024,10 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
         is_float_lit_or_promoted,
         is_float_swizzle,
         is_non_call_keyword,
-        is_tex_sample_fn,
+        is_legacy_float_tex_fn,
+        is_generic_es3_tex_fn,
+        is_float_sampler_var,
+        is_non_float_sampler_var,
     };
 
     auto has_floating_type = [&](const std::vector<size_t>& arg_positions) -> bool {
@@ -1228,6 +1324,7 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
         auto find_ternary_branch_end = [&](size_t start_pos) -> size_t {
             int pdep = 0;
             int bdep = 0;
+            int qdep = 0;
             for (size_t k = start_pos; k < code.size(); ++k) {
                 std::string_view kt = tok_sv(code[k]);
                 if (kt == "(") ++pdep;
@@ -1238,9 +1335,15 @@ std::string NormalizeTokensForMobileGlslEs(const std::string& src) {
                 else if (kt == "]") {
                     if (bdep == 0) return k;
                     --bdep;
-                } else if (pdep == 0 && bdep == 0 &&
-                           (kt == ";" || kt == "," || kt == "}")) {
-                    return k;
+                } else if (pdep == 0 && bdep == 0) {
+                    if (kt == "?") {
+                        ++qdep;
+                    } else if (kt == ":") {
+                        if (qdep == 0) return k;
+                        --qdep;
+                    } else if (kt == ";" || kt == "," || kt == "}") {
+                        return k;
+                    }
                 }
             }
             return code.size();
