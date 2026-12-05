@@ -50,11 +50,48 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
         }
     }
 
+    private final class OutgoingTransferHandle: @unchecked Sendable {
+        let peerDeviceID: String
+        private let lock = NSLock()
+        private var cancelled = false
+        private var session: MirageSyncSession?
+
+        init(peerDeviceID: String) {
+            self.peerDeviceID = peerDeviceID
+        }
+
+        var isCancelled: Bool {
+            lock.withLock { cancelled }
+        }
+
+        func attach(session: MirageSyncSession) throws {
+            let shouldCancel = lock.withLock { () -> Bool in
+                if cancelled { return true }
+                self.session = session
+                return false
+            }
+            if shouldCancel {
+                session.cancel()
+                session.close()
+                throw MirageSyncError.cancelled
+            }
+        }
+
+        func cancel() {
+            let activeSession = lock.withLock { () -> MirageSyncSession? in
+                cancelled = true
+                return session
+            }
+            activeSession?.cancel()
+        }
+    }
+
     private let supportDir: URL
     private let metadataURL: URL
     private let keyURL: URL
     private let stagingDir: URL
     private let trustStore: MirageSyncFileTrustStore
+    private let resumeStore: MirageSyncResumeStore
     private let pairingGate = MirageSyncPairingGate()
 
     private let stateLock = NSLock()
@@ -71,6 +108,7 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
     private var pendingResolveServices: [String: NetService] = [:]
     private var resolvedByServiceName: [String: MirageSyncDiscoveredPeer] = [:]
     private var activeIncomingProgressIDs: [String: UUID] = [:]
+    private var activeOutgoingTransfers: [UUID: OutgoingTransferHandle] = [:]
     private var pairingTimer: Timer?
     private var activeQRToken: String?
     private var pathMonitor: NWPathMonitor?
@@ -89,6 +127,9 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
         stagingDir = supportDir.appending(path: "staging", directoryHint: .isDirectory)
         trustStore = MirageSyncFileTrustStore(
             fileURL: supportDir.appending(path: "trusted-peers.json", directoryHint: .notDirectory)
+        )
+        resumeStore = MirageSyncResumeStore(
+            fileURL: supportDir.appending(path: "pending-transfers.json", directoryHint: .notDirectory)
         )
         super.init()
         trustedPeers = trustStore.list()
@@ -225,9 +266,42 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
 
     func removeTrustedPeer(id: String) {
         try? trustStore.remove(deviceID: id)
+        server?.disconnectPeer(deviceID: id)
+        cancelOutgoingTransfers(forPeerDeviceID: id)
+        resumeStore.removePeer(peerID: id)
         DispatchQueue.main.async { [weak self] in
             self?.refreshTrustedPeersOnMain()
         }
+    }
+
+    func cancelOutgoingTransfer(id: UUID) {
+        let handle = stateLock.withLock { activeOutgoingTransfers[id] }
+        handle?.cancel()
+    }
+
+    private func cancelOutgoingTransfers(forPeerDeviceID deviceID: String) {
+        let handles = stateLock.withLock {
+            activeOutgoingTransfers.values.filter { $0.peerDeviceID == deviceID }
+        }
+        for handle in handles {
+            handle.cancel()
+        }
+    }
+
+    private func cancelAllOutgoingTransfers() {
+        let handles = stateLock.withLock {
+            Array(activeOutgoingTransfers.values)
+        }
+        for handle in handles {
+            handle.cancel()
+        }
+    }
+
+    private func isPeerStillTrusted(_ peer: MirageSyncPeerInfo) -> Bool {
+        guard let known = trustStore.find(deviceID: peer.deviceID) else {
+            return false
+        }
+        return MirageSyncCrypto.constantTimeEquals(known.fingerprintHex, peer.fingerprintHex)
     }
 
     // MARK: - Transfers
@@ -283,15 +357,31 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
             ? .workshop
             : .local
 
+        let handle = OutgoingTransferHandle(peerDeviceID: peer.deviceID)
+        stateLock.withLock {
+            activeOutgoingTransfers[progressID] = handle
+        }
+        MobileTransferProgressModel.shared.setCancelHandler(id: progressID) { [weak self] in
+            self?.cancelOutgoingTransfer(id: progressID)
+        }
+
         transferQueue.async { [weak self] in
             guard let self else { return }
             var tempExportDir: URL?
+            var resolvedTransferID: String?
             defer {
+                self.stateLock.withLock {
+                    _ = self.activeOutgoingTransfers.removeValue(forKey: progressID)
+                }
+                MobileTransferProgressModel.shared.setCancelHandler(id: progressID, handler: nil)
                 if let tempExportDir {
                     try? FileManager.default.removeItem(at: tempExportDir)
                 }
             }
             do {
+                if handle.isCancelled {
+                    throw MirageSyncError.cancelled
+                }
                 let identity = try self.loadOrCreateIdentity()
                 let sourceDirectory: URL
                 if wallpaper.isPreset && wallpaper.presetStatus == .resolved {
@@ -316,9 +406,10 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
                     dependencyID: "",
                     titleOverride: wallpaper.project.title
                 )
-                let offer = try MirageSyncManifestBuilder.build(
+                let builtOffer = try MirageSyncManifestBuilder.build(
                     directory: sourceDirectory,
                     metadata: metadata,
+                    isCancelled: { handle.isCancelled },
                     onProgress: { hashed, total, _ in
                         MobileTransferProgressModel.shared.updatePreparation(
                             id: progressID,
@@ -327,6 +418,15 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
                         )
                     }
                 )
+                let manifestFingerprint = MirageSyncCrypto.manifestFingerprint(for: builtOffer)
+                let peerKey = peer.deviceID.isEmpty ? "\(peer.host):\(peer.port)" : peer.deviceID
+                let transferID = self.resumeStore.resolveTransferID(
+                    peerID: peerKey,
+                    sourceKey: wallpaper.id,
+                    manifestFingerprint: manifestFingerprint
+                )
+                resolvedTransferID = transferID
+                let offer = builtOffer.withTransferID(transferID)
 
                 MobileTransferProgressModel.shared.waitForDevice(id: progressID)
                 let session = try MirageSyncClient.connect(
@@ -334,14 +434,17 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
                     port: peer.port,
                     local: identity,
                     auth: .trusted(expectedServerDeviceID: peer.deviceID.isEmpty ? nil : peer.deviceID),
-                    trustStore: self.trustStore
+                    trustStore: self.trustStore,
+                    isCancelled: { handle.isCancelled }
                 )
                 defer { session.close() }
+                try handle.attach(session: session)
 
                 try MirageSyncTransferEngine.sendDirectory(
                     session: session,
                     directory: sourceDirectory,
                     offer: offer,
+                    isCancelled: { handle.isCancelled },
                     onProgress: { sent, total, _ in
                         MobileTransferProgressModel.shared.updateUpload(
                             id: progressID,
@@ -350,11 +453,23 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
                         )
                     }
                 )
+                self.resumeStore.markCompleted(transferID: offer.transferID)
                 MobileTransferProgressModel.shared.complete(id: progressID)
                 if let completion {
                     Task { @MainActor in completion(.success(())) }
                 }
             } catch {
+                if let resolvedTransferID {
+                    if case MirageSyncError.cancelled = error {
+                        self.resumeStore.markAborted(transferID: resolvedTransferID)
+                    } else if case MirageSyncError.transferFailed(let code, _) = error,
+                              code == MirageSyncProtocol.ErrorCode.checksumMismatch.rawValue
+                                || code == MirageSyncProtocol.ErrorCode.userDeclined.rawValue
+                                || code == MirageSyncProtocol.ErrorCode.invalidManifest.rawValue
+                                || code == MirageSyncProtocol.ErrorCode.unsupportedType.rawValue {
+                        self.resumeStore.markAborted(transferID: resolvedTransferID)
+                    }
+                }
                 MobileTransferProgressModel.shared.fail(id: progressID, message: error.localizedDescription)
                 if let completion {
                     Task { @MainActor in completion(.failure(error)) }
@@ -442,6 +557,7 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
 
         stopBonjourOnMain()
 
+        cancelAllOutgoingTransfers()
         server?.stop()
         server = nil
 
@@ -723,6 +839,15 @@ extension MirageSyncService: MirageSyncReceiveDelegate {
         didReceiveOffer offer: MirageSyncTransferOffer,
         from sender: MirageSyncPeerInfo
     ) -> MirageSyncTransferAccept {
+        guard isPeerStillTrusted(sender) else {
+            return MirageSyncTransferAccept(
+                transferID: offer.transferID,
+                accepted: false,
+                reason: MirageSyncProtocol.ErrorCode.authFailed.rawValue,
+                conflictPolicy: .replace,
+                resume: []
+            )
+        }
         guard MirageSyncProtocol.isSupportedWallpaperType(offer.type) else {
             return MirageSyncTransferAccept(
                 transferID: offer.transferID,
@@ -776,6 +901,12 @@ extension MirageSyncService: MirageSyncReceiveDelegate {
             activeIncomingProgressIDs.removeValue(forKey: offer.transferID)
         }
         do {
+            guard isPeerStillTrusted(sender) else {
+                throw MirageSyncError.authRejected(
+                    status: MirageSyncProtocol.AuthStatus.failed.rawValue,
+                    message: L("该设备已从信任列表中移除。")
+                )
+            }
             let request = MirageSyncIngestRequest(
                 workshopID: offer.wallpaperID,
                 sourceKind: MirageSyncProtocol.SourceKind(wireValue: offer.sourceKind),
@@ -786,7 +917,15 @@ extension MirageSyncService: MirageSyncReceiveDelegate {
                 managedWorkshopDir: WallpaperLibrary.shared.managedWorkshopDirectory,
                 importedDir: WallpaperLibrary.shared.importedDirectory,
                 stagedDir: stagedDir,
-                request: request
+                request: request,
+                verifyLoadable: { stagedURL in
+                    let loaded = WEWallpaper.load(from: stagedURL)
+                    guard loaded.isValid,
+                          loaded.kind != .unsupported,
+                          MirageSyncManifestBuilder.isRegularFileWithoutSymlink(loaded.resolvedEntryURL.path) else {
+                        throw MirageSyncError.invalidManifest(L("接收的壁纸清单无法被壁纸库加载。"))
+                    }
+                }
             )
             if !result.skipped {
                 WallpaperLibrary.shared.recordAdded(

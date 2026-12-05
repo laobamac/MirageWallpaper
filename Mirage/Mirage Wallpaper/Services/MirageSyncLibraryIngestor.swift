@@ -32,7 +32,8 @@ enum MirageSyncLibraryIngestor {
         managedWorkshopDir: URL,
         importedDir: URL,
         stagedDir: URL,
-        request: MirageSyncIngestRequest
+        request: MirageSyncIngestRequest,
+        verifyLoadable: ((URL) throws -> Void)? = nil
     ) throws -> MirageSyncIngestResult {
         guard MirageSyncManifestBuilder.isPlainDirectory(stagedDir.path) else {
             throw MirageSyncError.io("Staged wallpaper directory missing or is a symlink")
@@ -40,6 +41,7 @@ enum MirageSyncLibraryIngestor {
 
         // Re-verify tree integrity (no symlinks, safe paths, valid project.json & entry).
         let validated = try validateTree(at: stagedDir, titleFallback: request.titleFallback)
+        try verifyLoadable?(stagedDir)
         let fm = FileManager.default
 
         let useWorkshop = request.sourceKind == .workshop
@@ -129,8 +131,20 @@ enum MirageSyncLibraryIngestor {
             if MirageSyncManifestBuilder.isSymbolicLink(child.path) { continue }
             let modified = (try? child.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
                 ?? .distantPast
+            let name = child.lastPathComponent
+            if name.hasSuffix(".meta.json") {
+                let stem = String(name.dropLast(".meta.json".count))
+                let pairedDir = stagingRoot.appending(path: stem, directoryHint: .isDirectory)
+                if !FileManager.default.fileExists(atPath: pairedDir.path)
+                    || now.timeIntervalSince(modified) > staleStageMaxAge {
+                    try? FileManager.default.removeItem(at: child)
+                }
+                continue
+            }
             if now.timeIntervalSince(modified) > staleStageMaxAge {
                 try? FileManager.default.removeItem(at: child)
+                let sidecar = stagingRoot.appending(path: "\(name).meta.json", directoryHint: .notDirectory)
+                try? FileManager.default.removeItem(at: sidecar)
             }
         }
     }

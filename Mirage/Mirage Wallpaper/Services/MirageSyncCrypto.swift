@@ -96,13 +96,15 @@ enum MirageSyncCrypto {
         clientNonce: Data,
         serverNonce: Data,
         rawClientHello: Data,
-        rawServerHello: Data
+        rawServerHello: Data,
+        extraTranscript: Data = Data()
     ) -> SessionKeys {
         let salt = sha256(Data("MirageSync-v1-salt".utf8), clientNonce, serverNonce)
         let helloTranscript = sha256(
             Data("MirageSync-v1-hello".utf8),
             rawClientHello,
-            rawServerHello
+            rawServerHello,
+            extraTranscript
         )
         let c2sKey = hkdfSHA256(
             ikm: sharedSecret,
@@ -197,6 +199,44 @@ enum MirageSyncCrypto {
             + authBinding
             + Data(serverFingerprintHex.lowercased().utf8)
         return Data(HMAC<SHA256>.authenticationCode(for: message, using: SymmetricKey(data: pairingKey)))
+    }
+
+    static func manifestFingerprint(for offer: MirageSyncTransferOffer) -> String {
+        var hasher = SHA256()
+
+        func updateLengthPrefixed(_ data: Data) {
+            var count = UInt64(data.count).bigEndian
+            withUnsafeBytes(of: &count) { hasher.update(data: $0) }
+            hasher.update(data: data)
+        }
+
+        func updateString(_ value: String) {
+            updateLengthPrefixed(Data(value.utf8))
+        }
+
+        func updateUInt64(_ value: UInt64) {
+            var be = value.bigEndian
+            withUnsafeBytes(of: &be) { hasher.update(data: $0) }
+        }
+
+        updateString("MirageSync-v1-manifest-fp")
+        updateString(offer.sourceKind)
+        updateString(offer.wallpaperID)
+        updateString(offer.type)
+        updateString(offer.title)
+        updateString(offer.contentRating)
+        updateString(offer.description)
+        hasher.update(data: Data([offer.baked ? 1 : 0]))
+        updateString(offer.dependencyID)
+        updateUInt64(offer.totalBytes)
+        updateUInt64(UInt64(offer.files.count))
+        for entry in offer.files {
+            updateUInt64(UInt64(bitPattern: Int64(entry.index)))
+            updateString(entry.path)
+            updateUInt64(entry.size)
+            updateString(entry.sha256.lowercased())
+        }
+        return hexEncode(Data(hasher.finalize()))
     }
 
     // MARK: - Utilities

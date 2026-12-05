@@ -51,9 +51,11 @@ enum MirageSyncManifestBuilder {
             throw MirageSyncError.invalidManifest("project.json size out of bounds")
         }
         let project = try parseProjectJSON(projectData)
-        let type = (MirageSyncProtocol.nonNullString(project["type"]) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
+        if let dep = project["dependency"], !(dep is NSNull),
+           project["preset"] is [String: Any] {
+            throw MirageSyncError.invalidManifest("Unmaterialized preset wallpaper cannot be transferred directly")
+        }
+        let type = (MirageSyncProtocol.nonNullString(project["type"]) ?? "").lowercased()
         guard MirageSyncProtocol.isSupportedWallpaperType(type) else {
             throw MirageSyncError.invalidManifest("Unsupported wallpaper type: \(type)")
         }
@@ -126,11 +128,11 @@ enum MirageSyncManifestBuilder {
 
     static func parseProjectJSON(_ data: Data) throws -> [String: Any] {
         let slice = data.starts(with: [0xEF, 0xBB, 0xBF]) ? Data(data.dropFirst(3)) : data
-        if let direct = try? JSONSerialization.jsonObject(with: slice, options: [.json5Allowed]) as? [String: Any] {
-            return direct
-        }
         guard String(data: slice, encoding: .utf8) != nil else {
             throw MirageSyncError.invalidManifest("project.json is not valid UTF-8")
+        }
+        if let direct = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any] {
+            return direct
         }
         throw MirageSyncError.invalidManifest("project.json is not a valid JSON object")
     }
@@ -208,16 +210,45 @@ enum MirageSyncManifestBuilder {
         project: [String: Any],
         type: String
     ) throws {
-        let fallback = type == "scene" ? "scene.json" : type == "web" ? "index.html" : ""
-        var relative = (MirageSyncProtocol.nonNullString(project["file"]) ?? fallback)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "\\", with: "/")
+        guard let rawFile = MirageSyncProtocol.nonNullString(project["file"]),
+              !rawFile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw MirageSyncError.invalidManifest("project.json missing required file entry")
+        }
+        guard !rawFile.contains("\0"),
+              !rawFile.contains("\\"),
+              !rawFile.hasPrefix("/"),
+              !rawFile.hasSuffix("/"),
+              !rawFile.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }),
+              PathContainment.isContained(rawFile, in: directory) else {
+            throw MirageSyncError.invalidManifest("Unsafe project.json file entry: \(rawFile)")
+        }
+
+        if let rawPreview = project["preview"], !(rawPreview is NSNull) {
+            guard let preview = rawPreview as? String else {
+                throw MirageSyncError.invalidManifest("Invalid preview field in project.json")
+            }
+            if !preview.isEmpty {
+                guard !preview.contains("\0"),
+                      !preview.contains("\\"),
+                      !preview.hasPrefix("/"),
+                      !preview.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }),
+                      PathContainment.isContained(preview, in: directory) else {
+                    throw MirageSyncError.invalidManifest("Unsafe project.json preview entry: \(preview)")
+                }
+                var normalizedPreview = preview
+                while normalizedPreview.hasPrefix("./") {
+                    normalizedPreview.removeFirst(2)
+                }
+                if !normalizedPreview.isEmpty {
+                    _ = try resolveContainedNoLinks(root: directory, relativePath: normalizedPreview)
+                }
+            }
+        }
+
+        var relative = rawFile
         while relative.hasPrefix("./") {
             relative.removeFirst(2)
         }
-        if relative.isEmpty { relative = fallback }
-        let candidate = try resolveContainedNoLinks(root: directory, relativePath: relative)
-        if isRegularFileWithoutSymlink(candidate.path) { return }
         if type == "scene" {
             let pkgRelative = ((relative as NSString).deletingPathExtension) + ".pkg"
             let pkgCandidate = try resolveContainedNoLinks(root: directory, relativePath: pkgRelative)
@@ -227,7 +258,9 @@ enum MirageSyncManifestBuilder {
                 if isRegularFileWithoutSymlink(fallbackPkg.path) { return }
             }
         }
-        throw MirageSyncError.invalidManifest("Wallpaper entry file missing: \(relative)")
+        let candidate = try resolveContainedNoLinks(root: directory, relativePath: relative)
+        if isRegularFileWithoutSymlink(candidate.path) { return }
+        throw MirageSyncError.invalidManifest("Wallpaper entry file missing: \(rawFile)")
     }
 
     private static func collectFiles(

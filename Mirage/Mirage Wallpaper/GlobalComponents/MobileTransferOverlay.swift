@@ -63,18 +63,34 @@ struct MobileTransferOverlay: View {
                     .tint(progressColor(for: job.phase))
             }
 
-            Button {
-                // Hides only the progress card; the socket transfer continues.
-                model.dismiss(id: job.id)
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
+            HStack(spacing: 4) {
+                if isActive(job.phase) && model.canCancel(id: job.id) {
+                    Button {
+                        model.cancel(id: job.id)
+                    } label: {
+                        Image(systemName: "stop.circle")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(L("取消传输"))
+                }
+
+                Button {
+                    // Hides only the progress card; the socket transfer continues.
+                    model.dismiss(id: job.id)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("关闭")
             }
-            .buttonStyle(.plain)
-            .help("关闭")
         }
         .padding(.horizontal, 15)
         .padding(.vertical, 12)

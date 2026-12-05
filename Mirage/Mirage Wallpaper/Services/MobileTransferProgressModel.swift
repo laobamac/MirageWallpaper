@@ -38,8 +38,10 @@ final class MobileTransferProgressModel: ObservableObject {
     }
 
     @Published private(set) var jobs: [Job] = []
+    @Published private(set) var cancellableJobIDs: Set<UUID> = []
 
     private var removalTasks: [UUID: DispatchWorkItem] = [:]
+    private var cancelHandlers: [UUID: @Sendable () -> Void] = [:]
 
     private init() {}
 
@@ -130,10 +132,38 @@ final class MobileTransferProgressModel: ObservableObject {
         update(id: id, phase: .receiving, progress: fraction)
     }
 
+    func setCancelHandler(id: UUID, handler: (@Sendable () -> Void)?) {
+        updateOnMain { [weak self] in
+            guard let self else { return }
+            if let handler, self.jobs.contains(where: { $0.id == id }) {
+                self.cancelHandlers[id] = handler
+                self.cancellableJobIDs.insert(id)
+            } else {
+                self.cancelHandlers.removeValue(forKey: id)
+                self.cancellableJobIDs.remove(id)
+            }
+        }
+    }
+
+    func canCancel(id: UUID) -> Bool {
+        cancellableJobIDs.contains(id)
+    }
+
+    func cancel(id: UUID) {
+        updateOnMain { [weak self] in
+            guard let self else { return }
+            let handler = self.cancelHandlers.removeValue(forKey: id)
+            self.cancellableJobIDs.remove(id)
+            handler?()
+        }
+    }
+
     func complete(id: UUID) {
         updateOnMain { [weak self] in
             guard let self,
                   let index = self.jobs.firstIndex(where: { $0.id == id }) else { return }
+            self.cancelHandlers.removeValue(forKey: id)
+            self.cancellableJobIDs.remove(id)
             self.jobs[index].phase = .completed
             self.jobs[index].progress = 1
             self.scheduleRemoval(id: id, after: 3)
@@ -146,6 +176,8 @@ final class MobileTransferProgressModel: ObservableObject {
                   let index = self.jobs.firstIndex(where: { $0.id == id }) else { return }
             self.removalTasks[id]?.cancel()
             self.removalTasks[id] = nil
+            self.cancelHandlers.removeValue(forKey: id)
+            self.cancellableJobIDs.remove(id)
             self.jobs[index].phase = .failed(message)
         }
     }
@@ -188,6 +220,8 @@ final class MobileTransferProgressModel: ObservableObject {
     private func remove(id: UUID) {
         removalTasks[id]?.cancel()
         removalTasks[id] = nil
+        cancelHandlers.removeValue(forKey: id)
+        cancellableJobIDs.remove(id)
         jobs.removeAll { $0.id == id }
     }
 

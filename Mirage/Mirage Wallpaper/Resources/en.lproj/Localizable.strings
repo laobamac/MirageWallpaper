@@ -1532,3 +1532,7 @@
 "请输入有效的地址与端口（如 192.168.1.25:7895）" = "Enter a valid address and port (e.g. 192.168.1.25:7895)";
 "无法解析目标地址 %@：%@" = "Unable to resolve %@: %@";
 "对方设备密钥已变更，请移除旧信任记录后重新配对。" = "The peer device's identity key has changed; remove the old trust record and pair again.";
+"等待对端响应超时" = "Timed out waiting for peer response";
+"接收的壁纸清单无法被壁纸库加载。" = "The received wallpaper manifest could not be loaded by the library.";
+"该设备已从信任列表中移除。" = "This device has been removed from the trusted list.";
+"取消传输" = "Cancel Transfer";

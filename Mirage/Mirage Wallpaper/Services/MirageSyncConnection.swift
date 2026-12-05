@@ -69,31 +69,42 @@ enum MirageSyncClient {
         auth: MirageSyncClientAuthConfig,
         trustStore: MirageSyncTrustStoreProtocol,
         connectTimeoutSeconds: TimeInterval = 10,
-        handshakeTimeoutSeconds: TimeInterval = 15
+        handshakeTimeoutSeconds: TimeInterval = 15,
+        isCancelled: () -> Bool = { false }
     ) throws -> MirageSyncSession {
+        if isCancelled() || Task.isCancelled {
+            throw MirageSyncError.cancelled
+        }
         let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, port > 0 else {
             throw MirageSyncError.io(L("请输入有效的地址与端口（如 192.168.1.25:7895）"))
         }
-        let socket = try dialTCP(host: trimmed, port: port, timeoutSeconds: connectTimeoutSeconds)
-        do {
-            return try MirageSyncHandshake.handshakeAsClient(
-                socket: socket,
-                local: local,
-                auth: auth,
-                trustStore: trustStore,
-                remoteHost: trimmed,
-                remotePort: port,
-                timeoutSeconds: handshakeTimeoutSeconds
-            )
-        } catch {
-            Darwin.shutdown(socket, SHUT_RDWR)
-            Darwin.close(socket)
-            throw error
-        }
+        let socket = try dialTCP(
+            host: trimmed,
+            port: port,
+            timeoutSeconds: connectTimeoutSeconds,
+            isCancelled: isCancelled
+        )
+        let transport = MirageSyncTransport(socket: socket)
+        return try MirageSyncHandshake.handshakeAsClient(
+            socket: socket,
+            transport: transport,
+            local: local,
+            auth: auth,
+            trustStore: trustStore,
+            remoteHost: trimmed,
+            remotePort: port,
+            timeoutSeconds: handshakeTimeoutSeconds,
+            isCancelled: isCancelled
+        )
     }
 
-    private static func dialTCP(host: String, port: UInt16, timeoutSeconds: TimeInterval) throws -> Int32 {
+    private static func dialTCP(
+        host: String,
+        port: UInt16,
+        timeoutSeconds: TimeInterval,
+        isCancelled: () -> Bool
+    ) throws -> Int32 {
         var hints = addrinfo()
         hints.ai_family = AF_UNSPEC
         hints.ai_socktype = SOCK_STREAM
@@ -110,6 +121,9 @@ enum MirageSyncClient {
         var current: UnsafeMutablePointer<addrinfo>? = first
         while let info = current {
             defer { current = info.pointee.ai_next }
+            if isCancelled() || Task.isCancelled {
+                throw MirageSyncError.cancelled
+            }
             let fd = Darwin.socket(info.pointee.ai_family, info.pointee.ai_socktype, info.pointee.ai_protocol)
             if fd < 0 {
                 lastError = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
@@ -127,10 +141,29 @@ enum MirageSyncClient {
                 return fd
             }
             if errno == EINPROGRESS {
-                var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
-                let pollMs = Int32(clamping: Int64(max(100, timeoutSeconds * 1000)))
-                let pollRc = Darwin.poll(&pfd, 1, pollMs)
-                if pollRc > 0 {
+                let deadline = ProcessInfo.processInfo.systemUptime + max(0.1, timeoutSeconds)
+                while true {
+                    if isCancelled() || Task.isCancelled {
+                        Darwin.close(fd)
+                        throw MirageSyncError.cancelled
+                    }
+                    let remaining = deadline - ProcessInfo.processInfo.systemUptime
+                    if remaining <= 0 {
+                        lastError = POSIXError(.ETIMEDOUT)
+                        break
+                    }
+                    let sliceMs = Int32(clamping: Int64(ceil(min(0.1, remaining) * 1000)))
+                    var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                    let pollRc = Darwin.poll(&pfd, 1, max(1, sliceMs))
+                    if pollRc < 0 {
+                        let code = errno
+                        if code == EINTR { continue }
+                        lastError = POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+                        break
+                    }
+                    if pollRc == 0 {
+                        continue
+                    }
                     var soErr: Int32 = 0
                     var soLen = socklen_t(MemoryLayout<Int32>.size)
                     if getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &soLen) == 0, soErr == 0 {
@@ -138,10 +171,7 @@ enum MirageSyncClient {
                         return fd
                     }
                     lastError = POSIXError(POSIXErrorCode(rawValue: soErr) ?? .ECONNREFUSED)
-                } else {
-                    lastError = POSIXError(
-                        pollRc == 0 ? .ETIMEDOUT : (POSIXErrorCode(rawValue: errno) ?? .EIO)
-                    )
+                    break
                 }
             } else {
                 lastError = POSIXError(POSIXErrorCode(rawValue: errno) ?? .ECONNREFUSED)
@@ -187,6 +217,8 @@ final class MirageSyncServer: @unchecked Sendable {
     private let stagingRoot: URL
     private let delegate: MirageSyncReceiveDelegate
     private let handlers: Handlers
+    private let sessionIdleTimeout: TimeInterval
+    private let transferTimeouts: MirageSyncTransferEngine.Timeouts
 
     private let queue = DispatchQueue(label: "cn.laobamac.Mirage.peer-sync-server")
     private let clientQueue = DispatchQueue(
@@ -195,12 +227,13 @@ final class MirageSyncServer: @unchecked Sendable {
         attributes: .concurrent
     )
     private let stateLock = NSLock()
+    private let sessionLock = NSLock()
     private var running = false
     private var boundPortValue: UInt16 = 0
 
     private var listenerFD: Int32 = -1
     private var listenerSource: DispatchSourceRead?
-    private var activeRawSockets = Set<Int32>()
+    private var activeTransports: [Int32: MirageSyncTransport] = [:]
     private var activeSessions: [Int32: MirageSyncSession] = [:]
 
     var boundPort: UInt16 {
@@ -217,7 +250,9 @@ final class MirageSyncServer: @unchecked Sendable {
         pairingGate: MirageSyncPairingGate,
         stagingRoot: URL,
         delegate: MirageSyncReceiveDelegate,
-        handlers: Handlers = Handlers()
+        handlers: Handlers = Handlers(),
+        sessionIdleTimeout: TimeInterval = 300,
+        transferTimeouts: MirageSyncTransferEngine.Timeouts = .default
     ) {
         self.identity = identity
         self.trustStore = trustStore
@@ -225,6 +260,8 @@ final class MirageSyncServer: @unchecked Sendable {
         self.stagingRoot = stagingRoot
         self.delegate = delegate
         self.handlers = handlers
+        self.sessionIdleTimeout = sessionIdleTimeout
+        self.transferTimeouts = transferTimeouts
     }
 
     deinit {
@@ -289,28 +326,53 @@ final class MirageSyncServer: @unchecked Sendable {
     }
 
     func stop() {
-        queue.sync {
+        let (transports, sessions): ([MirageSyncTransport], [MirageSyncSession]) = queue.sync {
             let wasRunning = stateLock.withLock { () -> Bool in
                 let prev = running
                 running = false
                 boundPortValue = 0
                 return prev
             }
-            guard wasRunning || listenerFD >= 0 else { return }
-            listenerSource?.cancel()
-            listenerSource = nil
-            listenerFD = -1
+            if wasRunning || listenerFD >= 0 {
+                listenerSource?.cancel()
+                listenerSource = nil
+                listenerFD = -1
+            }
+            return sessionLock.withLock {
+                let t = Array(activeTransports.values)
+                let s = Array(activeSessions.values)
+                activeTransports.removeAll()
+                activeSessions.removeAll()
+                return (t, s)
+            }
+        }
+        for session in sessions {
+            session.close()
+        }
+        for transport in transports {
+            transport.close()
+        }
+    }
 
-            let sessions = Array(activeSessions.values)
-            activeSessions.removeAll()
-            let rawFDs = activeRawSockets
-            activeRawSockets.removeAll()
-            for session in sessions {
-                session.close()
+    func isPeerStillTrusted(_ peer: MirageSyncPeerInfo) -> Bool {
+        guard let known = trustStore.find(deviceID: peer.deviceID) else {
+            return false
+        }
+        return MirageSyncCrypto.constantTimeEquals(known.fingerprintHex, peer.fingerprintHex)
+    }
+
+    func disconnectPeer(deviceID: String) {
+        let matching: [MirageSyncSession] = sessionLock.withLock {
+            var found: [MirageSyncSession] = []
+            for (fd, session) in activeSessions where session.remotePeer.deviceID == deviceID {
+                found.append(session)
+                activeSessions.removeValue(forKey: fd)
+                activeTransports.removeValue(forKey: fd)
             }
-            for fd in rawFDs where !sessions.contains(where: { $0.socket == fd }) {
-                Darwin.shutdown(fd, SHUT_RDWR)
-            }
+            return found
+        }
+        for session in matching {
+            session.close()
         }
     }
 
@@ -335,11 +397,6 @@ final class MirageSyncServer: @unchecked Sendable {
                 handlers.onEvent?("Rejected locked-out peer: \(remoteIP)")
                 continue
             }
-            if activeRawSockets.count >= Self.maxConcurrentClients {
-                Darwin.close(client)
-                handlers.onEvent?("Rejected connection over concurrency cap from \(remoteIP)")
-                continue
-            }
 
             MirageSyncClient.configureConnectedSocket(client)
             let flags = fcntl(client, F_GETFL, 0)
@@ -347,47 +404,70 @@ final class MirageSyncServer: @unchecked Sendable {
                 _ = fcntl(client, F_SETFL, flags & ~O_NONBLOCK)
             }
 
-            activeRawSockets.insert(client)
+            let transport = MirageSyncTransport(socket: client)
+            let accepted = sessionLock.withLock { () -> Bool in
+                guard isRunning, activeTransports.count < Self.maxConcurrentClients else {
+                    return false
+                }
+                activeTransports[client] = transport
+                return true
+            }
+            guard accepted else {
+                transport.close()
+                handlers.onEvent?("Rejected connection over concurrency cap from \(remoteIP)")
+                continue
+            }
+
             clientQueue.async { [weak self] in
-                self?.handleClient(fd: client, remoteIP: remoteIP)
+                self?.handleClient(fd: client, transport: transport, remoteIP: remoteIP)
             }
         }
     }
 
-    private func handleClient(fd: Int32, remoteIP: String) {
+    private func handleClient(fd: Int32, transport: MirageSyncTransport, remoteIP: String) {
         var session: MirageSyncSession?
         defer {
-            queue.sync {
-                activeRawSockets.remove(fd)
+            sessionLock.withLock {
+                activeTransports.removeValue(forKey: fd)
                 activeSessions.removeValue(forKey: fd)
             }
             if let session {
                 session.close()
             } else {
-                Darwin.shutdown(fd, SHUT_RDWR)
-                Darwin.close(fd)
+                transport.close()
             }
         }
 
         do {
             let established = try MirageSyncHandshake.handshakeAsServer(
                 socket: fd,
+                transport: transport,
                 remoteIP: remoteIP,
                 local: identity,
                 trustStore: trustStore,
-                gate: pairingGate
+                gate: pairingGate,
+                isCancelled: { [weak self] in !(self?.isRunning ?? false) }
             )
             session = established
-            queue.sync {
-                if isRunning {
-                    activeSessions[fd] = established
-                }
+            let registered = sessionLock.withLock { () -> Bool in
+                guard isRunning else { return false }
+                activeSessions[fd] = established
+                return true
+            }
+            guard registered, isPeerStillTrusted(established.remotePeer) else {
+                established.close()
+                return
             }
             handlers.onPeerConnected?(established.remotePeer, established.safetyCode)
 
-            let transport = established.transport
-            while isRunning, !established.isClosed {
-                let frame = try transport.readFrame()
+            while isRunning, !established.isClosed, isPeerStillTrusted(established.remotePeer) {
+                let frame = try transport.readFrame(
+                    idleTimeout: sessionIdleTimeout,
+                    isCancelled: { [weak self] in
+                        guard let self, self.isRunning, !established.isClosed else { return true }
+                        return !self.isPeerStillTrusted(established.remotePeer)
+                    }
+                )
                 switch frame.type {
                 case .ping:
                     MirageSyncTransferEngine.replyPong(
@@ -396,23 +476,50 @@ final class MirageSyncServer: @unchecked Sendable {
                     )
 
                 case .transferOffer:
-                    let offer = try MirageSyncTransferOffer(dictionary: try frame.jsonDictionary())
+                    let offerDict = try frame.jsonDictionary()
+                    guard isPeerStillTrusted(established.remotePeer) else {
+                        let offerID = MirageSyncProtocol.nonNullString(offerDict["transferId"]) ?? ""
+                        let reject = MirageSyncTransferAccept(
+                            transferID: offerID,
+                            accepted: false,
+                            reason: MirageSyncProtocol.ErrorCode.authFailed.rawValue,
+                            conflictPolicy: .replace,
+                            resume: []
+                        )
+                        try? transport.writeJSON(
+                            type: .transferAccept,
+                            object: reject.dictionaryRepresentation,
+                            idleTimeout: 2
+                        )
+                        return
+                    }
+                    let offer = try MirageSyncTransferOffer(dictionary: offerDict)
                     try MirageSyncTransferEngine.receiveTransfer(
                         session: established,
                         offer: offer,
                         stagingRoot: stagingRoot,
                         delegate: delegate,
-                        isCancelled: { [weak self] in !(self?.isRunning ?? false) },
+                        isAuthorized: { [weak self] in
+                            self?.isPeerStillTrusted(established.remotePeer) ?? false
+                        },
+                        isCancelled: { [weak self] in
+                            !(self?.isRunning ?? false) || established.isClosed
+                        },
+                        timeouts: transferTimeouts,
                         onProgress: { [weak self] received, total, path in
                             self?.handlers.onTransferProgress?(offer.transferID, received, total, path)
                         }
                     )
 
                 default:
-                    try transport.writeJSON(type: .error, object: [
-                        "code": MirageSyncProtocol.ErrorCode.protocolError.rawValue,
-                        "message": "Unexpected frame 0x\(String(frame.rawType, radix: 16))",
-                    ])
+                    try transport.writeJSON(
+                        type: .error,
+                        object: [
+                            "code": MirageSyncProtocol.ErrorCode.protocolError.rawValue,
+                            "message": "Unexpected frame 0x\(String(frame.rawType, radix: 16))",
+                        ],
+                        idleTimeout: 2
+                    )
                 }
             }
         } catch {

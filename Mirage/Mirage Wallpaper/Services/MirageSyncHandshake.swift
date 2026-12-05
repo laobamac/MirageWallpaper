@@ -76,9 +76,6 @@ final class MirageSyncSession: @unchecked Sendable {
     let safetyCode: String
     let initiatedByLocal: Bool
 
-    private let closeLock = NSLock()
-    private var closed = false
-
     init(
         socket: Int32,
         transport: MirageSyncTransport,
@@ -96,22 +93,19 @@ final class MirageSyncSession: @unchecked Sendable {
     }
 
     deinit {
-        close()
+        transport.close()
     }
 
     var isClosed: Bool {
-        closeLock.withLock { closed }
+        transport.isClosed
+    }
+
+    func cancel() {
+        transport.interrupt()
     }
 
     func close() {
-        let shouldClose = closeLock.withLock { () -> Bool in
-            guard !closed else { return false }
-            closed = true
-            return true
-        }
-        guard shouldClose else { return }
-        Darwin.shutdown(socket, SHUT_RDWR)
-        Darwin.close(socket)
+        transport.close()
     }
 }
 
@@ -122,382 +116,837 @@ enum MirageSyncHandshake {
 
     static func handshakeAsClient(
         socket: Int32,
+        transport existingTransport: MirageSyncTransport? = nil,
         local: MirageSyncLocalIdentity,
         auth: MirageSyncClientAuthConfig,
         trustStore: MirageSyncTrustStoreProtocol,
         remoteHost: String = "",
         remotePort: UInt16 = 0,
-        timeoutSeconds: TimeInterval = 15
+        timeoutSeconds: TimeInterval = 15,
+        isCancelled: () -> Bool = { false }
     ) throws -> MirageSyncSession {
-        let transport = MirageSyncTransport(socket: socket)
-        try transport.setReadTimeout(seconds: timeoutSeconds)
-        try transport.exchangeMagic()
+        let transport = existingTransport ?? MirageSyncTransport(socket: socket)
+        do {
+            let deadline = ProcessInfo.processInfo.systemUptime + timeoutSeconds
 
-        let clientEph = MirageSyncCrypto.generateEphemeralKey()
-        let clientNonce = MirageSyncCrypto.randomBytes(nonceBytes)
-        let clientHelloDict: [String: Any] = [
-            "version": MirageSyncProtocol.version,
-            "ephemeralPub": clientEph.publicKey.x963Representation.base64EncodedString(),
-            "clientNonce": clientNonce.base64EncodedString(),
-        ]
-        let rawClientHello = try JSONSerialization.data(withJSONObject: clientHelloDict)
-        try transport.writePlainFrame(type: .clientHello, payload: rawClientHello)
+            if auth.mode == .qr {
+                guard let token = auth.secret, (16...128).contains(token.count) else {
+                    throw MirageSyncError.authRejected(
+                        status: MirageSyncProtocol.AuthStatus.failed.rawValue,
+                        message: L("缺少配对密钥")
+                    )
+                }
+                guard let expectedFP = auth.expectedServerFingerprint,
+                      MirageSyncProtocol.isLowercaseHexSHA256(expectedFP) else {
+                    throw MirageSyncError.authRejected(
+                        status: MirageSyncProtocol.AuthStatus.failed.rawValue,
+                        message: L("对端设备公钥指纹不匹配")
+                    )
+                }
+            } else if auth.mode == .pin {
+                guard let secret = auth.secret, !secret.isEmpty else {
+                    throw MirageSyncError.authRejected(
+                        status: MirageSyncProtocol.AuthStatus.failed.rawValue,
+                        message: L("缺少配对密钥")
+                    )
+                }
+            }
 
-        let serverHelloFrame = try transport.readPlainFrame(maximum: MirageSyncProtocol.maxHandshakeFrame)
-        guard serverHelloFrame.type == .serverHello else {
-            throw MirageSyncError.protocolError("Expected SERVER_HELLO frame")
-        }
-        let serverHello = try serverHelloFrame.jsonDictionary()
-        guard MirageSyncProtocol.int64Value(serverHello["version"]) == Int64(MirageSyncProtocol.version) else {
-            throw MirageSyncError.authRejected(
-                status: MirageSyncProtocol.AuthStatus.versionMismatch.rawValue,
-                message: ""
+            try transport.exchangeMagic(deadline: deadline, isCancelled: isCancelled)
+
+            let keys: MirageSyncCrypto.SessionKeys
+            let qrPairingKey: Data?
+
+            if auth.mode == .pin {
+                guard let secret = auth.secret, !secret.isEmpty else {
+                    throw MirageSyncError.authRejected(
+                        status: MirageSyncProtocol.AuthStatus.failed.rawValue,
+                        message: L("缺少配对密钥")
+                    )
+                }
+                let w = try MirageSyncSPAKE2.derivePasswordScalar(pin: secret)
+                let x = MirageSyncSPAKE2.randomNonZeroScalar()
+                let pA = MirageSyncSPAKE2.makeClientShare(x: x, w: w)
+                let clientNonce = MirageSyncCrypto.randomBytes(nonceBytes)
+                let clientHelloDict: [String: Any] = [
+                    "version": MirageSyncProtocol.version,
+                    "kex": MirageSyncProtocol.KeyExchangeMode.spake2P256.rawValue,
+                    "pakePub": pA.base64EncodedString(),
+                    "clientNonce": clientNonce.base64EncodedString(),
+                ]
+                let rawClientHello = try JSONSerialization.data(withJSONObject: clientHelloDict)
+                try transport.writePlainFrame(
+                    type: .clientHello,
+                    payload: rawClientHello,
+                    deadline: deadline,
+                    isCancelled: isCancelled
+                )
+
+                let serverHelloFrame = try transport.readPlainFrame(
+                    maximum: MirageSyncProtocol.maxHandshakeFrame,
+                    deadline: deadline,
+                    isCancelled: isCancelled
+                )
+                guard serverHelloFrame.type == .serverHello else {
+                    throw MirageSyncError.protocolError("Expected SERVER_HELLO frame")
+                }
+                let serverHello = try serverHelloFrame.jsonDictionary()
+                guard MirageSyncProtocol.int64Value(serverHello["version"]) == Int64(MirageSyncProtocol.version) else {
+                    throw MirageSyncError.authRejected(
+                        status: MirageSyncProtocol.AuthStatus.versionMismatch.rawValue,
+                        message: ""
+                    )
+                }
+                if let helloStatus = MirageSyncProtocol.nonNullString(serverHello["status"]),
+                   helloStatus != MirageSyncProtocol.AuthStatus.ok.rawValue {
+                    throw MirageSyncError.authRejected(status: helloStatus, message: "")
+                }
+                guard MirageSyncProtocol.nonNullString(serverHello["kex"])
+                        == MirageSyncProtocol.KeyExchangeMode.spake2P256.rawValue else {
+                    throw MirageSyncError.authRejected(
+                        status: MirageSyncProtocol.AuthStatus.versionMismatch.rawValue,
+                        message: ""
+                    )
+                }
+                guard let serverPakeB64 = MirageSyncProtocol.nonNullString(serverHello["pakePub"]),
+                      let pB = Data(base64Encoded: serverPakeB64),
+                      let serverNonceB64 = MirageSyncProtocol.nonNullString(serverHello["serverNonce"]),
+                      let serverNonce = Data(base64Encoded: serverNonceB64),
+                      serverNonce.count == nonceBytes else {
+                    throw MirageSyncError.protocolError("Invalid SPAKE2 SERVER_HELLO fields")
+                }
+
+                let sharedK = try MirageSyncSPAKE2.computeClientSharedPoint(x: x, w: w, peerShareB: pB)
+                let aad = MirageSyncCrypto.sha256(
+                    Data("MirageSync-v1-hello".utf8),
+                    rawClientHello,
+                    serverHelloFrame.payload
+                )
+                let spakeKeys = MirageSyncSPAKE2.deriveTranscriptAndKeys(
+                    pA: pA,
+                    pB: pB,
+                    sharedK: sharedK,
+                    wBytes: w.bigEndianData,
+                    aad: aad
+                )
+                try transport.writePlainFrame(
+                    type: .clientPakeConfirm,
+                    payload: try JSONSerialization.data(withJSONObject: [
+                        "confirm": spakeKeys.cA.base64EncodedString(),
+                    ]),
+                    deadline: deadline,
+                    isCancelled: isCancelled
+                )
+
+                let serverPakeFrame = try transport.readPlainFrame(
+                    maximum: MirageSyncProtocol.maxHandshakeFrame,
+                    deadline: deadline,
+                    isCancelled: isCancelled
+                )
+                guard serverPakeFrame.type == .serverPakeConfirm else {
+                    throw MirageSyncError.protocolError("Expected SERVER_PAKE_CONFIRM frame")
+                }
+                let serverPake = try serverPakeFrame.jsonDictionary()
+                let pakeStatus = MirageSyncProtocol.nonNullString(serverPake["status"]) ?? ""
+                guard pakeStatus == MirageSyncProtocol.AuthStatus.ok.rawValue else {
+                    throw MirageSyncError.authRejected(status: pakeStatus, message: "")
+                }
+                guard let confirmB64 = MirageSyncProtocol.nonNullString(serverPake["confirm"]),
+                      let serverConfirm = Data(base64Encoded: confirmB64),
+                      MirageSyncCrypto.constantTimeEquals(serverConfirm, spakeKeys.cB) else {
+                    throw MirageSyncError.authRejected(
+                        status: MirageSyncProtocol.AuthStatus.failed.rawValue,
+                        message: ""
+                    )
+                }
+
+                keys = MirageSyncCrypto.deriveSessionKeys(
+                    sharedSecret: spakeKeys.ke,
+                    clientNonce: clientNonce,
+                    serverNonce: serverNonce,
+                    rawClientHello: rawClientHello,
+                    rawServerHello: serverHelloFrame.payload,
+                    extraTranscript: spakeKeys.cA + spakeKeys.cB
+                )
+                qrPairingKey = nil
+            } else {
+                let clientEph = MirageSyncCrypto.generateEphemeralKey()
+                let clientNonce = MirageSyncCrypto.randomBytes(nonceBytes)
+                let clientHelloDict: [String: Any] = [
+                    "version": MirageSyncProtocol.version,
+                    "kex": MirageSyncProtocol.KeyExchangeMode.ecdhP256.rawValue,
+                    "ephemeralPub": clientEph.publicKey.x963Representation.base64EncodedString(),
+                    "clientNonce": clientNonce.base64EncodedString(),
+                ]
+                let rawClientHello = try JSONSerialization.data(withJSONObject: clientHelloDict)
+                try transport.writePlainFrame(
+                    type: .clientHello,
+                    payload: rawClientHello,
+                    deadline: deadline,
+                    isCancelled: isCancelled
+                )
+
+                let serverHelloFrame = try transport.readPlainFrame(
+                    maximum: MirageSyncProtocol.maxHandshakeFrame,
+                    deadline: deadline,
+                    isCancelled: isCancelled
+                )
+                guard serverHelloFrame.type == .serverHello else {
+                    throw MirageSyncError.protocolError("Expected SERVER_HELLO frame")
+                }
+                let serverHello = try serverHelloFrame.jsonDictionary()
+                guard MirageSyncProtocol.int64Value(serverHello["version"]) == Int64(MirageSyncProtocol.version) else {
+                    throw MirageSyncError.authRejected(
+                        status: MirageSyncProtocol.AuthStatus.versionMismatch.rawValue,
+                        message: ""
+                    )
+                }
+                if let serverKex = MirageSyncProtocol.nonNullString(serverHello["kex"]),
+                   serverKex != MirageSyncProtocol.KeyExchangeMode.ecdhP256.rawValue {
+                    throw MirageSyncError.authRejected(
+                        status: MirageSyncProtocol.AuthStatus.versionMismatch.rawValue,
+                        message: ""
+                    )
+                }
+                guard let serverEphB64 = MirageSyncProtocol.nonNullString(serverHello["ephemeralPub"]),
+                      let serverEphData = Data(base64Encoded: serverEphB64),
+                      let serverNonceB64 = MirageSyncProtocol.nonNullString(serverHello["serverNonce"]),
+                      let serverNonce = Data(base64Encoded: serverNonceB64),
+                      serverNonce.count == nonceBytes else {
+                    throw MirageSyncError.protocolError("Invalid SERVER_HELLO fields")
+                }
+
+                let serverEph = try MirageSyncCrypto.decodeEphemeralPublicKey(serverEphData)
+                let sharedSecret = try MirageSyncCrypto.ecdh(localPrivate: clientEph, remotePublic: serverEph)
+                keys = MirageSyncCrypto.deriveSessionKeys(
+                    sharedSecret: sharedSecret,
+                    clientNonce: clientNonce,
+                    serverNonce: serverNonce,
+                    rawClientHello: rawClientHello,
+                    rawServerHello: serverHelloFrame.payload
+                )
+                if auth.mode == .qr {
+                    guard let secret = auth.secret, !secret.isEmpty else {
+                        throw MirageSyncError.authRejected(
+                            status: MirageSyncProtocol.AuthStatus.failed.rawValue,
+                            message: L("缺少配对密钥")
+                        )
+                    }
+                    qrPairingKey = try MirageSyncCrypto.derivePairingKey(
+                        secret: secret,
+                        authBinding: keys.authBinding
+                    )
+                } else {
+                    qrPairingKey = nil
+                }
+            }
+
+            try transport.enableEncryption(sendKey: keys.c2sKey, recvKey: keys.s2cKey)
+
+            let localPubX963 = local.publicKeyX963
+            let localFingerprint = MirageSyncCrypto.fingerprintHex(localPubX963)
+            let clientSignature = try MirageSyncCrypto.signDER(
+                privateKey: local.signingKey,
+                message: MirageSyncCrypto.clientIdentityMessage(
+                    authBinding: keys.authBinding,
+                    deviceID: local.deviceID
+                )
             )
-        }
-        guard let serverEphB64 = MirageSyncProtocol.nonNullString(serverHello["ephemeralPub"]),
-              let serverEphData = Data(base64Encoded: serverEphB64),
-              let serverNonceB64 = MirageSyncProtocol.nonNullString(serverHello["serverNonce"]),
-              let serverNonce = Data(base64Encoded: serverNonceB64),
-              serverNonce.count == nonceBytes else {
-            throw MirageSyncError.protocolError("Invalid SERVER_HELLO fields")
-        }
 
-        let serverEph = try MirageSyncCrypto.decodeEphemeralPublicKey(serverEphData)
-        let sharedSecret = try MirageSyncCrypto.ecdh(localPrivate: clientEph, remotePublic: serverEph)
-        let keys = MirageSyncCrypto.deriveSessionKeys(
-            sharedSecret: sharedSecret,
-            clientNonce: clientNonce,
-            serverNonce: serverNonce,
-            rawClientHello: rawClientHello,
-            rawServerHello: serverHelloFrame.payload
-        )
-        try transport.enableEncryption(sendKey: keys.c2sKey, recvKey: keys.s2cKey)
-
-        let localPubX963 = local.publicKeyX963
-        let localFingerprint = MirageSyncCrypto.fingerprintHex(localPubX963)
-        let clientSignature = try MirageSyncCrypto.signDER(
-            privateKey: local.signingKey,
-            message: MirageSyncCrypto.clientIdentityMessage(
-                authBinding: keys.authBinding,
-                deviceID: local.deviceID
+            var clientAuth: [String: Any] = [
+                "deviceId": local.deviceID,
+                "deviceName": local.deviceName,
+                "platform": local.platform,
+                "appVersion": local.appVersion,
+                "capabilities": local.capabilityWireStrings,
+                "identityPub": localPubX963.base64EncodedString(),
+                "identitySig": clientSignature.base64EncodedString(),
+                "authMode": auth.mode.rawValue,
+            ]
+            if auth.mode == .qr, let qrPairingKey {
+                let proof = MirageSyncCrypto.computeClientPairingProof(
+                    pairingKey: qrPairingKey,
+                    authBinding: keys.authBinding,
+                    clientFingerprintHex: localFingerprint
+                )
+                clientAuth["pairingProof"] = proof.base64EncodedString()
+            }
+            try transport.writeJSON(
+                type: .clientAuth,
+                object: clientAuth,
+                deadline: deadline,
+                isCancelled: isCancelled
             )
-        )
 
-        var clientAuth: [String: Any] = [
-            "deviceId": local.deviceID,
-            "deviceName": local.deviceName,
-            "platform": local.platform,
-            "appVersion": local.appVersion,
-            "capabilities": local.capabilityWireStrings,
-            "identityPub": localPubX963.base64EncodedString(),
-            "identitySig": clientSignature.base64EncodedString(),
-            "authMode": auth.mode.rawValue,
-        ]
+            let serverAuthFrame = try transport.readFrameExpecting(
+                .serverAuth,
+                deadline: deadline,
+                isCancelled: isCancelled
+            )
+            let serverAuth = try serverAuthFrame.jsonDictionary()
+            let statusRaw = MirageSyncProtocol.nonNullString(serverAuth["status"]) ?? ""
+            let serverMessage = MirageSyncProtocol.nonNullString(serverAuth["message"]) ?? ""
+            guard statusRaw == MirageSyncProtocol.AuthStatus.ok.rawValue else {
+                let rejectMessage = serverMessage == "Untrusted peer identity key"
+                    ? L("对方设备密钥已变更，请移除旧信任记录后重新配对。")
+                    : ""
+                throw MirageSyncError.authRejected(status: statusRaw, message: rejectMessage)
+            }
 
-        var pairingKey: Data?
-        if auth.mode != .trusted {
-            guard let secret = auth.secret, !secret.isEmpty else {
+            let serverID = MirageSyncProtocol.nonNullString(serverAuth["deviceId"]) ?? ""
+            let serverPeer = try parseAndVerifyPeer(
+                authDict: serverAuth,
+                signedMessage: MirageSyncCrypto.serverIdentityMessage(
+                    authBinding: keys.authBinding,
+                    deviceID: serverID
+                )
+            )
+
+            if let expectedID = auth.expectedServerDeviceID, !expectedID.isEmpty, expectedID != serverPeer.deviceID {
                 throw MirageSyncError.authRejected(
                     status: MirageSyncProtocol.AuthStatus.failed.rawValue,
-                    message: L("缺少配对密钥")
+                    message: L("对端设备标识不匹配")
                 )
             }
-            let derived = try MirageSyncCrypto.derivePairingKey(secret: secret, authBinding: keys.authBinding)
-            pairingKey = derived
-            let proof = MirageSyncCrypto.computeClientPairingProof(
-                pairingKey: derived,
-                authBinding: keys.authBinding,
-                clientFingerprintHex: localFingerprint
-            )
-            clientAuth["pairingProof"] = proof.base64EncodedString()
-        }
-        try transport.writeJSON(type: .clientAuth, object: clientAuth)
-
-        let serverAuthFrame = try transport.readFrameExpecting(.serverAuth)
-        let serverAuth = try serverAuthFrame.jsonDictionary()
-        let statusRaw = MirageSyncProtocol.nonNullString(serverAuth["status"]) ?? ""
-        let serverMessage = MirageSyncProtocol.nonNullString(serverAuth["message"]) ?? ""
-        guard statusRaw == MirageSyncProtocol.AuthStatus.ok.rawValue else {
-            let rejectMessage = serverMessage == "Untrusted peer identity key"
-                ? L("对方设备密钥已变更，请移除旧信任记录后重新配对。")
-                : ""
-            throw MirageSyncError.authRejected(status: statusRaw, message: rejectMessage)
-        }
-
-        let serverID = MirageSyncProtocol.nonNullString(serverAuth["deviceId"]) ?? ""
-        let serverPeer = try parseAndVerifyPeer(
-            authDict: serverAuth,
-            signedMessage: MirageSyncCrypto.serverIdentityMessage(
-                authBinding: keys.authBinding,
-                deviceID: serverID
-            )
-        )
-
-        if let expectedID = auth.expectedServerDeviceID, !expectedID.isEmpty, expectedID != serverPeer.deviceID {
-            throw MirageSyncError.authRejected(
-                status: MirageSyncProtocol.AuthStatus.failed.rawValue,
-                message: L("对端设备标识不匹配")
-            )
-        }
-        if let expectedFP = auth.expectedServerFingerprint, !expectedFP.isEmpty,
-           !MirageSyncCrypto.constantTimeEquals(expectedFP, serverPeer.fingerprintHex) {
-            throw MirageSyncError.authRejected(
-                status: MirageSyncProtocol.AuthStatus.failed.rawValue,
-                message: L("对端设备公钥指纹不匹配")
-            )
-        }
-
-        if auth.mode == .trusted {
-            guard let trusted = trustStore.find(deviceID: serverPeer.deviceID) else {
-                throw MirageSyncError.authRejected(
-                    status: MirageSyncProtocol.AuthStatus.pinRequired.rawValue,
-                    message: ""
-                )
-            }
-            guard MirageSyncCrypto.constantTimeEquals(trusted.fingerprintHex, serverPeer.fingerprintHex) else {
+            if let expectedFP = auth.expectedServerFingerprint, !expectedFP.isEmpty,
+               !MirageSyncCrypto.constantTimeEquals(expectedFP, serverPeer.fingerprintHex) {
                 throw MirageSyncError.authRejected(
                     status: MirageSyncProtocol.AuthStatus.failed.rawValue,
-                    message: L("对方设备密钥已变更，请移除旧信任记录后重新配对。")
+                    message: L("对端设备公钥指纹不匹配")
                 )
             }
-            try saveTrustedPeer(
-                serverPeer,
-                into: trustStore,
-                host: remoteHost,
-                port: remotePort
-            )
-        } else {
-            guard let pairingKey,
-                  let proofStr = MirageSyncProtocol.nonNullString(serverAuth["pairingProof"]),
-                  !proofStr.isEmpty,
-                  let serverProof = Data(base64Encoded: proofStr) else {
-                throw MirageSyncError.authRejected(
-                    status: MirageSyncProtocol.AuthStatus.failed.rawValue,
-                    message: ""
-                )
-            }
-            let expectedProof = MirageSyncCrypto.computeServerPairingProof(
-                pairingKey: pairingKey,
-                authBinding: keys.authBinding,
-                serverFingerprintHex: serverPeer.fingerprintHex
-            )
-            guard MirageSyncCrypto.constantTimeEquals(serverProof, expectedProof) else {
-                throw MirageSyncError.authRejected(
-                    status: MirageSyncProtocol.AuthStatus.failed.rawValue,
-                    message: ""
-                )
-            }
-            try saveTrustedPeer(
-                serverPeer,
-                into: trustStore,
-                host: remoteHost,
-                port: remotePort
-            )
-        }
 
-        try transport.setReadTimeout(seconds: 0)
-        return MirageSyncSession(
-            socket: socket,
-            transport: transport,
-            localIdentity: local,
-            remotePeer: serverPeer,
-            safetyCode: keys.safetyCode,
-            initiatedByLocal: true
-        )
+            switch auth.mode {
+            case .trusted:
+                guard let trusted = trustStore.find(deviceID: serverPeer.deviceID) else {
+                    throw MirageSyncError.authRejected(
+                        status: MirageSyncProtocol.AuthStatus.pinRequired.rawValue,
+                        message: ""
+                    )
+                }
+                guard MirageSyncCrypto.constantTimeEquals(trusted.fingerprintHex, serverPeer.fingerprintHex) else {
+                    throw MirageSyncError.authRejected(
+                        status: MirageSyncProtocol.AuthStatus.failed.rawValue,
+                        message: L("对方设备密钥已变更，请移除旧信任记录后重新配对。")
+                    )
+                }
+                try saveTrustedPeer(
+                    serverPeer,
+                    into: trustStore,
+                    host: remoteHost,
+                    port: remotePort
+                )
+
+            case .pin:
+                try saveTrustedPeer(
+                    serverPeer,
+                    into: trustStore,
+                    host: remoteHost,
+                    port: remotePort
+                )
+
+            case .qr:
+                guard let qrPairingKey,
+                      let proofStr = MirageSyncProtocol.nonNullString(serverAuth["pairingProof"]),
+                      !proofStr.isEmpty,
+                      let serverProof = Data(base64Encoded: proofStr) else {
+                    throw MirageSyncError.authRejected(
+                        status: MirageSyncProtocol.AuthStatus.failed.rawValue,
+                        message: ""
+                    )
+                }
+                let expectedProof = MirageSyncCrypto.computeServerPairingProof(
+                    pairingKey: qrPairingKey,
+                    authBinding: keys.authBinding,
+                    serverFingerprintHex: serverPeer.fingerprintHex
+                )
+                guard MirageSyncCrypto.constantTimeEquals(serverProof, expectedProof) else {
+                    throw MirageSyncError.authRejected(
+                        status: MirageSyncProtocol.AuthStatus.failed.rawValue,
+                        message: ""
+                    )
+                }
+                try saveTrustedPeer(
+                    serverPeer,
+                    into: trustStore,
+                    host: remoteHost,
+                    port: remotePort
+                )
+            }
+
+            return MirageSyncSession(
+                socket: socket,
+                transport: transport,
+                localIdentity: local,
+                remotePeer: serverPeer,
+                safetyCode: keys.safetyCode,
+                initiatedByLocal: true
+            )
+        } catch {
+            transport.close()
+            throw error
+        }
     }
 
     // MARK: - Server Handshake
 
     static func handshakeAsServer(
         socket: Int32,
+        transport existingTransport: MirageSyncTransport? = nil,
         remoteIP: String,
         local: MirageSyncLocalIdentity,
         trustStore: MirageSyncTrustStoreProtocol,
         gate: MirageSyncPairingGate,
-        timeoutSeconds: TimeInterval = 15
+        timeoutSeconds: TimeInterval = 15,
+        isCancelled: () -> Bool = { false }
     ) throws -> MirageSyncSession {
-        if gate.isIPLockedOut(remoteIP) {
-            throw MirageSyncError.authRejected(
-                status: MirageSyncProtocol.AuthStatus.lockedOut.rawValue,
-                message: ""
-            )
-        }
-        let transport = MirageSyncTransport(socket: socket)
-        try transport.setReadTimeout(seconds: timeoutSeconds)
-        try transport.exchangeMagic()
-
-        let clientHelloFrame = try transport.readPlainFrame(maximum: MirageSyncProtocol.maxHandshakeFrame)
-        guard clientHelloFrame.type == .clientHello else {
-            throw MirageSyncError.protocolError("Expected CLIENT_HELLO frame")
-        }
-        let clientHello = try clientHelloFrame.jsonDictionary()
-        guard MirageSyncProtocol.int64Value(clientHello["version"]) == Int64(MirageSyncProtocol.version) else {
-            throw MirageSyncError.authRejected(
-                status: MirageSyncProtocol.AuthStatus.versionMismatch.rawValue,
-                message: ""
-            )
-        }
-        guard let clientEphB64 = MirageSyncProtocol.nonNullString(clientHello["ephemeralPub"]),
-              let clientEphData = Data(base64Encoded: clientEphB64),
-              let clientNonceB64 = MirageSyncProtocol.nonNullString(clientHello["clientNonce"]),
-              let clientNonce = Data(base64Encoded: clientNonceB64),
-              clientNonce.count == nonceBytes else {
-            throw MirageSyncError.protocolError("Invalid CLIENT_HELLO fields")
-        }
-
-        let clientEph = try MirageSyncCrypto.decodeEphemeralPublicKey(clientEphData)
-        let serverEph = MirageSyncCrypto.generateEphemeralKey()
-        let serverNonce = MirageSyncCrypto.randomBytes(nonceBytes)
-        let serverHelloDict: [String: Any] = [
-            "version": MirageSyncProtocol.version,
-            "ephemeralPub": serverEph.publicKey.x963Representation.base64EncodedString(),
-            "serverNonce": serverNonce.base64EncodedString(),
-        ]
-        let rawServerHello = try JSONSerialization.data(withJSONObject: serverHelloDict)
-        try transport.writePlainFrame(type: .serverHello, payload: rawServerHello)
-
-        let sharedSecret = try MirageSyncCrypto.ecdh(localPrivate: serverEph, remotePublic: clientEph)
-        let keys = MirageSyncCrypto.deriveSessionKeys(
-            sharedSecret: sharedSecret,
-            clientNonce: clientNonce,
-            serverNonce: serverNonce,
-            rawClientHello: clientHelloFrame.payload,
-            rawServerHello: rawServerHello
-        )
-        try transport.enableEncryption(sendKey: keys.s2cKey, recvKey: keys.c2sKey)
-
-        let clientAuthFrame = try transport.readFrameExpecting(.clientAuth)
-        let clientAuth = try clientAuthFrame.jsonDictionary()
-
-        let clientPeer: MirageSyncPeerInfo
+        let transport = existingTransport ?? MirageSyncTransport(socket: socket)
         do {
-            let clientID = MirageSyncProtocol.nonNullString(clientAuth["deviceId"]) ?? ""
-            clientPeer = try parseAndVerifyPeer(
-                authDict: clientAuth,
-                signedMessage: MirageSyncCrypto.clientIdentityMessage(
-                    authBinding: keys.authBinding,
-                    deviceID: clientID
-                )
-            )
-        } catch {
-            try rejectAuth(transport: transport, status: .failed, wireMessage: "Invalid peer identity signature")
-        }
-
-        let rawMode = MirageSyncProtocol.nonNullString(clientAuth["authMode"]) ?? ""
-        guard let authMode = MirageSyncProtocol.AuthMode(rawValue: rawMode) else {
-            try rejectAuth(transport: transport, status: .failed, wireMessage: "Unsupported authMode")
-        }
-
-        var derivedPairingKey: Data?
-        switch authMode {
-        case .trusted:
             if gate.isIPLockedOut(remoteIP) {
-                try rejectAuth(transport: transport, status: .lockedOut, wireMessage: "Source temporarily locked")
-            }
-            guard let known = trustStore.find(deviceID: clientPeer.deviceID) else {
-                try rejectAuth(transport: transport, status: .pinRequired, wireMessage: "Pairing required")
-            }
-            guard MirageSyncCrypto.constantTimeEquals(known.fingerprintHex, clientPeer.fingerprintHex) else {
-                let failStatus = gate.recordTrustedAuthFailure(
-                    remoteIP: remoteIP,
-                    submittedID: clientPeer.deviceID
+                throw MirageSyncError.authRejected(
+                    status: MirageSyncProtocol.AuthStatus.lockedOut.rawValue,
+                    message: ""
                 )
-                let status: MirageSyncProtocol.AuthStatus = failStatus == .lockedOut ? .lockedOut : .failed
-                try rejectAuth(transport: transport, status: status, wireMessage: "Untrusted peer identity key")
             }
-            gate.clearThrottle(remoteIP: remoteIP, submittedID: clientPeer.deviceID)
+            let deadline = ProcessInfo.processInfo.systemUptime + timeoutSeconds
+            try transport.exchangeMagic(deadline: deadline, isCancelled: isCancelled)
 
-        case .pin, .qr:
-            guard let proofB64 = MirageSyncProtocol.nonNullString(clientAuth["pairingProof"]),
-                  let submittedProof = Data(base64Encoded: proofB64) else {
-                try rejectAuth(transport: transport, status: .failed, wireMessage: "Malformed pairing proof")
+            let clientHelloFrame = try transport.readPlainFrame(
+                maximum: MirageSyncProtocol.maxHandshakeFrame,
+                deadline: deadline,
+                isCancelled: isCancelled
+            )
+            guard clientHelloFrame.type == .clientHello else {
+                throw MirageSyncError.protocolError("Expected CLIENT_HELLO frame")
             }
-            var capturedKey: Data?
-            let verifyStatus = gate.verifyAndConsume(
-                remoteIP: remoteIP,
-                submittedID: clientPeer.deviceID,
-                mode: authMode
-            ) { secret in
-                let candidateKey = try MirageSyncCrypto.derivePairingKey(
-                    secret: secret,
-                    authBinding: keys.authBinding
+            let clientHello = try clientHelloFrame.jsonDictionary()
+            guard MirageSyncProtocol.int64Value(clientHello["version"]) == Int64(MirageSyncProtocol.version) else {
+                throw MirageSyncError.authRejected(
+                    status: MirageSyncProtocol.AuthStatus.versionMismatch.rawValue,
+                    message: ""
                 )
-                let expected = MirageSyncCrypto.computeClientPairingProof(
-                    pairingKey: candidateKey,
-                    authBinding: keys.authBinding,
-                    clientFingerprintHex: clientPeer.fingerprintHex
-                )
-                guard MirageSyncCrypto.constantTimeEquals(expected, submittedProof) else {
-                    return false
-                }
-                capturedKey = candidateKey
-                return true
             }
-            guard verifyStatus == .ok, let matchedKey = capturedKey else {
-                let status: MirageSyncProtocol.AuthStatus
-                switch verifyStatus {
-                case .pinRequired: status = .pinRequired
-                case .lockedOut: status = .lockedOut
-                case .ok, .failed: status = .failed
+
+            let rawKex = MirageSyncProtocol.nonNullString(clientHello["kex"])
+                ?? MirageSyncProtocol.KeyExchangeMode.ecdhP256.rawValue
+            guard let kexMode = MirageSyncProtocol.KeyExchangeMode(rawValue: rawKex) else {
+                throw MirageSyncError.protocolError("Unsupported key exchange mode: \(rawKex)")
+            }
+
+            let keys: MirageSyncCrypto.SessionKeys
+            switch kexMode {
+            case .spake2P256:
+                keys = try performServerSPAKE2(
+                    transport: transport,
+                    clientHelloFrame: clientHelloFrame,
+                    clientHello: clientHello,
+                    remoteIP: remoteIP,
+                    gate: gate,
+                    deadline: deadline,
+                    isCancelled: isCancelled
+                )
+
+            case .ecdhP256:
+                guard let clientEphB64 = MirageSyncProtocol.nonNullString(clientHello["ephemeralPub"]),
+                      let clientEphData = Data(base64Encoded: clientEphB64),
+                      let clientNonceB64 = MirageSyncProtocol.nonNullString(clientHello["clientNonce"]),
+                      let clientNonce = Data(base64Encoded: clientNonceB64),
+                      clientNonce.count == nonceBytes else {
+                    throw MirageSyncError.protocolError("Invalid CLIENT_HELLO fields")
                 }
+
+                let clientEph = try MirageSyncCrypto.decodeEphemeralPublicKey(clientEphData)
+                let serverEph = MirageSyncCrypto.generateEphemeralKey()
+                let serverNonce = MirageSyncCrypto.randomBytes(nonceBytes)
+                let serverHelloDict: [String: Any] = [
+                    "version": MirageSyncProtocol.version,
+                    "kex": MirageSyncProtocol.KeyExchangeMode.ecdhP256.rawValue,
+                    "ephemeralPub": serverEph.publicKey.x963Representation.base64EncodedString(),
+                    "serverNonce": serverNonce.base64EncodedString(),
+                ]
+                let rawServerHello = try JSONSerialization.data(withJSONObject: serverHelloDict)
+                try transport.writePlainFrame(
+                    type: .serverHello,
+                    payload: rawServerHello,
+                    deadline: deadline,
+                    isCancelled: isCancelled
+                )
+
+                let sharedSecret = try MirageSyncCrypto.ecdh(localPrivate: serverEph, remotePublic: clientEph)
+                keys = MirageSyncCrypto.deriveSessionKeys(
+                    sharedSecret: sharedSecret,
+                    clientNonce: clientNonce,
+                    serverNonce: serverNonce,
+                    rawClientHello: clientHelloFrame.payload,
+                    rawServerHello: rawServerHello
+                )
+            }
+
+            try transport.enableEncryption(sendKey: keys.s2cKey, recvKey: keys.c2sKey)
+
+            let clientAuthFrame = try transport.readFrameExpecting(
+                .clientAuth,
+                deadline: deadline,
+                isCancelled: isCancelled
+            )
+            let clientAuth = try clientAuthFrame.jsonDictionary()
+
+            let clientPeer: MirageSyncPeerInfo
+            do {
+                let clientID = MirageSyncProtocol.nonNullString(clientAuth["deviceId"]) ?? ""
+                clientPeer = try parseAndVerifyPeer(
+                    authDict: clientAuth,
+                    signedMessage: MirageSyncCrypto.clientIdentityMessage(
+                        authBinding: keys.authBinding,
+                        deviceID: clientID
+                    )
+                )
+            } catch {
                 try rejectAuth(
                     transport: transport,
-                    status: status,
-                    wireMessage: "Pairing rejected: \(status.rawValue)"
+                    status: .failed,
+                    wireMessage: "Invalid peer identity signature",
+                    deadline: deadline,
+                    isCancelled: isCancelled
                 )
             }
-            derivedPairingKey = matchedKey
-        }
 
-        let candidateHost = (remoteIP == "unknown" || remoteIP.isEmpty) ? "" : remoteIP
-        try saveTrustedPeer(
-            clientPeer,
-            into: trustStore,
-            host: candidateHost,
-            port: 0,
-            defaultPortIfUnknown: MirageSyncProtocol.defaultPort
-        )
+            let rawMode = MirageSyncProtocol.nonNullString(clientAuth["authMode"]) ?? ""
+            guard let authMode = MirageSyncProtocol.AuthMode(rawValue: rawMode) else {
+                try rejectAuth(
+                    transport: transport,
+                    status: .failed,
+                    wireMessage: "Unsupported authMode",
+                    deadline: deadline,
+                    isCancelled: isCancelled
+                )
+            }
 
-        let localPubX963 = local.publicKeyX963
-        let localFingerprint = MirageSyncCrypto.fingerprintHex(localPubX963)
-        let serverSignature = try MirageSyncCrypto.signDER(
-            privateKey: local.signingKey,
-            message: MirageSyncCrypto.serverIdentityMessage(
-                authBinding: keys.authBinding,
-                deviceID: local.deviceID
+            var derivedQRPairingKey: Data?
+            switch kexMode {
+            case .spake2P256:
+                guard authMode == .pin else {
+                    try rejectAuth(
+                        transport: transport,
+                        status: .failed,
+                        wireMessage: "SPAKE2 only permits PIN pairing",
+                        deadline: deadline,
+                        isCancelled: isCancelled
+                    )
+                }
+
+            case .ecdhP256:
+                switch authMode {
+                case .pin:
+                    try rejectAuth(
+                        transport: transport,
+                        status: .versionMismatch,
+                        wireMessage: "PIN pairing requires SPAKE2",
+                        deadline: deadline,
+                        isCancelled: isCancelled
+                    )
+
+                case .trusted:
+                    if gate.isIPLockedOut(remoteIP) {
+                        try rejectAuth(
+                            transport: transport,
+                            status: .lockedOut,
+                            wireMessage: "Source temporarily locked",
+                            deadline: deadline,
+                            isCancelled: isCancelled
+                        )
+                    }
+                    guard let known = trustStore.find(deviceID: clientPeer.deviceID) else {
+                        try rejectAuth(
+                            transport: transport,
+                            status: .pinRequired,
+                            wireMessage: "Pairing required",
+                            deadline: deadline,
+                            isCancelled: isCancelled
+                        )
+                    }
+                    guard MirageSyncCrypto.constantTimeEquals(known.fingerprintHex, clientPeer.fingerprintHex) else {
+                        let failStatus = gate.recordTrustedAuthFailure(
+                            remoteIP: remoteIP,
+                            submittedID: clientPeer.deviceID
+                        )
+                        let status: MirageSyncProtocol.AuthStatus = failStatus == .lockedOut ? .lockedOut : .failed
+                        try rejectAuth(
+                            transport: transport,
+                            status: status,
+                            wireMessage: "Untrusted peer identity key",
+                            deadline: deadline,
+                            isCancelled: isCancelled
+                        )
+                    }
+                    gate.clearThrottle(remoteIP: remoteIP, submittedID: clientPeer.deviceID)
+
+                case .qr:
+                    guard let proofB64 = MirageSyncProtocol.nonNullString(clientAuth["pairingProof"]),
+                          let submittedProof = Data(base64Encoded: proofB64) else {
+                        try rejectAuth(
+                            transport: transport,
+                            status: .failed,
+                            wireMessage: "Malformed pairing proof",
+                            deadline: deadline,
+                            isCancelled: isCancelled
+                        )
+                    }
+                    var capturedKey: Data?
+                    let verifyStatus = gate.verifyAndConsume(
+                        remoteIP: remoteIP,
+                        submittedID: clientPeer.deviceID,
+                        mode: .qr
+                    ) { secret in
+                        let candidateKey = try MirageSyncCrypto.derivePairingKey(
+                            secret: secret,
+                            authBinding: keys.authBinding
+                        )
+                        let expected = MirageSyncCrypto.computeClientPairingProof(
+                            pairingKey: candidateKey,
+                            authBinding: keys.authBinding,
+                            clientFingerprintHex: clientPeer.fingerprintHex
+                        )
+                        guard MirageSyncCrypto.constantTimeEquals(expected, submittedProof) else {
+                            return false
+                        }
+                        capturedKey = candidateKey
+                        return true
+                    }
+                    guard verifyStatus == .ok, let matchedKey = capturedKey else {
+                        let status: MirageSyncProtocol.AuthStatus
+                        switch verifyStatus {
+                        case .pinRequired: status = .pinRequired
+                        case .lockedOut: status = .lockedOut
+                        case .ok, .failed: status = .failed
+                        }
+                        try rejectAuth(
+                            transport: transport,
+                            status: status,
+                            wireMessage: "Pairing rejected: \(status.rawValue)",
+                            deadline: deadline,
+                            isCancelled: isCancelled
+                        )
+                    }
+                    derivedQRPairingKey = matchedKey
+                }
+            }
+
+            let candidateHost = (remoteIP == "unknown" || remoteIP.isEmpty) ? "" : remoteIP
+            try saveTrustedPeer(
+                clientPeer,
+                into: trustStore,
+                host: candidateHost,
+                port: 0,
+                defaultPortIfUnknown: MirageSyncProtocol.defaultPort
             )
-        )
-        var serverAuth: [String: Any] = [
-            "status": MirageSyncProtocol.AuthStatus.ok.rawValue,
-            "deviceId": local.deviceID,
-            "deviceName": local.deviceName,
-            "platform": local.platform,
-            "appVersion": local.appVersion,
-            "capabilities": local.capabilityWireStrings,
-            "identityPub": localPubX963.base64EncodedString(),
-            "identitySig": serverSignature.base64EncodedString(),
-        ]
-        if let derivedPairingKey {
-            let serverProof = MirageSyncCrypto.computeServerPairingProof(
-                pairingKey: derivedPairingKey,
-                authBinding: keys.authBinding,
-                serverFingerprintHex: localFingerprint
+
+            let localPubX963 = local.publicKeyX963
+            let localFingerprint = MirageSyncCrypto.fingerprintHex(localPubX963)
+            let serverSignature = try MirageSyncCrypto.signDER(
+                privateKey: local.signingKey,
+                message: MirageSyncCrypto.serverIdentityMessage(
+                    authBinding: keys.authBinding,
+                    deviceID: local.deviceID
+                )
             )
-            serverAuth["pairingProof"] = serverProof.base64EncodedString()
+            var serverAuth: [String: Any] = [
+                "status": MirageSyncProtocol.AuthStatus.ok.rawValue,
+                "deviceId": local.deviceID,
+                "deviceName": local.deviceName,
+                "platform": local.platform,
+                "appVersion": local.appVersion,
+                "capabilities": local.capabilityWireStrings,
+                "identityPub": localPubX963.base64EncodedString(),
+                "identitySig": serverSignature.base64EncodedString(),
+            ]
+            if let derivedQRPairingKey {
+                let serverProof = MirageSyncCrypto.computeServerPairingProof(
+                    pairingKey: derivedQRPairingKey,
+                    authBinding: keys.authBinding,
+                    serverFingerprintHex: localFingerprint
+                )
+                serverAuth["pairingProof"] = serverProof.base64EncodedString()
+            }
+            try transport.writeJSON(
+                type: .serverAuth,
+                object: serverAuth,
+                deadline: deadline,
+                isCancelled: isCancelled
+            )
+            return MirageSyncSession(
+                socket: socket,
+                transport: transport,
+                localIdentity: local,
+                remotePeer: clientPeer,
+                safetyCode: keys.safetyCode,
+                initiatedByLocal: false
+            )
+        } catch {
+            transport.close()
+            throw error
         }
-        try transport.writeJSON(type: .serverAuth, object: serverAuth)
-        try transport.setReadTimeout(seconds: 0)
-        return MirageSyncSession(
-            socket: socket,
-            transport: transport,
-            localIdentity: local,
-            remotePeer: clientPeer,
-            safetyCode: keys.safetyCode,
-            initiatedByLocal: false
-        )
     }
 
     // MARK: - Helpers
+
+    private static func performServerSPAKE2(
+        transport: MirageSyncTransport,
+        clientHelloFrame: MirageSyncTransport.Frame,
+        clientHello: [String: Any],
+        remoteIP: String,
+        gate: MirageSyncPairingGate,
+        deadline: TimeInterval,
+        isCancelled: () -> Bool
+    ) throws -> MirageSyncCrypto.SessionKeys {
+        guard let clientPakeB64 = MirageSyncProtocol.nonNullString(clientHello["pakePub"]),
+              let pA = Data(base64Encoded: clientPakeB64),
+              let clientNonceB64 = MirageSyncProtocol.nonNullString(clientHello["clientNonce"]),
+              let clientNonce = Data(base64Encoded: clientNonceB64),
+              clientNonce.count == nonceBytes else {
+            throw MirageSyncError.protocolError("Invalid SPAKE2 CLIENT_HELLO fields")
+        }
+
+        let beginResult = gate.beginSPAKE2PIN(remoteIP: remoteIP)
+        let activePIN: String
+        let generation: UInt64
+        switch beginResult {
+        case .ready(let pin, let gen):
+            activePIN = pin
+            generation = gen
+        case .pinRequired:
+            try rejectPlainServerHello(
+                transport: transport,
+                status: .pinRequired,
+                deadline: deadline,
+                isCancelled: isCancelled
+            )
+        case .lockedOut:
+            try rejectPlainServerHello(
+                transport: transport,
+                status: .lockedOut,
+                deadline: deadline,
+                isCancelled: isCancelled
+            )
+        }
+
+        let w = try MirageSyncSPAKE2.derivePasswordScalar(pin: activePIN)
+        let y = MirageSyncSPAKE2.randomNonZeroScalar()
+        let pB = MirageSyncSPAKE2.makeServerShare(y: y, w: w)
+        let serverNonce = MirageSyncCrypto.randomBytes(nonceBytes)
+        let maybeK = try MirageSyncSPAKE2.computeServerSharedPoint(y: y, w: w, peerShareA: pA)
+        let invalidShare = (maybeK == nil)
+        let effectiveK = maybeK ?? MirageSyncCrypto.randomBytes(65)
+
+        let serverHelloDict: [String: Any] = [
+            "version": MirageSyncProtocol.version,
+            "status": MirageSyncProtocol.AuthStatus.ok.rawValue,
+            "kex": MirageSyncProtocol.KeyExchangeMode.spake2P256.rawValue,
+            "pakePub": pB.base64EncodedString(),
+            "serverNonce": serverNonce.base64EncodedString(),
+        ]
+        let rawServerHello = try JSONSerialization.data(withJSONObject: serverHelloDict)
+        try transport.writePlainFrame(
+            type: .serverHello,
+            payload: rawServerHello,
+            deadline: deadline,
+            isCancelled: isCancelled
+        )
+
+        let aad = MirageSyncCrypto.sha256(
+            Data("MirageSync-v1-hello".utf8),
+            clientHelloFrame.payload,
+            rawServerHello
+        )
+        let spakeKeys = MirageSyncSPAKE2.deriveTranscriptAndKeys(
+            pA: pA,
+            pB: pB,
+            sharedK: effectiveK,
+            wBytes: w.bigEndianData,
+            aad: aad
+        )
+
+        let confirmFrame = try transport.readPlainFrame(
+            maximum: MirageSyncProtocol.maxHandshakeFrame,
+            deadline: deadline,
+            isCancelled: isCancelled
+        )
+        let submittedConfirm: Data?
+        if confirmFrame.type == .clientPakeConfirm,
+           let confirmDict = try? confirmFrame.jsonDictionary(),
+           let confirmB64 = MirageSyncProtocol.nonNullString(confirmDict["confirm"]) {
+            submittedConfirm = Data(base64Encoded: confirmB64)
+        } else {
+            submittedConfirm = nil
+        }
+
+        let verifyStatus = gate.verifyAndConsumeSPAKE2PIN(
+            remoteIP: remoteIP,
+            submittedID: "spake2:\(remoteIP)",
+            expectedGeneration: generation
+        ) {
+            guard !invalidShare, let submittedConfirm else { return false }
+            return MirageSyncCrypto.constantTimeEquals(submittedConfirm, spakeKeys.cA)
+        }
+
+        guard verifyStatus == .ok else {
+            let status: MirageSyncProtocol.AuthStatus
+            switch verifyStatus {
+            case .pinRequired: status = .pinRequired
+            case .lockedOut: status = .lockedOut
+            case .ok, .failed: status = .failed
+            }
+            if let rejectPayload = try? JSONSerialization.data(withJSONObject: ["status": status.rawValue]) {
+                try? transport.writePlainFrame(
+                    type: .serverPakeConfirm,
+                    payload: rejectPayload,
+                    deadline: deadline,
+                    isCancelled: isCancelled
+                )
+            }
+            throw MirageSyncError.authRejected(status: status.rawValue, message: "")
+        }
+
+        let confirmPayload = try JSONSerialization.data(withJSONObject: [
+            "status": MirageSyncProtocol.AuthStatus.ok.rawValue,
+            "confirm": spakeKeys.cB.base64EncodedString(),
+        ])
+        try transport.writePlainFrame(
+            type: .serverPakeConfirm,
+            payload: confirmPayload,
+            deadline: deadline,
+            isCancelled: isCancelled
+        )
+
+        return MirageSyncCrypto.deriveSessionKeys(
+            sharedSecret: spakeKeys.ke,
+            clientNonce: clientNonce,
+            serverNonce: serverNonce,
+            rawClientHello: clientHelloFrame.payload,
+            rawServerHello: rawServerHello,
+            extraTranscript: spakeKeys.cA + spakeKeys.cB
+        )
+    }
+
+    private static func rejectPlainServerHello(
+        transport: MirageSyncTransport,
+        status: MirageSyncProtocol.AuthStatus,
+        deadline: TimeInterval,
+        isCancelled: () -> Bool
+    ) throws -> Never {
+        if let payload = try? JSONSerialization.data(withJSONObject: [
+            "version": MirageSyncProtocol.version,
+            "status": status.rawValue,
+        ]) {
+            try? transport.writePlainFrame(
+                type: .serverHello,
+                payload: payload,
+                deadline: deadline,
+                isCancelled: isCancelled
+            )
+        }
+        throw MirageSyncError.authRejected(status: status.rawValue, message: "")
+    }
 
     private static func saveTrustedPeer(
         _ peer: MirageSyncPeerInfo,
@@ -550,12 +999,19 @@ enum MirageSyncHandshake {
     private static func rejectAuth(
         transport: MirageSyncTransport,
         status: MirageSyncProtocol.AuthStatus,
-        wireMessage: String
+        wireMessage: String,
+        deadline: TimeInterval,
+        isCancelled: () -> Bool
     ) throws -> Never {
-        try? transport.writeJSON(type: .serverAuth, object: [
-            "status": status.rawValue,
-            "message": wireMessage,
-        ])
+        try? transport.writeJSON(
+            type: .serverAuth,
+            object: [
+                "status": status.rawValue,
+                "message": wireMessage,
+            ],
+            deadline: deadline,
+            isCancelled: isCancelled
+        )
         throw MirageSyncError.authRejected(status: status.rawValue, message: "")
     }
 

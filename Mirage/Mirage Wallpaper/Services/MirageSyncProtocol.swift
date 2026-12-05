@@ -23,7 +23,13 @@ enum MirageSyncProtocol {
     static let defaultChunkSize = 256 * 1024
     static let maxChunkSize = 1024 * 1024
     static let maxEncryptedFrame = (1024 + 64) * 1024
+    static let maxOfferFrame = 16 * 1024 * 1024
+    static let maxOfferPlaintextBytes = maxOfferFrame - gcmTagBytes
     static let fileChunkPrefixBytes = 12
+
+    static func maxEncryptedFrameSize(forRawType rawType: UInt8) -> Int {
+        rawType == FrameType.transferOffer.rawValue ? maxOfferFrame : maxEncryptedFrame
+    }
 
     static let maxFiles = 10_000
     static let maxPathUTF8Bytes = 1024
@@ -35,6 +41,8 @@ enum MirageSyncProtocol {
         case serverHello = 0x02
         case clientAuth = 0x03
         case serverAuth = 0x04
+        case clientPakeConfirm = 0x05
+        case serverPakeConfirm = 0x06
         case ping = 0x10
         case pong = 0x11
         case transferOffer = 0x20
@@ -58,6 +66,11 @@ enum MirageSyncProtocol {
         case trusted
         case pin
         case qr
+    }
+
+    enum KeyExchangeMode: String, Codable, Sendable {
+        case ecdhP256 = "ecdh-p256"
+        case spake2P256 = "spake2-p256"
     }
 
     enum AuthStatus: String, Codable, Sendable {
@@ -174,6 +187,17 @@ enum MirageSyncProtocol {
         guard let project = projectJSON, project.size >= 1, project.size <= maxProjectJSONBytes else {
             throw MirageSyncError.invalidManifest("Missing or invalid project.json in offer")
         }
+        _ = try encodeOffer(offer)
+    }
+
+    static func encodeOffer(_ offer: MirageSyncTransferOffer) throws -> Data {
+        let data = try JSONSerialization.data(withJSONObject: offer.dictionaryRepresentation)
+        guard data.count <= maxOfferPlaintextBytes else {
+            throw MirageSyncError.invalidManifest(
+                "Transfer offer exceeds maximum encoded frame size (\(data.count) > \(maxOfferPlaintextBytes) bytes)"
+            )
+        }
+        return data
     }
 
     static func isSupportedWallpaperType(_ type: String) -> Bool {
@@ -487,6 +511,22 @@ struct MirageSyncTransferOffer: Equatable, Sendable {
         self.dependencyID = dependencyID
         self.totalBytes = totalBytes
         self.files = files
+    }
+
+    func withTransferID(_ transferID: String) -> MirageSyncTransferOffer {
+        MirageSyncTransferOffer(
+            transferID: transferID,
+            wallpaperID: wallpaperID,
+            sourceKind: sourceKind,
+            title: title,
+            type: type,
+            contentRating: contentRating,
+            description: description,
+            baked: baked,
+            dependencyID: dependencyID,
+            totalBytes: totalBytes,
+            files: files
+        )
     }
 
     init(dictionary: [String: Any]) throws {

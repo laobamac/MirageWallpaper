@@ -33,6 +33,23 @@ extension MirageSyncReceiveDelegate {
 // MARK: - Transfer Engine
 
 enum MirageSyncTransferEngine {
+    struct Timeouts: Sendable {
+        let controlAccept: TimeInterval
+        let controlResult: TimeInterval
+        let streamIdle: TimeInterval
+
+        static let `default` = Timeouts(
+            controlAccept: 60,
+            controlResult: 120,
+            streamIdle: 30
+        )
+    }
+
+    private struct StageSidecar: Codable {
+        let senderDeviceID: String
+        let manifestFingerprint: String
+    }
+
     private static let minFreeSpaceBufferBytes: UInt64 = 32 * 1024 * 1024
 
     // MARK: - Resume Planning & Send
@@ -66,7 +83,13 @@ enum MirageSyncTransferEngine {
                let size = MirageSyncManifestBuilder.fileSize(at: staged),
                size > 0,
                size <= entry.size {
-                plans.append(MirageSyncResumePlan(index: entry.index, offset: size, skip: false))
+                if size == entry.size {
+                    if (try? MirageSyncManifestBuilder.sha256File(at: staged)) == entry.sha256 {
+                        plans.append(MirageSyncResumePlan(index: entry.index, offset: size, skip: false))
+                    }
+                } else {
+                    plans.append(MirageSyncResumePlan(index: entry.index, offset: size, skip: false))
+                }
             }
         }
         return plans
@@ -77,42 +100,51 @@ enum MirageSyncTransferEngine {
         session: MirageSyncSession,
         directory: URL,
         offer: MirageSyncTransferOffer,
+        timeouts: Timeouts = .default,
         isCancelled: () -> Bool = { false },
         onProgress: ((UInt64, UInt64, String) -> Void)? = nil
     ) throws -> MirageSyncTransferResult {
         try MirageSyncProtocol.validateOffer(offer)
+        let encodedOffer = try MirageSyncProtocol.encodeOffer(offer)
         guard MirageSyncManifestBuilder.isPlainDirectory(directory.path) else {
             throw MirageSyncError.io(L("源壁纸目录不可用"))
         }
         let transport = session.transport
         if isCancelled() || Task.isCancelled { throw MirageSyncError.cancelled }
-        try transport.writeJSON(type: .transferOffer, object: offer.dictionaryRepresentation)
-
-        let accept = try awaitControlFrame(
-            expectedType: .transferAccept,
-            transferID: offer.transferID,
-            transport: transport,
-            isCancelled: isCancelled
-        ) { dict in
-            let parsed = try MirageSyncTransferAccept(dictionary: dict)
-            return (parsed.transferID, parsed)
-        }
-
-        guard accept.accepted else {
-            let code = accept.reason.isEmpty ? MirageSyncProtocol.ErrorCode.userDeclined.rawValue : accept.reason
-            throw MirageSyncError.transferFailed(code: code, message: "")
-        }
-
-        let resumeMap = try indexResume(accept: accept, offer: offer)
-        var completedBytes: UInt64 = 0
-        for entry in offer.files {
-            if let plan = resumeMap[entry.index] {
-                completedBytes += plan.skip ? entry.size : plan.offset
-            }
-        }
-        onProgress?(completedBytes, offer.totalBytes, "")
 
         do {
+            try transport.writeFrame(
+                type: .transferOffer,
+                plaintext: encodedOffer,
+                idleTimeout: timeouts.streamIdle,
+                isCancelled: isCancelled
+            )
+
+            let accept = try awaitControlFrame(
+                expectedType: .transferAccept,
+                transferID: offer.transferID,
+                transport: transport,
+                timeout: timeouts.controlAccept,
+                isCancelled: isCancelled
+            ) { dict in
+                let parsed = try MirageSyncTransferAccept(dictionary: dict)
+                return (parsed.transferID, parsed)
+            }
+
+            guard accept.accepted else {
+                let code = accept.reason.isEmpty ? MirageSyncProtocol.ErrorCode.userDeclined.rawValue : accept.reason
+                throw MirageSyncError.transferFailed(code: code, message: "")
+            }
+
+            let resumeMap = try indexResume(accept: accept, offer: offer)
+            var completedBytes: UInt64 = 0
+            for entry in offer.files {
+                if let plan = resumeMap[entry.index] {
+                    completedBytes += plan.skip ? entry.size : plan.offset
+                }
+            }
+            onProgress?(completedBytes, offer.totalBytes, "")
+
             for entry in offer.files {
                 if isCancelled() || Task.isCancelled { throw MirageSyncError.cancelled }
                 let plan = resumeMap[entry.index]
@@ -126,32 +158,39 @@ enum MirageSyncTransferEngine {
                     totalBytes: offer.totalBytes,
                     completedBytes: &completedBytes,
                     transport: transport,
+                    idleTimeout: timeouts.streamIdle,
                     isCancelled: isCancelled,
                     onProgress: onProgress
                 )
             }
             if isCancelled() || Task.isCancelled { throw MirageSyncError.cancelled }
-            try transport.writeJSON(type: .transferCommit, object: ["transferId": offer.transferID])
+            try transport.writeJSON(
+                type: .transferCommit,
+                object: ["transferId": offer.transferID],
+                idleTimeout: timeouts.streamIdle,
+                isCancelled: isCancelled
+            )
+
+            let result = try awaitControlFrame(
+                expectedType: .transferResult,
+                transferID: offer.transferID,
+                transport: transport,
+                timeout: timeouts.controlResult,
+                isCancelled: isCancelled
+            ) { dict in
+                let parsed = try MirageSyncTransferResult(dictionary: dict)
+                return (parsed.transferID, parsed)
+            }
+
+            guard result.ok else {
+                let code = result.errorCode.isEmpty ? MirageSyncProtocol.ErrorCode.io.rawValue : result.errorCode
+                throw MirageSyncError.transferFailed(code: code, message: result.message)
+            }
+            return result
         } catch MirageSyncError.cancelled {
             sendCancelBestEffort(transport: transport, transferID: offer.transferID, reason: "Cancelled by sender")
             throw MirageSyncError.cancelled
         }
-
-        let result = try awaitControlFrame(
-            expectedType: .transferResult,
-            transferID: offer.transferID,
-            transport: transport,
-            isCancelled: isCancelled
-        ) { dict in
-            let parsed = try MirageSyncTransferResult(dictionary: dict)
-            return (parsed.transferID, parsed)
-        }
-
-        guard result.ok else {
-            let code = result.errorCode.isEmpty ? MirageSyncProtocol.ErrorCode.io.rawValue : result.errorCode
-            throw MirageSyncError.transferFailed(code: code, message: result.message)
-        }
-        return result
     }
 
     // MARK: - Receive
@@ -162,7 +201,9 @@ enum MirageSyncTransferEngine {
         offer: MirageSyncTransferOffer,
         stagingRoot: URL,
         delegate: MirageSyncReceiveDelegate,
+        isAuthorized: () -> Bool = { true },
         isCancelled: () -> Bool = { false },
+        timeouts: Timeouts = .default,
         onProgress: ((UInt64, UInt64, String) -> Void)? = nil
     ) throws -> MirageSyncTransferResult {
         let transport = session.transport
@@ -177,31 +218,49 @@ enum MirageSyncTransferEngine {
                 stagingRoot: stagingRoot,
                 delegate: delegate,
                 didAcceptOffer: &didAcceptOffer,
-                isCancelled: isCancelled
+                isAuthorized: isAuthorized,
+                isCancelled: isCancelled,
+                idleTimeout: timeouts.streamIdle
             )
 
-            try transport.writeJSON(type: .transferAccept, object: prepared.accept.dictionaryRepresentation)
+            try transport.writeJSON(
+                type: .transferAccept,
+                object: prepared.accept.dictionaryRepresentation,
+                idleTimeout: timeouts.streamIdle,
+                isCancelled: { isCancelled() || !isAuthorized() }
+            )
             onProgress?(prepared.bytesPresent, offer.totalBytes, "")
 
             var state = IncomingStreamState(
                 offer: offer,
                 resumeMap: prepared.resumeMap,
                 stagedDir: prepared.stagedDir,
+                sidecarURL: prepared.sidecarURL,
                 initialProgress: prepared.bytesPresent
             )
             defer { state.closeActiveHandle() }
 
             do {
                 while true {
+                    guard isAuthorized() else {
+                        throw MirageSyncError.authRejected(
+                            status: MirageSyncProtocol.AuthStatus.failed.rawValue,
+                            message: L("该设备已从信任列表中移除。")
+                        )
+                    }
                     if isCancelled() || Task.isCancelled { throw MirageSyncError.cancelled }
-                    let frame = try transport.readFrame()
+
+                    let frame = try transport.readFrame(
+                        idleTimeout: timeouts.streamIdle,
+                        isCancelled: { isCancelled() || !isAuthorized() }
+                    )
                     switch frame.type {
                     case .ping:
                         replyPong(transport: transport, ping: try? frame.jsonDictionary())
 
                     case .transferCancel:
                         state.closeActiveHandle()
-                        try? FileManager.default.removeItem(at: prepared.stagedDir)
+                        cleanupStaging(stagedDir: prepared.stagedDir, sidecarURL: prepared.sidecarURL)
                         throw MirageSyncError.cancelled
 
                     case .fileHeader:
@@ -217,7 +276,9 @@ enum MirageSyncTransferEngine {
                             session: session,
                             delegate: delegate,
                             didInvokeCommit: &didInvokeCommit,
-                            isCancelled: isCancelled
+                            isAuthorized: isAuthorized,
+                            isCancelled: isCancelled,
+                            idleTimeout: timeouts.streamIdle
                         )
 
                     default:
@@ -228,9 +289,23 @@ enum MirageSyncTransferEngine {
                 }
             } catch let error as MirageSyncError {
                 state.closeActiveHandle()
+                if !isAuthorized() {
+                    cleanupStaging(stagedDir: prepared.stagedDir, sidecarURL: prepared.sidecarURL)
+                    let authError = MirageSyncError.authRejected(
+                        status: MirageSyncProtocol.AuthStatus.failed.rawValue,
+                        message: L("该设备已从信任列表中移除。")
+                    )
+                    sendResultErrorBestEffort(
+                        transport: transport,
+                        transferID: transferID,
+                        errorCode: authError.errorCode,
+                        message: authError.localizedDescription
+                    )
+                    throw authError
+                }
                 if error.errorCode == MirageSyncProtocol.ErrorCode.checksumMismatch.rawValue
                     || error.errorCode == MirageSyncProtocol.ErrorCode.cancelled.rawValue {
-                    try? FileManager.default.removeItem(at: prepared.stagedDir)
+                    cleanupStaging(stagedDir: prepared.stagedDir, sidecarURL: prepared.sidecarURL)
                 }
                 sendResultErrorBestEffort(
                     transport: transport,
@@ -241,8 +316,22 @@ enum MirageSyncTransferEngine {
                 throw error
             } catch {
                 state.closeActiveHandle()
+                if !isAuthorized() {
+                    cleanupStaging(stagedDir: prepared.stagedDir, sidecarURL: prepared.sidecarURL)
+                    let authError = MirageSyncError.authRejected(
+                        status: MirageSyncProtocol.AuthStatus.failed.rawValue,
+                        message: L("该设备已从信任列表中移除。")
+                    )
+                    sendResultErrorBestEffort(
+                        transport: transport,
+                        transferID: transferID,
+                        errorCode: authError.errorCode,
+                        message: authError.localizedDescription
+                    )
+                    throw authError
+                }
                 if isCancelled() || Task.isCancelled {
-                    try? FileManager.default.removeItem(at: prepared.stagedDir)
+                    cleanupStaging(stagedDir: prepared.stagedDir, sidecarURL: prepared.sidecarURL)
                     sendResultErrorBestEffort(
                         transport: transport,
                         transferID: transferID,
@@ -270,7 +359,11 @@ enum MirageSyncTransferEngine {
     static func replyPong(transport: MirageSyncTransport, ping: [String: Any]?) {
         let timestamp = ping.flatMap { MirageSyncProtocol.int64Value($0["ts"]) }
             ?? Int64(Date().timeIntervalSince1970 * 1000)
-        try? transport.writeJSON(type: .pong, object: ["ts": NSNumber(value: timestamp)])
+        try? transport.writeJSON(
+            type: .pong,
+            object: ["ts": NSNumber(value: timestamp)],
+            idleTimeout: 5
+        )
     }
 
     // MARK: - Send Helpers
@@ -283,6 +376,7 @@ enum MirageSyncTransferEngine {
         totalBytes: UInt64,
         completedBytes: inout UInt64,
         transport: MirageSyncTransport,
+        idleTimeout: TimeInterval,
         isCancelled: () -> Bool,
         onProgress: ((UInt64, UInt64, String) -> Void)?
     ) throws {
@@ -296,12 +390,17 @@ enum MirageSyncTransferEngine {
             throw MirageSyncError.io("Source file changed during transfer: \(entry.path)")
         }
 
-        try transport.writeJSON(type: .fileHeader, object: [
-            "transferId": transferID,
-            "index": entry.index,
-            "offset": NSNumber(value: startOffset),
-            "length": NSNumber(value: remaining),
-        ])
+        try transport.writeJSON(
+            type: .fileHeader,
+            object: [
+                "transferId": transferID,
+                "index": entry.index,
+                "offset": NSNumber(value: startOffset),
+                "length": NSNumber(value: remaining),
+            ],
+            idleTimeout: idleTimeout,
+            isCancelled: isCancelled
+        )
 
         guard remaining > 0 else { return }
         let handle = try FileHandle(forReadingFrom: fileURL)
@@ -315,7 +414,13 @@ enum MirageSyncTransferEngine {
             guard !chunk.isEmpty else {
                 throw MirageSyncError.io("Unexpected EOF reading \(entry.path)")
             }
-            try transport.writeFileChunk(fileIndex: entry.index, offset: cursor, data: chunk)
+            try transport.writeFileChunk(
+                fileIndex: entry.index,
+                offset: cursor,
+                data: chunk,
+                idleTimeout: idleTimeout,
+                isCancelled: isCancelled
+            )
             cursor += UInt64(chunk.count)
             completedBytes += UInt64(chunk.count)
             onProgress?(completedBytes, totalBytes, entry.path)
@@ -326,12 +431,14 @@ enum MirageSyncTransferEngine {
         expectedType: MirageSyncProtocol.FrameType,
         transferID: String,
         transport: MirageSyncTransport,
+        timeout: TimeInterval,
         isCancelled: () -> Bool,
         decode: ([String: Any]) throws -> (id: String, model: T)
     ) throws -> T {
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
         while true {
             if isCancelled() || Task.isCancelled { throw MirageSyncError.cancelled }
-            let frame = try transport.readFrame()
+            let frame = try transport.readFrame(deadline: deadline, isCancelled: isCancelled)
             switch frame.type {
             case .ping:
                 replyPong(transport: transport, ping: try? frame.jsonDictionary())
@@ -364,6 +471,7 @@ enum MirageSyncTransferEngine {
         let accept: MirageSyncTransferAccept
         let resumeMap: [Int: MirageSyncResumePlan]
         let stagedDir: URL
+        let sidecarURL: URL
         let bytesPresent: UInt64
     }
 
@@ -371,6 +479,7 @@ enum MirageSyncTransferEngine {
         let offer: MirageSyncTransferOffer
         let resumeMap: [Int: MirageSyncResumePlan]
         let stagedDir: URL
+        let sidecarURL: URL
         var completedFiles: [Bool]
         var activeIndex: Int?
         var activeCursor: UInt64 = 0
@@ -382,11 +491,13 @@ enum MirageSyncTransferEngine {
             offer: MirageSyncTransferOffer,
             resumeMap: [Int: MirageSyncResumePlan],
             stagedDir: URL,
+            sidecarURL: URL,
             initialProgress: UInt64
         ) {
             self.offer = offer
             self.resumeMap = resumeMap
             self.stagedDir = stagedDir
+            self.sidecarURL = sidecarURL
             self.totalProgress = initialProgress
             var done = [Bool](repeating: false, count: offer.files.count)
             for entry in offer.files {
@@ -492,7 +603,9 @@ enum MirageSyncTransferEngine {
         stagingRoot: URL,
         delegate: MirageSyncReceiveDelegate,
         didAcceptOffer: inout Bool,
-        isCancelled: () -> Bool
+        isAuthorized: () -> Bool,
+        isCancelled: () -> Bool,
+        idleTimeout: TimeInterval
     ) throws -> PreparedReceiveContext {
         let transport = session.transport
         let transferID = offer.transferID
@@ -504,6 +617,47 @@ enum MirageSyncTransferEngine {
             throw error
         }
 
+        guard isAuthorized() else {
+            sendRejectBestEffort(transport: transport, transferID: transferID, reason: .authFailed)
+            throw MirageSyncError.authRejected(
+                status: MirageSyncProtocol.AuthStatus.failed.rawValue,
+                message: L("该设备已从信任列表中移除。")
+            )
+        }
+
+        guard !MirageSyncManifestBuilder.isSymbolicLink(stagingRoot.path) else {
+            sendRejectBestEffort(transport: transport, transferID: transferID, reason: .io)
+            throw MirageSyncError.io("Staging root is a symlink")
+        }
+        try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
+
+        let stagedDir = stagingRoot.appending(path: transferID, directoryHint: .isDirectory)
+        let sidecarURL = stagingRoot.appending(path: "\(transferID).meta.json", directoryHint: .notDirectory)
+        guard !MirageSyncManifestBuilder.isSymbolicLink(stagedDir.path) else {
+            sendRejectBestEffort(transport: transport, transferID: transferID, reason: .io)
+            throw MirageSyncError.io("Staged directory is a symlink")
+        }
+
+        let manifestFingerprint = MirageSyncCrypto.manifestFingerprint(for: offer)
+        let expectedSidecar = StageSidecar(
+            senderDeviceID: session.remotePeer.deviceID,
+            manifestFingerprint: manifestFingerprint
+        )
+        if FileManager.default.fileExists(atPath: stagedDir.path) {
+            let matchesSidecar: Bool
+            if let sidecarData = try? Data(contentsOf: sidecarURL),
+               let stored = try? JSONDecoder().decode(StageSidecar.self, from: sidecarData),
+               stored.senderDeviceID == expectedSidecar.senderDeviceID,
+               stored.manifestFingerprint == expectedSidecar.manifestFingerprint {
+                matchesSidecar = true
+            } else {
+                matchesSidecar = false
+            }
+            if !matchesSidecar {
+                cleanupStaging(stagedDir: stagedDir, sidecarURL: sidecarURL)
+            }
+        }
+
         let accept = delegate.syncTransferEngine(didReceiveOffer: offer, from: session.remotePeer)
         guard accept.accepted else {
             let reason = accept.reason.isEmpty ? MirageSyncProtocol.ErrorCode.userDeclined.rawValue : accept.reason
@@ -511,6 +665,14 @@ enum MirageSyncTransferEngine {
             throw MirageSyncError.transferFailed(code: reason, message: "")
         }
         didAcceptOffer = true
+
+        guard isAuthorized() else {
+            sendRejectBestEffort(transport: transport, transferID: transferID, reason: .authFailed)
+            throw MirageSyncError.authRejected(
+                status: MirageSyncProtocol.AuthStatus.failed.rawValue,
+                message: L("该设备已从信任列表中移除。")
+            )
+        }
 
         let resumeMap: [Int: MirageSyncResumePlan]
         do {
@@ -535,11 +697,6 @@ enum MirageSyncTransferEngine {
             }
         }
 
-        guard !MirageSyncManifestBuilder.isSymbolicLink(stagingRoot.path) else {
-            sendRejectBestEffort(transport: transport, transferID: transferID, reason: .io)
-            throw MirageSyncError.io("Staging root is a symlink")
-        }
-        try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
         if let available = availableCapacity(at: stagingRoot),
            available < bytesNeeded + minFreeSpaceBufferBytes {
             sendRejectBestEffort(transport: transport, transferID: transferID, reason: .insufficientSpace)
@@ -549,12 +706,10 @@ enum MirageSyncTransferEngine {
             )
         }
 
-        let stagedDir = stagingRoot.appending(path: transferID, directoryHint: .isDirectory)
-        guard !MirageSyncManifestBuilder.isSymbolicLink(stagedDir.path) else {
-            sendRejectBestEffort(transport: transport, transferID: transferID, reason: .io)
-            throw MirageSyncError.io("Staged directory is a symlink")
-        }
         try FileManager.default.createDirectory(at: stagedDir, withIntermediateDirectories: true)
+        if let sidecarData = try? JSONEncoder().encode(expectedSidecar) {
+            try? sidecarData.write(to: sidecarURL, options: .atomic)
+        }
 
         do {
             try prepareSkippedFiles(
@@ -562,17 +717,19 @@ enum MirageSyncTransferEngine {
                 resumeMap: resumeMap,
                 existingDir: delegate.syncTransferEngine(existingDirectoryFor: offer),
                 stagedDir: stagedDir,
-                isCancelled: isCancelled
+                isCancelled: { isCancelled() || !isAuthorized() }
             )
         } catch {
             sendRejectBestEffort(transport: transport, transferID: transferID, reason: .io)
             throw MirageSyncError.io("Failed copying deduplicated files: \(error.localizedDescription)")
         }
+        _ = idleTimeout
 
         return PreparedReceiveContext(
             accept: accept,
             resumeMap: resumeMap,
             stagedDir: stagedDir,
+            sidecarURL: sidecarURL,
             bytesPresent: bytesPresent
         )
     }
@@ -583,7 +740,9 @@ enum MirageSyncTransferEngine {
         session: MirageSyncSession,
         delegate: MirageSyncReceiveDelegate,
         didInvokeCommit: inout Bool,
-        isCancelled: () -> Bool
+        isAuthorized: () -> Bool,
+        isCancelled: () -> Bool,
+        idleTimeout: TimeInterval
     ) throws -> MirageSyncTransferResult {
         guard state.activeIndex == nil else {
             throw MirageSyncError.protocolError("TRANSFER_COMMIT while file still streaming")
@@ -596,13 +755,21 @@ enum MirageSyncTransferEngine {
             throw MirageSyncError.protocolError("Missing file before commit: \(state.offer.files[idx].path)")
         }
         try verifyStagedIntegrity(offer: state.offer, stagedDir: state.stagedDir, isCancelled: isCancelled)
+
+        guard isAuthorized() else {
+            throw MirageSyncError.authRejected(
+                status: MirageSyncProtocol.AuthStatus.failed.rawValue,
+                message: L("该设备已从信任列表中移除。")
+            )
+        }
+
         didInvokeCommit = true
         let savedID = try delegate.syncTransferEngine(
             commitStagedDirectory: state.stagedDir,
             for: state.offer,
             from: session.remotePeer
         )
-        try? FileManager.default.removeItem(at: state.stagedDir)
+        cleanupStaging(stagedDir: state.stagedDir, sidecarURL: state.sidecarURL)
         let result = MirageSyncTransferResult(
             transferID: transferID,
             ok: true,
@@ -610,7 +777,12 @@ enum MirageSyncTransferEngine {
             errorCode: "",
             message: ""
         )
-        try session.transport.writeJSON(type: .transferResult, object: result.dictionaryRepresentation)
+        try session.transport.writeJSON(
+            type: .transferResult,
+            object: result.dictionaryRepresentation,
+            idleTimeout: idleTimeout,
+            isCancelled: isCancelled
+        )
         return result
     }
 
@@ -687,6 +859,39 @@ enum MirageSyncTransferEngine {
                 )
             }
         }
+
+        let expectedLower = Set(offer.files.map { $0.path.lowercased() })
+        let rootResolved = stagedDir.standardizedFileURL.resolvingSymlinksInPath()
+        let rootPrefix = rootResolved.path.hasSuffix("/") ? rootResolved.path : rootResolved.path + "/"
+        if let enumerator = FileManager.default.enumerator(
+            at: rootResolved,
+            includingPropertiesForKeys: [.isSymbolicLinkKey, .isRegularFileKey, .isDirectoryKey],
+            options: []
+        ) {
+            for case let url as URL in enumerator {
+                if isCancelled() || Task.isCancelled { throw MirageSyncError.cancelled }
+                if MirageSyncManifestBuilder.isSymbolicLink(url.path) {
+                    throw MirageSyncError.invalidManifest("Symbolic link not allowed in staging")
+                }
+                let values = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .isDirectoryKey])
+                if values.isSymbolicLink == true {
+                    throw MirageSyncError.invalidManifest("Symbolic link not allowed in staging")
+                }
+                if values.isDirectory == true { continue }
+                guard values.isRegularFile == true else {
+                    throw MirageSyncError.invalidManifest("Unsupported special file in staging")
+                }
+                let itemPath = url.standardizedFileURL.path
+                guard itemPath.hasPrefix(rootPrefix) else {
+                    throw MirageSyncError.invalidManifest("Staged file escapes root")
+                }
+                let relative = String(itemPath.dropFirst(rootPrefix.count))
+                guard expectedLower.contains(relative.lowercased()) else {
+                    throw MirageSyncError.invalidManifest("Unexpected file in staging directory: \(relative)")
+                }
+            }
+        }
+
         let projectURL = try MirageSyncManifestBuilder.resolveContainedNoLinks(
             root: stagedDir,
             relativePath: "project.json"
@@ -717,6 +922,11 @@ enum MirageSyncTransferEngine {
             throw MirageSyncError.invalidManifest("Symlink target not allowed in staging")
         }
         return target
+    }
+
+    private static func cleanupStaging(stagedDir: URL, sidecarURL: URL) {
+        try? FileManager.default.removeItem(at: stagedDir)
+        try? FileManager.default.removeItem(at: sidecarURL)
     }
 
     private static func availableCapacity(at url: URL) -> UInt64? {
@@ -754,7 +964,11 @@ enum MirageSyncTransferEngine {
             conflictPolicy: .replace,
             resume: []
         )
-        try? transport.writeJSON(type: .transferAccept, object: reject.dictionaryRepresentation)
+        try? transport.writeJSON(
+            type: .transferAccept,
+            object: reject.dictionaryRepresentation,
+            idleTimeout: 2
+        )
     }
 
     private static func sendCancelBestEffort(
@@ -762,10 +976,15 @@ enum MirageSyncTransferEngine {
         transferID: String,
         reason: String
     ) {
-        try? transport.writeJSON(type: .transferCancel, object: [
-            "transferId": transferID,
-            "reason": reason,
-        ])
+        try? transport.writeJSON(
+            type: .transferCancel,
+            object: [
+                "transferId": transferID,
+                "reason": reason,
+            ],
+            idleTimeout: 0.5,
+            ignoreInterrupt: true
+        )
     }
 
     private static func sendResultErrorBestEffort(
@@ -781,6 +1000,10 @@ enum MirageSyncTransferEngine {
             errorCode: errorCode,
             message: message
         )
-        try? transport.writeJSON(type: .transferResult, object: result.dictionaryRepresentation)
+        try? transport.writeJSON(
+            type: .transferResult,
+            object: result.dictionaryRepresentation,
+            idleTimeout: 2
+        )
     }
 }

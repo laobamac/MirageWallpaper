@@ -158,6 +158,12 @@ final class MirageSyncPairingGate: @unchecked Sendable {
         case lockedOut
     }
 
+    enum SPAKE2PINBeginResult: Sendable {
+        case ready(pin: String, generation: UInt64)
+        case pinRequired
+        case lockedOut
+    }
+
     private struct Throttle {
         var failures = 0
         var nextAllowedNs: UInt64 = 0
@@ -182,6 +188,7 @@ final class MirageSyncPairingGate: @unchecked Sendable {
     private var activePIN = ""
     private var pinDeadlineNs: UInt64 = 0
     private var pinFailures = 0
+    private var pinGeneration: UInt64 = 0
 
     private var activeQRToken = ""
     private var qrDeadlineNs: UInt64 = 0
@@ -197,6 +204,7 @@ final class MirageSyncPairingGate: @unchecked Sendable {
             activePIN = next
             pinDeadlineNs = now &+ max(1_000, ttlMs) * 1_000_000
             pinFailures = 0
+            pinGeneration &+= 1
             globalFailures = 0
             globalWindowStartNs = 0
             globalLockoutUntilNs = 0
@@ -218,8 +226,67 @@ final class MirageSyncPairingGate: @unchecked Sendable {
         lock.withLock {
             activePIN = ""
             pinDeadlineNs = 0
+            pinGeneration &+= 1
             activeQRToken = ""
             qrDeadlineNs = 0
+        }
+    }
+
+    func beginSPAKE2PIN(remoteIP: String) -> SPAKE2PINBeginResult {
+        lock.withLock {
+            let now = DispatchTime.now().uptimeNanoseconds
+            pruneLocked(now: now)
+            if globalLockoutUntilNs > now { return .lockedOut }
+            let ipKey = "ip:\(remoteIP)"
+            if let locked = activeLockouts[ipKey], locked.lockedUntilNs > now { return .lockedOut }
+            if let entry = throttles[ipKey], entry.lockedUntilNs > now { return .lockedOut }
+            guard isPINOpenLocked(now: now) else { return .pinRequired }
+            return .ready(pin: activePIN, generation: pinGeneration)
+        }
+    }
+
+    func verifyAndConsumeSPAKE2PIN(
+        remoteIP: String,
+        submittedID: String,
+        expectedGeneration: UInt64,
+        verifier: () -> Bool
+    ) -> VerifyStatus {
+        let initialCheck: UInt64 = lock.withLock {
+            let now0 = DispatchTime.now().uptimeNanoseconds
+            return checkThrottleLocked(remoteIP: remoteIP, submittedID: submittedID, now: now0)
+        }
+        if initialCheck == UInt64.max {
+            return .lockedOut
+        }
+        let waitNs = min(initialCheck, Self.maxBackoffWaitNs)
+        if waitNs > 0 {
+            Thread.sleep(forTimeInterval: TimeInterval(waitNs) / 1_000_000_000.0)
+        }
+
+        return lock.withLock {
+            let now = DispatchTime.now().uptimeNanoseconds
+            if checkThrottleLocked(remoteIP: remoteIP, submittedID: submittedID, now: now) == UInt64.max {
+                return .lockedOut
+            }
+            guard isPINOpenLocked(now: now), pinGeneration == expectedGeneration else {
+                return .pinRequired
+            }
+            if verifier() {
+                activePIN = ""
+                pinDeadlineNs = 0
+                pinFailures = 0
+                pinGeneration &+= 1
+                clearThrottleLocked(remoteIP: remoteIP, submittedID: submittedID)
+                return .ok
+            }
+            pinFailures += 1
+            if pinFailures >= Self.lockoutFailures {
+                activePIN = ""
+                pinDeadlineNs = 0
+                pinGeneration &+= 1
+            }
+            let locked = recordFailureLocked(remoteIP: remoteIP, submittedID: submittedID, now: now)
+            return locked ? .lockedOut : .failed
         }
     }
 
@@ -267,6 +334,7 @@ final class MirageSyncPairingGate: @unchecked Sendable {
                     activePIN = ""
                     pinDeadlineNs = 0
                     pinFailures = 0
+                    pinGeneration &+= 1
                     clearThrottleLocked(remoteIP: remoteIP, submittedID: submittedID)
                     return .ok
                 }
@@ -274,6 +342,7 @@ final class MirageSyncPairingGate: @unchecked Sendable {
                 if pinFailures >= Self.lockoutFailures {
                     activePIN = ""
                     pinDeadlineNs = 0
+                    pinGeneration &+= 1
                 }
                 let locked = recordFailureLocked(remoteIP: remoteIP, submittedID: submittedID, now: now)
                 return locked ? .lockedOut : .failed
