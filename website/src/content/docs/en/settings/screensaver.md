@@ -13,7 +13,9 @@ description: Screen saver component, screen saver wallpaper, and dynamic lock-sc
 
 ## Screen saver wallpaper
 
-The **Set the now-playing wallpaper as screen saver** button is available when the current desktop wallpaper is a video or scene. The configuration saves its preset, custom properties, fill mode, and frame rate; the screen saver is always muted and capped at 60 FPS. Web and other unsupported types cannot be configured as the screen saver.
+The **Set the now-playing wallpaper as screen saver** button supports video, scene, and web wallpapers. The configuration saves the preset, custom properties, colors, and frame rate. Videos and scenes also preserve the fill mode. Web wallpapers preserve preset resource overlays and require the existing trust confirmation before configuration.
+
+The screen saver is always silent. Web videos and animations keep playing, while audio-reactive effects receive silent input. The web frame rate setting primarily limits `requestAnimationFrame`; WebKit schedules CSS animations and video playback. **Screen saver follows desktop** also synchronizes web wallpapers. Dynamic lock screens continue to accept video and scene wallpapers only.
 
 The screen saver uses an independent host, so the main Mirage app does not need to stay open. Custom changes to the same wallpaper are synchronized to the screen saver configuration.
 

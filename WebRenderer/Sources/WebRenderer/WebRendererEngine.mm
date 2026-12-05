@@ -13,6 +13,11 @@
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
+@interface WKWebView (MirageScreenSaver)
+- (void)_setWindowOcclusionDetectionEnabled:(BOOL)enabled;
+- (void)_setPageMuted:(NSUInteger)state;
+@end
+
 // HEIC keeps a 5K still in the low hundreds of KB. Macs without an HEVC encoder
 // return a null destination, so fall back to JPEG rather than writing nothing.
 static BOOL WRWriteImage(CGImageRef image, NSString *path, CFStringRef type) {
@@ -67,8 +72,10 @@ static NSString *const kStrictAudioGuardJS = @"\
   var __isTop=false;try{__isTop=window.top===window;}catch(e){}\
   var __muted=__isTop?!!window.__mirage_audio_guard_initial_muted:true;\
   var __paused=false;\
+  var __nativeMuted=!!window.__mirage_audio_guard_native_muted;\
+  try{delete window.__mirage_audio_guard_native_muted;}catch(e){}\
   try{delete window.__mirage_audio_guard_initial_muted;}catch(e){}\
-  function __blocked(){return __muted||__paused;}\
+  function __blocked(){return (__muted&&!__nativeMuted)||__paused;}\
   var __media=new Set(),__mediaDesired=new WeakMap();\
   var __mediaProto=window.HTMLMediaElement&&HTMLMediaElement.prototype;\
   var __mutedDescriptor=__mediaProto?Object.getOwnPropertyDescriptor(__mediaProto,'muted'):null;\
@@ -182,11 +189,12 @@ static NSString *const kStrictAudioGuardJS = @"\
   if(!__isTop){try{window.top.postMessage({tag:__messageTag,kind:'query'},'*');}catch(e){}}\
 })();";
 
-static NSString *WRStrictAudioGuardScript(BOOL initiallyMuted) {
+static NSString *WRStrictAudioGuardScript(BOOL initiallyMuted, BOOL nativeMuted) {
     NSString *prefix = initiallyMuted
         ? @"window.__mirage_audio_guard_initial_muted=true;"
         : @"window.__mirage_audio_guard_initial_muted=false;";
-    return [prefix stringByAppendingString:kStrictAudioGuardJS];
+    return [[prefix stringByAppendingFormat:@"window.__mirage_audio_guard_native_muted=%@;",
+             nativeMuted ? @"true" : @"false"] stringByAppendingString:kStrictAudioGuardJS];
 }
 
 // WE JS API shim, installed at document-start (≈ CEF OnContextCreated).
@@ -687,7 +695,7 @@ static NSString *WRColorScript(NSDictionary *value) {
     return [source stringByAppendingFormat:@"\n__mirageSetColor(%@);", json ?: @"{}"];
 }
 
-@interface WebRendererEngine () <WKScriptMessageHandler>
+@interface WebRendererEngine () <WKScriptMessageHandler, WKUIDelegate>
 @property (nonatomic, strong) WKWebView *webView;
 @property (nonatomic, strong) WKUserContentController *userContentController;
 @property (nonatomic, strong) WRWeakScriptMessageHandler *messageHandlerProxy;
@@ -716,6 +724,7 @@ static NSString *WRColorScript(NSDictionary *value) {
 @property (nonatomic, copy) NSString *userPropertyGeneration;
 @property (nonatomic, assign) NSUInteger propertyApplySerial;
 @property (nonatomic, assign) BOOL propertySnapshotApplied;
+@property (nonatomic, assign) BOOL propertySnapshotDispatched;
 @property (nonatomic, assign) BOOL audioSpectrumStarted;
 @property (nonatomic, assign) BOOL audioSpectrumRequested;
 @property (nonatomic, assign) BOOL audioListenerDemand;
@@ -738,6 +747,7 @@ static NSString *WRColorScript(NSDictionary *value) {
     c.enableAudioSpectrum = YES;
     c.enableAudioPlayback = YES;
     c.initiallySuspendsMediaPlayback = NO;
+    c.screenSaverMode = NO;
     c.initialVolume = 1.0f;
     c.brightness = 1.0f; c.contrast = 1.0f; c.saturation = 1.0f;
     c.frameRate = 60;
@@ -775,7 +785,8 @@ static NSString *WRColorScript(NSDictionary *value) {
     [ucc addUserScript:_colorScript];
     WKUserScript *audioGuard = [[WKUserScript alloc]
         initWithSource:WRStrictAudioGuardScript(
-            _muted || _config.initiallySuspendsMediaPlayback)
+            _muted || _config.initiallySuspendsMediaPlayback,
+            _config.screenSaverMode && [WKWebView instancesRespondToSelector:@selector(_setPageMuted:)])
         injectionTime:WKUserScriptInjectionTimeAtDocumentStart
         forMainFrameOnly:NO];
     [ucc addUserScript:audioGuard];
@@ -818,6 +829,7 @@ static NSString *WRColorScript(NSDictionary *value) {
     // wallpaper host has no UI to show them in.
     cfg.preferences.javaScriptCanOpenWindowsAutomatically = NO;
     cfg.suppressesIncrementalRendering = NO;
+    if (_config.screenSaverMode) cfg.preferences.inactiveSchedulingPolicy = WKInactiveSchedulingPolicyNone;
     if (_config.enableAudioPlayback) {
         cfg.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
     }
@@ -834,6 +846,13 @@ static NSString *WRColorScript(NSDictionary *value) {
 
     _webView = [[WKWebView alloc] initWithFrame:frame configuration:cfg];
     _webView.navigationDelegate = self;
+    if (_config.screenSaverMode) {
+        _webView.UIDelegate = self;
+        if ([_webView respondsToSelector:@selector(_setWindowOcclusionDetectionEnabled:)])
+            [_webView _setWindowOcclusionDetectionEnabled:NO];
+        if ([_webView respondsToSelector:@selector(_setPageMuted:)])
+            [_webView _setPageMuted:1];
+    }
     _webView.customUserAgent = (_config.userAgent.length > 0) ? _config.userAgent : kDefaultUserAgent;
     if (@available(macOS 13.0, *)) {
         _webView.inspectable = _config.enableInspector ? YES : NO;
@@ -925,6 +944,7 @@ static NSString *WRColorScript(NSDictionary *value) {
     _contentReadinessGeneration += 1;
     _propertyApplySerial += 1;
     _propertySnapshotApplied = NO;
+    _propertySnapshotDispatched = NO;
     _userPropertySnapshot = nil;
     _userPropertyGeneration = nil;
     [_pendingJS removeAllObjects];
@@ -962,7 +982,11 @@ static NSString *WRColorScript(NSDictionary *value) {
     WRManifest *manifest = _manifest;
     if (manifest == nil) return;
     NSString *entry = manifest.entryHTML ?: @"index.html";
-    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"we-wallpaper://wallpaper/%@", entry]];
+    NSURLComponents *components = [NSURLComponents new];
+    components.scheme = @"we-wallpaper";
+    components.host = @"wallpaper";
+    components.path = [@"/" stringByAppendingString:entry];
+    NSURL *url = components.URL;
     fprintf(stderr, "WebRenderer: loading %s\n", entry.UTF8String ?: "index.html");
     [_webView loadRequest:[NSURLRequest requestWithURL:url]];
 }
@@ -1033,8 +1057,10 @@ static NSString *WRColorScript(NSDictionary *value) {
         if (error != nil) {
             fprintf(stderr, "WebRenderer: property snapshot failed: %s\n",
                     error.localizedDescription.UTF8String ?: "unknown error");
+            if (self->_config.screenSaverMode && self.loadFailureHandler) self.loadFailureHandler(error);
             return;
         }
+        self.propertySnapshotDispatched = YES;
         NSInteger status = [result respondsToSelector:@selector(integerValue)] ? [result integerValue] : 0;
         if (status == 1) {
             self.propertySnapshotApplied = YES;
@@ -1085,6 +1111,11 @@ static NSString *WRColorScript(NSDictionary *value) {
 }
 
 - (void)setPlaybackVolume:(float)volume muted:(BOOL)muted paused:(BOOL)paused {
+    if (_config.screenSaverMode) {
+        volume = 0;
+        muted = YES;
+        if ([_webView respondsToSelector:@selector(_setPageMuted:)]) [_webView _setPageMuted:1];
+    }
     _volume = fmaxf(0.0f, fminf(1.0f, volume));
     _muted = muted;
     _paused = paused;
@@ -1275,6 +1306,19 @@ static NSString *WRColorScript(NSDictionary *value) {
     if (generation != _contentReadinessGeneration || !_didFinishLoad ||
         _contentReadyReported) return;
 
+    if (_config.screenSaverMode && !_propertySnapshotDispatched) {
+        if (attempts <= 0) {
+            if (self.loadFailureHandler) self.loadFailureHandler(
+                [NSError errorWithDomain:@"WebRenderer" code:1 userInfo:nil]);
+            return;
+        }
+        __weak WebRendererEngine *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            [weakSelf probeContentReadinessForGeneration:generation attempts:attempts - 1];
+        });
+        return;
+    }
+
     // didFinishNavigation precedes the first compositor commit. A tiny snapshot
     // is a public WebKit synchronization point that proves the page process has
     // produced pixels without allocating a full-display bitmap.
@@ -1294,7 +1338,11 @@ static NSString *WRColorScript(NSDictionary *value) {
             if (strongSelf.contentReadyHandler) strongSelf.contentReadyHandler();
             return;
         }
-        if (attempts <= 0) return;
+        if (attempts <= 0) {
+            if (strongSelf->_config.screenSaverMode && strongSelf.loadFailureHandler)
+                strongSelf.loadFailureHandler(error ?: [NSError errorWithDomain:@"WebRenderer" code:2 userInfo:nil]);
+            return;
+        }
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC),
                        dispatch_get_main_queue(), ^{
             [strongSelf probeContentReadinessForGeneration:generation
@@ -1334,6 +1382,8 @@ static NSString *WRColorScript(NSDictionary *value) {
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
     (void)navigation;
     _didFinishLoad = YES;
+    if (_config.screenSaverMode && [webView respondsToSelector:@selector(_setPageMuted:)])
+        [webView _setPageMuted:1];
     [self setColorAdjustment:_colorAdjustment];
     fprintf(stderr, "WebRenderer: navigation finished url=%s; injecting user properties\n",
             webView.URL.absoluteString.UTF8String ?: "unknown");
@@ -1410,6 +1460,7 @@ static NSString *WRColorScript(NSDictionary *value) {
     _didFinishLoad = NO;
     _propertyApplySerial += 1;
     fprintf(stderr, "WebRenderer: navigation failed: %s\n", error.localizedDescription.UTF8String ?: "");
+    if (error.code != NSURLErrorCancelled && self.loadFailureHandler) self.loadFailureHandler(error);
 }
 
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
@@ -1417,6 +1468,38 @@ static NSString *WRColorScript(NSDictionary *value) {
     _didFinishLoad = NO;
     _propertyApplySerial += 1;
     fprintf(stderr, "WebRenderer: provisional load failed: %s\n", error.localizedDescription.UTF8String ?: "");
+    if (error.code != NSURLErrorCancelled && self.loadFailureHandler) self.loadFailureHandler(error);
+}
+
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+    (void)webView;
+    _didFinishLoad = NO;
+    _propertyApplySerial += 1;
+    _contentReadinessGeneration += 1;
+    if (self.loadFailureHandler) self.loadFailureHandler(
+        [NSError errorWithDomain:@"WebRenderer" code:3 userInfo:nil]);
+}
+
+- (void)webView:(WKWebView *)webView runJavaScriptAlertPanelWithMessage:(NSString *)message
+initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(void))completionHandler {
+    completionHandler();
+}
+
+- (void)webView:(WKWebView *)webView runJavaScriptConfirmPanelWithMessage:(NSString *)message
+initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL))completionHandler {
+    completionHandler(NO);
+}
+
+- (void)webView:(WKWebView *)webView runJavaScriptTextInputPanelWithPrompt:(NSString *)prompt
+defaultText:(NSString *)defaultText initiatedByFrame:(WKFrameInfo *)frame
+completionHandler:(void (^)(NSString *))completionHandler {
+    completionHandler(nil);
+}
+
+- (void)webView:(WKWebView *)webView requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)origin
+initiatedByFrame:(WKFrameInfo *)frame type:(WKMediaCaptureType)type
+decisionHandler:(void (^)(WKPermissionDecision))decisionHandler {
+    decisionHandler(WKPermissionDecisionDeny);
 }
 
 - (void)userContentController:(WKUserContentController *)ucc didReceiveScriptMessage:(WKScriptMessage *)message {

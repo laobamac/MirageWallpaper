@@ -91,6 +91,7 @@ struct UnsafeWallpaper: View {
         }
         .onDisappear {
             guard !continued else { return }
+            if case .setAsScreenSaver = request.action { return }
             let model = AppDelegate.shared.wallpaperViewModel
             if case .applyOnDisplay(let displayID) = request.action {
                 model.cancelPendingPreview(wallpaperID: wallpaper.id, onDisplay: displayID)
@@ -115,6 +116,8 @@ struct UnsafeWallpaper: View {
             viewModel.applyOnDisplay(wallpaper, displayID: displayID)
         case .applyToAllDisplays:
             viewModel.applyToAllDisplays(wallpaper)
+        case .setAsScreenSaver:
+            AppDelegate.shared.contentViewModel.setAsScreenSaver(wallpaper)
         }
         dismiss()
     }

@@ -220,7 +220,8 @@ final class WallpaperFollowService: ObservableObject {
             wait(.waitingForWallpaper, for: target)
             return
         }
-        guard state.wallpaper.kind == .video || state.wallpaper.kind == .scene else {
+        guard state.wallpaper.kind == .video || state.wallpaper.kind == .scene ||
+                (target == .screenSaver && state.wallpaper.kind == .web) else {
             wait(.unsupportedWallpaper, for: target)
             return
         }

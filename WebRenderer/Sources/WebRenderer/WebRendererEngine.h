@@ -27,6 +27,7 @@ typedef struct {
     BOOL enableAudioSpectrum;        // start WRAudioTap for wallpaperRegisterAudioListener
     BOOL enableAudioPlayback;        // allow media autoplay with sound
     BOOL initiallySuspendsMediaPlayback; // host barrier completed before first navigation
+    BOOL screenSaverMode;
     float brightness;
     float contrast;
     float saturation;
@@ -61,6 +62,7 @@ typedef struct {
 /// snapshot. Desktop hosts use this to keep replacement windows hidden until the
 /// page can actually be presented.
 @property (nonatomic, copy, nullable) void (^contentReadyHandler)(void);
+@property (nonatomic, copy, nullable) void (^loadFailureHandler)(NSError *error);
 
 // Load via we-wallpaper://wallpaper/<entry> (served by WRURLSchemeHandler).
 - (void)openWallpaper:(WRManifest *)manifest;

@@ -182,6 +182,7 @@ class ContentViewModel: DropDelegate {
             case applyToCurrent
             case applyOnDisplay(CGDirectDisplayID)
             case applyToAllDisplays
+            case setAsScreenSaver
         }
         let id = UUID()
         let wallpaper: WEWallpaper
@@ -636,6 +637,66 @@ class ContentViewModel: DropDelegate {
         self.importAlertPresented = true
     }
     
+    func setAsScreenSaver(_ wallpaper: WEWallpaper) {
+        let wallpaperViewModel = AppDelegate.shared.wallpaperViewModel
+        if wallpaper.kind == .web, !wallpaperViewModel.isTrusted(wallpaper) {
+            warningUnsafeWallpaperModal(which: wallpaper, action: .setAsScreenSaver)
+            return
+        }
+        WallpaperFollowService.shared.beginManualConfiguration(.screenSaver)
+        let requestID = ScreenSaverManager.shared.beginConfigurationRequest()
+        let sourceDisplay = wallpaperViewModel.selectedDisplayKey
+        let requestedAt = ProcessInfo.processInfo.systemUptime
+        Task { @MainActor in
+            await wallpaperViewModel.refreshScriptStorage(for: wallpaper)
+            configureScreenSaver(wallpaper, requestedAt: requestedAt, requestID: requestID,
+                                 sourceDisplay: sourceDisplay)
+        }
+    }
+
+    private func configureScreenSaver(_ wallpaper: WEWallpaper, requestedAt: TimeInterval,
+                                      requestID: UUID, sourceDisplay: DisplayKey) {
+        let wallpaperViewModel = AppDelegate.shared.wallpaperViewModel
+        let runtime = wallpaperViewModel.loadRuntime(for: wallpaper)
+        let properties = wallpaperViewModel.effectiveProperties(for: wallpaper, runtime: runtime)
+        let fps = Int(AppDelegate.shared.globalSettingsViewModel.settings.fps)
+        var context = ScreenSaverManager.ConfigurationContext(
+            wallpaperID: wallpaper.id, runtime: runtime, fps: fps, sourceDisplay: sourceDisplay)
+        context.capturedAt = requestedAt
+        let manager = ScreenSaverManager.shared
+        let needsInstallation = !manager.isInstalled
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result {
+                if needsInstallation { try manager.install() }
+                try manager.configure(
+                    with: wallpaper,
+                    runtime: runtime,
+                    properties: properties,
+                    fps: fps,
+                    context: context,
+                    requestID: requestID
+                )
+            }
+            DispatchQueue.main.async {
+                switch result {
+                case .success:
+                    wallpaperViewModel.saveRuntime()
+                    self.screenSaverFeedback = ScreenSaverFeedback(
+                        title: L("已设为屏保"),
+                        message: L("“%@”将在下次启动屏保时显示。", wallpaper.project.title)
+                    )
+                case .failure(let error):
+                    guard !(error is CancellationError) else { return }
+                    self.screenSaverFeedback = ScreenSaverFeedback(
+                        title: L("设置屏保失败"),
+                        message: error.localizedDescription
+                    )
+                }
+            }
+        }
+    }
+
     func warningUnsafeWallpaperModal(which wallpaper: WEWallpaper,
                                      action: PendingTrustRequest.Action = .applyToCurrent) {
         self.pendingTrustRequest = PendingTrustRequest(wallpaper: wallpaper, action: action)
