@@ -90,11 +90,23 @@ Matrix4d InvertPlanarEffectProjection(const Matrix4d& etvp) {
     homography(2, 0) = etvp(3, 0);
     homography(2, 1) = etvp(3, 1);
     homography(2, 2) = etvp(3, 3);
-    if (! homography.allFinite() || std::abs(homography.determinant()) <= 1e-12) {
+    if (! homography.allFinite()) {
         return Matrix4d::Identity();
     }
-    const Matrix3d h_inv = homography.inverse();
-    if (! h_inv.allFinite()) {
+    // Scale uniformly and reject edge-on collapsed texture axes (smaller than
+    // float32 cos(pi/2) precision noise) before inverting.
+    const double scale = homography.cwiseAbs().maxCoeff();
+    if (! std::isfinite(scale) || scale <= 0.0) {
+        return Matrix4d::Identity();
+    }
+    const Matrix3d h_norm = homography / scale;
+    if (h_norm.col(0).cwiseAbs().maxCoeff() <= 1e-6 ||
+        h_norm.col(1).cwiseAbs().maxCoeff() <= 1e-6 || ! h_norm.allFinite() ||
+        std::abs(h_norm.determinant()) <= 1e-10) {
+        return Matrix4d::Identity();
+    }
+    const Matrix3d h_inv = h_norm.inverse() / scale;
+    if (! h_inv.allFinite() || ! h_inv.cast<float>().allFinite()) {
         return Matrix4d::Identity();
     }
     Matrix4d inv = Matrix4d::Zero();
@@ -109,6 +121,211 @@ Matrix4d InvertPlanarEffectProjection(const Matrix4d& etvp) {
     inv(3, 1)    = h_inv(2, 1);
     inv(3, 3)    = h_inv(2, 2);
     return inv;
+}
+
+// Fits the affine mapping from normalized effect-texture coordinates
+// (qx = 2u - 1, qy = 1 - 2v, 0, 1) into a single planar mesh's local space.
+// Rejects skinned meshes or non-planar / non-affine meshes (returning nullopt)
+// so callers fall back to the logical quad card dimensions.
+std::optional<Matrix4d> TryExtractPlanarUvToMeshLocal(const SceneMesh& mesh) {
+    if (mesh.Submeshes().size() != 1) return std::nullopt;
+    const auto& submesh = mesh.Submeshes().front();
+    if (submesh.vertex_arrays.size() != 1) return std::nullopt;
+    const auto& va = submesh.vertex_arrays.front();
+    if (va.InstanceRate() || va.OneSize() == 0 || va.Data() == nullptr) return std::nullopt;
+    const usize vertex_count = va.VertexCount();
+    if (vertex_count < 3) return std::nullopt;
+
+    bool  has_pos    = false;
+    bool  has_uv     = false;
+    usize pos_offset = 0;
+    usize pos_count  = 0;
+    usize uv_offset  = 0;
+    usize uv_count   = 0;
+    usize offset     = 0;
+    for (const auto& attr : va.Attributes()) {
+        if (attr.name == WE_IN_BLENDINDICES || attr.name == WE_IN_BLENDWEIGHTS) {
+            return std::nullopt;
+        }
+        const usize count = SceneVertexArray::TypeCount(attr.type);
+        if (attr.name == WE_IN_POSITION) {
+            has_pos    = true;
+            pos_offset = offset;
+            pos_count  = count;
+        } else if (attr.name == WE_IN_TEXCOORD) {
+            has_uv    = true;
+            uv_offset = offset;
+            uv_count  = count;
+        }
+        offset += SceneVertexArray::RealAttributeSize(attr);
+    }
+    if (! has_pos || ! has_uv || pos_count < 2 || uv_count < 2) return std::nullopt;
+
+    const float* data   = va.Data();
+    const usize  stride = va.OneSize();
+    auto         read_pos = [&](usize idx) -> Vector3d {
+        const float* v = data + idx * stride + pos_offset;
+        return Vector3d(static_cast<double>(v[0]),
+                        static_cast<double>(v[1]),
+                        pos_count >= 3 ? static_cast<double>(v[2]) : 0.0);
+    };
+    auto read_q = [&](usize idx) -> Vector2d {
+        const float* v = data + idx * stride + uv_offset;
+        return Vector2d(2.0 * static_cast<double>(v[0]) - 1.0,
+                        1.0 - 2.0 * static_cast<double>(v[1]));
+    };
+
+    double max_pos_abs = 0.0;
+    for (usize i = 0; i < vertex_count; ++i) {
+        const Vector3d p = read_pos(i);
+        const Vector2d q = read_q(i);
+        if (! p.allFinite() || ! q.allFinite()) return std::nullopt;
+        max_pos_abs = std::max(max_pos_abs, p.cwiseAbs().maxCoeff());
+    }
+
+    const usize    i0 = 0;
+    const Vector2d q0 = read_q(i0);
+
+    usize  i1         = 0;
+    double best_dist2 = 0.0;
+    for (usize i = 1; i < vertex_count; ++i) {
+        const double d2 = (read_q(i) - q0).squaredNorm();
+        if (d2 > best_dist2) {
+            best_dist2 = d2;
+            i1         = i;
+        }
+    }
+    if (! std::isfinite(best_dist2) || best_dist2 <= 1e-18) return std::nullopt;
+
+    const Vector2d dq1       = read_q(i1) - q0;
+    usize          i2        = 0;
+    double         best_area = 0.0;
+    for (usize i = 1; i < vertex_count; ++i) {
+        const Vector2d d    = read_q(i) - q0;
+        const double   area = std::abs(dq1.x() * d.y() - dq1.y() * d.x());
+        if (area > best_area) {
+            best_area = area;
+            i2        = i;
+        }
+    }
+    if (! std::isfinite(best_area) || best_area <= 1e-12 * best_dist2) return std::nullopt;
+
+    const Vector2d dq2 = read_q(i2) - q0;
+    Matrix2d       d_q;
+    d_q.col(0)       = dq1;
+    d_q.col(1)       = dq2;
+    const double det = d_q(0, 0) * d_q(1, 1) - d_q(0, 1) * d_q(1, 0);
+    if (! std::isfinite(det) || std::abs(det) <= 1e-24) return std::nullopt;
+
+    const Vector3d              p0 = read_pos(i0);
+    Eigen::Matrix<double, 3, 2> d_p;
+    d_p.col(0) = read_pos(i1) - p0;
+    d_p.col(1) = read_pos(i2) - p0;
+    const Eigen::Matrix<double, 3, 2> basis  = d_p * d_q.inverse();
+    const Vector3d                    axis_x = basis.col(0);
+    const Vector3d                    axis_y = basis.col(1);
+    const Vector3d                    origin = p0 - basis * q0;
+    if (! axis_x.allFinite() || ! axis_y.allFinite() || ! origin.allFinite()) {
+        return std::nullopt;
+    }
+
+    const double   nx     = axis_x.norm();
+    const double   ny     = axis_y.norm();
+    const Vector3d normal = axis_x.cross(axis_y);
+    const double   area3d = normal.norm();
+    if (! std::isfinite(nx) || ! std::isfinite(ny) || nx <= 0.0 || ny <= 0.0 ||
+        ! std::isfinite(area3d) || area3d <= 1e-12 * nx * ny) {
+        return std::nullopt;
+    }
+
+    const double tol = 1e-3 * std::max({ max_pos_abs, nx, ny });
+    for (usize i = 0; i < vertex_count; ++i) {
+        const Vector2d q         = read_q(i);
+        const Vector3d predicted = origin + axis_x * q.x() + axis_y * q.y();
+        if ((predicted - read_pos(i)).norm() > tol) return std::nullopt;
+    }
+
+    Matrix4d m             = Matrix4d::Identity();
+    m.block<3, 1>(0, 0)    = axis_x;
+    m.block<3, 1>(0, 1)    = axis_y;
+    m.block<3, 1>(0, 2)    = normal / area3d;
+    m.block<3, 1>(0, 3)    = origin;
+    return m;
+}
+
+std::optional<Matrix4d>
+ResolveEffectProjectionLocalTransform(SceneNode* source, const SceneUniformNodeData* node_data,
+                                      bool has_explicit_source) {
+    if (source == nullptr) return std::nullopt;
+
+    auto make_card_local = [](const Matrix4d& base, double w, double h, double ox, double oy)
+        -> std::optional<Matrix4d> {
+        if (! std::isfinite(w) || ! std::isfinite(h) || w <= 0.0 || h <= 0.0 ||
+            ! std::isfinite(ox) || ! std::isfinite(oy)) {
+            return std::nullopt;
+        }
+        return base * Affine3d(Translation3d(ox, oy, 0.0)).matrix() *
+               Affine3d(Scaling(w * 0.5, h * 0.5, 1.0)).matrix();
+    };
+
+    double logical_w = 0.0;
+    double logical_h = 0.0;
+    double offset_x  = 0.0;
+    double offset_y  = 0.0;
+    if (has_explicit_source && node_data != nullptr) {
+        offset_x = static_cast<double>(node_data->effect_projection_offset[0]);
+        offset_y = static_cast<double>(node_data->effect_projection_offset[1]);
+        if (node_data->effect_projection_size[0] > 0.0f &&
+            node_data->effect_projection_size[1] > 0.0f) {
+            logical_w = static_cast<double>(node_data->effect_projection_size[0]);
+            logical_h = static_cast<double>(node_data->effect_projection_size[1]);
+        } else if (source->Size().x() > 0.0f && source->Size().y() > 0.0f) {
+            logical_w = static_cast<double>(source->Size().x());
+            logical_h = static_cast<double>(source->Size().y());
+        }
+    } else {
+        logical_w = static_cast<double>(source->Size().x());
+        logical_h = static_cast<double>(source->Size().y());
+    }
+
+    if (has_explicit_source && node_data != nullptr && node_data->effect_projection_mesh != nullptr) {
+        const SceneMesh* mesh = node_data->effect_projection_mesh;
+        Matrix4d         base = node_data->effect_projection_use_node_geometry_transform
+                                    ? source->GeometryTransform()
+                                    : Matrix4d::Identity();
+        base                  = base * mesh->GeometryTransform();
+        if (auto uv_to_mesh = TryExtractPlanarUvToMeshLocal(*mesh)) {
+            return base * (*uv_to_mesh);
+        }
+        return make_card_local(base, logical_w, logical_h, offset_x, offset_y);
+    }
+
+    if (has_explicit_source) {
+        const Matrix4d base =
+            source->HasHitCenter()
+                ? Affine3d(Translation3d(static_cast<double>(source->HitCenter().x()),
+                                         static_cast<double>(source->HitCenter().y()),
+                                         0.0))
+                      .matrix()
+                : source->GeometryTransform();
+        return make_card_local(base, logical_w, logical_h, offset_x, offset_y);
+    }
+
+    if (const SceneMesh* mesh = source->Mesh()) {
+        if (auto uv_to_mesh = TryExtractPlanarUvToMeshLocal(*mesh)) {
+            return source->GeometryTransform() * mesh->GeometryTransform() * (*uv_to_mesh);
+        }
+    }
+
+    const Matrix4d fallback_base =
+        source->HasHitCenter()
+            ? Affine3d(Translation3d(static_cast<double>(source->HitCenter().x()),
+                                     static_cast<double>(source->HitCenter().y()),
+                                     0.0))
+                  .matrix()
+            : (source->GeometryTransform() *
+               (source->Mesh() ? source->Mesh()->GeometryTransform() : Matrix4d::Identity()));
+    return make_card_local(fallback_base, logical_w, logical_h, 0.0, 0.0);
 }
 
 } // namespace
@@ -487,20 +704,14 @@ void SceneUniformUpdater::UpdateUniforms(SceneNode* pNode, sprite_map_t& sprites
             Matrix4d effectModel = modelTrans;
             if (! composites_to_screen && hasNodeData &&
                 nodeDataPtr->effect_projection_node != nullptr) {
-                const auto& nodeData = *nodeDataPtr;
-                auto*       source   = nodeData.effect_projection_node;
+                auto* source = nodeDataPtr->effect_projection_node;
                 source->UpdateTrans();
-                layerModel  = source->ModelTrans() * source->GeometryTransform();
-                effectModel = layerModel;
-                if (nodeData.effect_projection_size[0] > 0.0f &&
-                    nodeData.effect_projection_size[1] > 0.0f) {
-                    effectModel =
-                        effectModel *
-                        Affine3d(
-                            Scaling(static_cast<double>(nodeData.effect_projection_size[0]) * 0.5,
-                                    static_cast<double>(nodeData.effect_projection_size[1]) * 0.5,
-                                    1.0))
-                            .matrix();
+                layerModel = source->ModelTrans() * source->GeometryTransform();
+                if (auto local_tex =
+                        ResolveEffectProjectionLocalTransform(source, nodeDataPtr, true)) {
+                    effectModel = source->ModelTrans() * (*local_tex);
+                } else {
+                    effectModel = layerModel;
                 }
             }
             if (info.has_LAYERMODELMATRIX)
@@ -524,39 +735,21 @@ void SceneUniformUpdater::UpdateUniforms(SceneNode* pNode, sprite_map_t& sprites
         }
     }
     if (reqETVP || reqETVPI) {
-        Matrix4d   etvp                 = Matrix4d::Identity();
-        Matrix4d   etvp_inv             = Matrix4d::Identity();
-        const bool is_fullscreen_effect = hasNodeData && nodeDataPtr->effect_projection_fullscreen;
-        if (! is_fullscreen_effect) {
-            SceneNode* source = (hasNodeData && nodeDataPtr->effect_projection_node != nullptr)
-                                    ? nodeDataPtr->effect_projection_node
-                                    : pNode;
-            auto       source_screen = NodeScreenTransform(source, render_view);
-            if (source_screen) {
-                Matrix4d tex_model = source_screen->model;
-                if (source->HasHitCenter()) {
-                    const Vector2f hit_center = source->HitCenter();
-                    tex_model =
-                        tex_model * Affine3d(Translation3d(static_cast<double>(hit_center.x()),
-                                                           static_cast<double>(hit_center.y()),
-                                                           0.0))
-                                        .matrix();
-                }
-                double half_w = 0.0;
-                double half_h = 0.0;
-                if (hasNodeData && nodeDataPtr->effect_projection_size[0] > 0.0f &&
-                    nodeDataPtr->effect_projection_size[1] > 0.0f) {
-                    half_w = static_cast<double>(nodeDataPtr->effect_projection_size[0]) * 0.5;
-                    half_h = static_cast<double>(nodeDataPtr->effect_projection_size[1]) * 0.5;
-                } else if (source->Size().x() > 0.0f && source->Size().y() > 0.0f) {
-                    half_w = static_cast<double>(source->Size().x()) * 0.5;
-                    half_h = static_cast<double>(source->Size().y()) * 0.5;
-                }
-                if (half_w > 0.0 && half_h > 0.0) {
-                    tex_model = tex_model * Affine3d(Scaling(half_w, half_h, 1.0)).matrix();
-                }
-                const Matrix4d candidate = source_screen->view_projection * tex_model;
-                if (candidate.allFinite()) {
+        Matrix4d   etvp                   = Matrix4d::Identity();
+        Matrix4d   etvp_inv               = Matrix4d::Identity();
+        const bool has_explicit_source    = hasNodeData && nodeDataPtr->effect_projection_node != nullptr;
+        const bool is_fullscreen_effect   = hasNodeData && nodeDataPtr->effect_projection_fullscreen;
+        const bool standalone_effect_quad = ! has_explicit_source && cam_name == "effect" &&
+                                            camera_override == nullptr;
+        if (! is_fullscreen_effect && ! standalone_effect_quad) {
+            SceneNode* source        = has_explicit_source ? nodeDataPtr->effect_projection_node : pNode;
+            auto       source_screen = NodeTransform(source, render_view, true, false);
+            auto       local_tex     = ResolveEffectProjectionLocalTransform(
+                source, nodeDataPtr, has_explicit_source);
+            if (source_screen && local_tex) {
+                const Matrix4d candidate =
+                    source_screen->view_projection * source_screen->model * (*local_tex);
+                if (candidate.allFinite() && candidate.cast<float>().allFinite()) {
                     etvp = candidate;
                     if (reqETVPI) {
                         etvp_inv = InvertPlanarEffectProjection(etvp);

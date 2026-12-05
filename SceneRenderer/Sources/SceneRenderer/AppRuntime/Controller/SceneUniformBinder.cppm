@@ -77,7 +77,10 @@ struct SceneUniformNodeData {
     std::optional<std::array<float, 3>>        eye_position_override;
     bool                                       effect_projection_fullscreen { false };
     SceneNode*                                 effect_projection_node { nullptr };
+    const SceneMesh*                           effect_projection_mesh { nullptr };
+    bool                                       effect_projection_use_node_geometry_transform { true };
     std::array<float, 2>                       effect_projection_size { 0.0f, 0.0f };
+    std::array<float, 2>                       effect_projection_offset { 0.0f, 0.0f };
 };
 
 struct SceneCameraParallax {

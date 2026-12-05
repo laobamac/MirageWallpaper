@@ -825,6 +825,29 @@ bool ResizeRenderTarget(Scene& scene, const std::string& name, i32 width, i32 he
     return true;
 }
 
+struct TextEffectProjection {
+    std::array<float, 2> size { 0.0f, 0.0f };
+    std::array<float, 2> offset { 0.0f, 0.0f };
+};
+
+TextEffectProjection ComputeTextEffectProjection(const text::TextGeometry& geometry,
+                                                 i32                       logical_w,
+                                                 i32                       logical_h) {
+    const float u_span =
+        logical_w > 0 ? std::min(1.0f, geometry.uv_source_width / static_cast<float>(logical_w))
+                      : 1.0f;
+    const float v_span =
+        logical_h > 0 ? std::min(1.0f, geometry.uv_source_height / static_cast<float>(logical_h))
+                      : 1.0f;
+    return {
+        .size = {
+            u_span > 0.0f ? geometry.draw_width / u_span : geometry.draw_width,
+            v_span > 0.0f ? geometry.draw_height / v_span : geometry.draw_height,
+        },
+        .offset = { geometry.draw_offset_x, geometry.draw_offset_y },
+    };
+}
+
 struct TextRuntimeFbo {
     std::string   name;
     std::uint32_t scale { 1 };
@@ -884,13 +907,12 @@ struct TextRuntimeTargets {
             changed |= ResizeRenderTarget(*scene, fbo.name, w, h);
         }
 
-        const std::array<float, 2> effect_size {
-            geometry.effect_frame_width,
-            geometry.effect_frame_height,
-        };
+        const auto effect_projection =
+            ComputeTextEffectProjection(geometry, next_logical_w, next_logical_h);
         for (auto& item : effect_nodes) {
             if (item.node == nullptr) continue;
-            item.data.effect_projection_size = effect_size;
+            item.data.effect_projection_size   = effect_projection.size;
+            item.data.effect_projection_offset = effect_projection.offset;
             if (shader_updater) shader_updater->SetNodeData(item.node, item.data);
         }
 
@@ -4082,8 +4104,11 @@ void ParseImageObj(ParseContext& context, wpscene::ImageObject& img_obj,
                     svData.parallaxDepth = { wpimgobj.parallaxDepth[0], wpimgobj.parallaxDepth[1] };
                     svData.effect_projection_fullscreen = wpimgobj.fullscreen;
                     svData.effect_projection_node       = spImgNode.as_ptr();
-                    svData.effect_projection_size       = { static_cast<float>(effect_extent[0]),
-                                                            static_cast<float>(effect_extent[1]) };
+                    svData.effect_projection_mesh =
+                        wpimgobj.fullscreen ? nullptr : &imgEffectLayer->FinalMesh();
+                    svData.effect_projection_use_node_geometry_transform = false;
+                    svData.effect_projection_size = { effect_target_size[0],
+                                                      effect_target_size[1] };
                     if (puppet && wpmat.use_puppet) {
                         svData.puppet_layer = image_puppet_layer;
                         RegisterPuppetLayer(context, spEffNode.as_ptr(), svData.puppet_layer);
@@ -5464,6 +5489,9 @@ void ParseTextObj(ParseContext& context, wpscene::TextObject& obj) {
         compose_node->CopyTrans(*sp_node.as_ptr());
         compose_node->ID() = obj.id;
         compose_node->SetSize({ object_w, object_h });
+        auto compose_mesh = std::make_shared<SceneMesh>(/*dynamic=*/wants_dynamic_text);
+        const auto initial_effect_projection =
+            ComputeTextEffectProjection(initial_geometry, initial_logical_w, initial_logical_h);
 
         auto layer = std::make_shared<SceneImageEffectLayer>(has_text_effect ? compose_node.as_ptr()
                                                                              : sp_node.as_ptr(),
@@ -5488,9 +5516,11 @@ void ParseTextObj(ParseContext& context, wpscene::TextObject& obj) {
             bg_node->AddMesh(bg_mesh);
 
             SceneUniformNodeData bg_sv;
-            bg_sv.effect_projection_node = compose_node.as_ptr();
-            bg_sv.effect_projection_size = { initial_geometry.effect_frame_width,
-                                             initial_geometry.effect_frame_height };
+            bg_sv.effect_projection_node                        = compose_node.as_ptr();
+            bg_sv.effect_projection_mesh                        = compose_mesh.get();
+            bg_sv.effect_projection_use_node_geometry_transform = true;
+            bg_sv.effect_projection_size                        = initial_effect_projection.size;
+            bg_sv.effect_projection_offset                      = initial_effect_projection.offset;
             context.shader_updater->SetNodeData(bg_node.as_ptr(), bg_sv);
             runtime_targets->effect_nodes.push_back(TextRuntimeEffectNode {
                 .node = bg_node.as_ptr(),
@@ -5653,8 +5683,10 @@ void ParseTextObj(ParseContext& context, wpscene::TextObject& obj) {
                     sv.propagatedParallaxDepth = { obj.parallaxDepth[0], obj.parallaxDepth[1] };
                     sv.parallaxDepth           = { obj.parallaxDepth[0], obj.parallaxDepth[1] };
                     sv.effect_projection_node  = compose_node.as_ptr();
-                    sv.effect_projection_size  = { initial_geometry.effect_frame_width,
-                                                   initial_geometry.effect_frame_height };
+                    sv.effect_projection_mesh  = compose_mesh.get();
+                    sv.effect_projection_use_node_geometry_transform = true;
+                    sv.effect_projection_size   = initial_effect_projection.size;
+                    sv.effect_projection_offset = initial_effect_projection.offset;
                     sr::Map<std::string, SceneShaderValueAnimation> final_quad_shader_values;
                     if (! LoadMaterial(*context.vfs,
                                        wpmat,
@@ -5706,6 +5738,11 @@ void ParseTextObj(ParseContext& context, wpscene::TextObject& obj) {
             auto resolve_mesh = std::make_shared<SceneMesh>();
             resolve_mesh->AddMaterial(std::move(resolved->material));
             resolve_node->AddMesh(std::move(resolve_mesh));
+            resolved->sv.effect_projection_node                        = compose_node.as_ptr();
+            resolved->sv.effect_projection_mesh                        = compose_mesh.get();
+            resolved->sv.effect_projection_use_node_geometry_transform = true;
+            resolved->sv.effect_projection_size   = initial_effect_projection.size;
+            resolved->sv.effect_projection_offset = initial_effect_projection.offset;
             context.shader_updater->SetNodeData(resolve_node.as_ptr(), resolved->sv);
             runtime_targets->effect_nodes.push_back(TextRuntimeEffectNode {
                 .node = resolve_node.as_ptr(),
@@ -5720,7 +5757,6 @@ void ParseTextObj(ParseContext& context, wpscene::TextObject& obj) {
             layer->SetFinalResolveEffect(std::move(resolve_effect));
         }
 
-        auto compose_mesh = std::make_shared<SceneMesh>(/*dynamic=*/wants_dynamic_text);
         GenCardMesh(*compose_mesh,
                     { static_cast<float>(runtime_targets->logical_w),
                       static_cast<float>(runtime_targets->logical_h) });
