@@ -96,7 +96,7 @@ class PackagingTests(unittest.TestCase):
         shared_icd.write_text('{}')
         texture = shared / 'Resources/assets/test.tex'
         texture.write_bytes(b'old')
-        for name in ['libMirageSceneSaver.dylib', 'libMoltenVK.dylib']:
+        for name in ['libMirageSceneSaver.dylib', 'libMirageWebSaver.dylib', 'libMoltenVK.dylib']:
             (frameworks / name).write_bytes(name.encode())
         self.put('materials/texture.tex')
         icd = self.app / 'Contents/Resources/Renderers/vulkan/icd.d/MoltenVK_icd.json'
