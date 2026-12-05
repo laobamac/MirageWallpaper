@@ -125,6 +125,8 @@ enum MirageSyncHandshake {
         local: MirageSyncLocalIdentity,
         auth: MirageSyncClientAuthConfig,
         trustStore: MirageSyncTrustStoreProtocol,
+        remoteHost: String = "",
+        remotePort: UInt16 = 0,
         timeoutSeconds: TimeInterval = 15
     ) throws -> MirageSyncSession {
         let transport = MirageSyncTransport(socket: socket)
@@ -214,8 +216,12 @@ enum MirageSyncHandshake {
         let serverAuthFrame = try transport.readFrameExpecting(.serverAuth)
         let serverAuth = try serverAuthFrame.jsonDictionary()
         let statusRaw = MirageSyncProtocol.nonNullString(serverAuth["status"]) ?? ""
+        let serverMessage = MirageSyncProtocol.nonNullString(serverAuth["message"]) ?? ""
         guard statusRaw == MirageSyncProtocol.AuthStatus.ok.rawValue else {
-            throw MirageSyncError.authRejected(status: statusRaw, message: "")
+            let rejectMessage = serverMessage == "Untrusted peer identity key"
+                ? L("对方设备密钥已变更，请移除旧信任记录后重新配对。")
+                : ""
+            throw MirageSyncError.authRejected(status: statusRaw, message: rejectMessage)
         }
 
         let serverID = MirageSyncProtocol.nonNullString(serverAuth["deviceId"]) ?? ""
@@ -242,13 +248,24 @@ enum MirageSyncHandshake {
         }
 
         if auth.mode == .trusted {
-            guard let trusted = trustStore.find(deviceID: serverPeer.deviceID),
-                  MirageSyncCrypto.constantTimeEquals(trusted.fingerprintHex, serverPeer.fingerprintHex) else {
+            guard let trusted = trustStore.find(deviceID: serverPeer.deviceID) else {
                 throw MirageSyncError.authRejected(
                     status: MirageSyncProtocol.AuthStatus.pinRequired.rawValue,
                     message: ""
                 )
             }
+            guard MirageSyncCrypto.constantTimeEquals(trusted.fingerprintHex, serverPeer.fingerprintHex) else {
+                throw MirageSyncError.authRejected(
+                    status: MirageSyncProtocol.AuthStatus.failed.rawValue,
+                    message: L("对方设备密钥已变更，请移除旧信任记录后重新配对。")
+                )
+            }
+            try saveTrustedPeer(
+                serverPeer,
+                into: trustStore,
+                host: remoteHost,
+                port: remotePort
+            )
         } else {
             guard let pairingKey,
                   let proofStr = MirageSyncProtocol.nonNullString(serverAuth["pairingProof"]),
@@ -270,7 +287,12 @@ enum MirageSyncHandshake {
                     message: ""
                 )
             }
-            try saveTrustedPeer(serverPeer, into: trustStore)
+            try saveTrustedPeer(
+                serverPeer,
+                into: trustStore,
+                host: remoteHost,
+                port: remotePort
+            )
         }
 
         try transport.setReadTimeout(seconds: 0)
@@ -427,7 +449,14 @@ enum MirageSyncHandshake {
             derivedPairingKey = matchedKey
         }
 
-        try saveTrustedPeer(clientPeer, into: trustStore)
+        let candidateHost = (remoteIP == "unknown" || remoteIP.isEmpty) ? "" : remoteIP
+        try saveTrustedPeer(
+            clientPeer,
+            into: trustStore,
+            host: candidateHost,
+            port: 0,
+            defaultPortIfUnknown: MirageSyncProtocol.defaultPort
+        )
 
         let localPubX963 = local.publicKeyX963
         let localFingerprint = MirageSyncCrypto.fingerprintHex(localPubX963)
@@ -472,14 +501,49 @@ enum MirageSyncHandshake {
 
     private static func saveTrustedPeer(
         _ peer: MirageSyncPeerInfo,
-        into trustStore: MirageSyncTrustStoreProtocol
+        into trustStore: MirageSyncTrustStoreProtocol,
+        host: String = "",
+        port: UInt16 = 0,
+        defaultPortIfUnknown: UInt16 = 0
     ) throws {
+        let existing = trustStore.find(deviceID: peer.deviceID)
+        let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedHost: String
+        if !trimmedHost.isEmpty {
+            if trimmedHost == "127.0.0.1",
+               let prev = existing?.lastHost,
+               !prev.isEmpty,
+               prev != "127.0.0.1" {
+                resolvedHost = prev
+            } else {
+                resolvedHost = trimmedHost
+            }
+        } else {
+            resolvedHost = existing?.lastHost ?? ""
+        }
+
+        let resolvedPort: UInt16
+        if port > 0 {
+            resolvedPort = port
+        } else if let prevPort = existing?.lastPort, prevPort > 0 {
+            resolvedPort = prevPort
+        } else if !resolvedHost.isEmpty, defaultPortIfUnknown > 0 {
+            resolvedPort = defaultPortIfUnknown
+        } else {
+            resolvedPort = 0
+        }
+
+        let resolvedCaps = peer.capabilities.isEmpty ? (existing?.capabilities ?? []) : peer.capabilities
+        let pairedAt = existing?.pairedAtMs ?? Int64(Date().timeIntervalSince1970 * 1000)
         try trustStore.save(MirageSyncTrustedPeer(
             deviceID: peer.deviceID,
             deviceName: peer.deviceName,
             platform: peer.platform,
             fingerprintHex: peer.fingerprintHex,
-            pairedAtMs: Int64(Date().timeIntervalSince1970 * 1000)
+            pairedAtMs: pairedAt,
+            lastHost: resolvedHost,
+            lastPort: resolvedPort,
+            capabilities: resolvedCaps
         ))
     }
 

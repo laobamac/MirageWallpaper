@@ -82,6 +82,8 @@ enum MirageSyncClient {
                 local: local,
                 auth: auth,
                 trustStore: trustStore,
+                remoteHost: trimmed,
+                remotePort: port,
                 timeoutSeconds: handshakeTimeoutSeconds
             )
         } catch {

@@ -8,6 +8,7 @@ import Combine
 import CryptoKit
 import Darwin
 import Foundation
+import Network
 
 struct MirageSyncDiscoveredPeer: Identifiable, Equatable, Hashable, Sendable {
     var id: String { deviceID.isEmpty ? serviceName : deviceID }
@@ -71,6 +72,9 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
     private var resolvedByServiceName: [String: MirageSyncDiscoveredPeer] = [:]
     private var activeIncomingProgressIDs: [String: UUID] = [:]
     private var pairingTimer: Timer?
+    private var activeQRToken: String?
+    private var pathMonitor: NWPathMonitor?
+    private let networkMonitorQueue = DispatchQueue(label: "cn.laobamac.Mirage.peer-sync-netmon")
 
     override init() {
         let support = FileManager.default.urls(
@@ -97,6 +101,25 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
     var onlineTrustedPeers: [MirageSyncDiscoveredPeer] {
         let trusted = trustedIDs
         return discoveredPeers.filter { !$0.deviceID.isEmpty && trusted.contains($0.deviceID) }
+    }
+
+    var reachableTrustedPeers: [MirageSyncDiscoveredPeer] {
+        let online = onlineTrustedPeers
+        let onlineIDs = Set(online.map(\.deviceID))
+        var combined = online
+        for trusted in trustedPeers where !onlineIDs.contains(trusted.deviceID) {
+            guard !trusted.lastHost.isEmpty, trusted.lastPort > 0 else { continue }
+            combined.append(MirageSyncDiscoveredPeer(
+                serviceName: "saved-\(trusted.deviceID)",
+                deviceID: trusted.deviceID,
+                name: trusted.deviceName,
+                platform: trusted.platform,
+                capabilities: trusted.capabilities,
+                host: trusted.lastHost,
+                port: trusted.lastPort
+            ))
+        }
+        return combined
     }
 
     var hasOnlineTrustedPeer: Bool {
@@ -130,20 +153,8 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
             let addresses = Self.activeIPv4Addresses()
             self.localAddresses = addresses
             self.activePIN = pin
-            if let host = addresses.first, self.listenPort > 0 {
-                let qrPayload = MirageSyncQRPairingPayload(
-                    version: MirageSyncProtocol.version,
-                    host: host,
-                    port: self.listenPort,
-                    fingerprintHex: identity.fingerprintHex,
-                    token: qrToken,
-                    deviceID: "",
-                    deviceName: ""
-                )
-                self.activeQRURI = qrPayload.uriString
-            } else {
-                self.activeQRURI = nil
-            }
+            self.activeQRToken = qrToken
+            self.updateActiveQRURIOnMain(addresses: addresses, qrToken: qrToken, identity: identity)
             self.pairingTimer?.invalidate()
             self.pairingTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: false) { [weak self] _ in
                 self?.cancelPairing()
@@ -158,6 +169,7 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
             self.pairingTimer = nil
             self.pairingGate.closePairingWindows()
             self.activePIN = nil
+            self.activeQRToken = nil
             self.activeQRURI = nil
         }
     }
@@ -260,11 +272,14 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
             return
         }
 
-        let isWorkshop = WallpaperLibrary.shared.isWorkshopSource(wallpaper)
-        let candidateWorkshopID = wallpaper.project.workshopid?.rawValue
-            ?? (isWorkshop ? wallpaper.wallpaperDirectory.lastPathComponent : "")
+        let isWorkshopDir = WallpaperLibrary.shared.isWorkshopSource(wallpaper)
+        let explicitWorkshopID = wallpaper.project.workshopid?.rawValue ?? ""
+        let folderWorkshopID = isWorkshopDir ? wallpaper.wallpaperDirectory.lastPathComponent : ""
+        let candidateWorkshopID = MirageSyncLibraryIngestor.isValidWorkshopID(explicitWorkshopID)
+            ? explicitWorkshopID
+            : folderWorkshopID
         let sourceKind: MirageSyncProtocol.SourceKind =
-            (isWorkshop && MirageSyncLibraryIngestor.isValidWorkshopID(candidateWorkshopID))
+            MirageSyncLibraryIngestor.isValidWorkshopID(candidateWorkshopID)
             ? .workshop
             : .local
 
@@ -400,28 +415,8 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
             localAddresses = Self.activeIPv4Addresses()
             isRunning = true
 
-            let service = NetService(
-                domain: "local.",
-                type: MirageSyncProtocol.serviceType,
-                name: "\(identity.deviceName)-\(String(identity.deviceID.prefix(6)))",
-                port: Int32(port)
-            )
-            let txt: [String: Data] = [
-                "v": Data("\(MirageSyncProtocol.version)".utf8),
-                "id": Data(identity.deviceID.utf8),
-                "name": Data(identity.deviceName.utf8),
-                "platform": Data(identity.platform.utf8),
-                "caps": Data(identity.capabilityWireStrings.joined(separator: ",").utf8),
-            ]
-            service.setTXTRecord(NetService.data(fromTXTRecord: txt))
-            service.delegate = self
-            service.publish()
-            publisher = service
-
-            let netBrowser = NetServiceBrowser()
-            netBrowser.delegate = self
-            netBrowser.searchForServices(ofType: MirageSyncProtocol.serviceType, inDomain: "local.")
-            browser = netBrowser
+            restartBonjourOnMain(identity: identity, port: port)
+            startNetworkMonitorOnMain()
         } catch {
             stopOnMain()
             errorMessage = error.localizedDescription
@@ -439,8 +434,80 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
         pairingTimer = nil
         pairingGate.closePairingWindows()
         activePIN = nil
+        activeQRToken = nil
         activeQRURI = nil
 
+        pathMonitor?.cancel()
+        pathMonitor = nil
+
+        stopBonjourOnMain()
+
+        server?.stop()
+        server = nil
+
+        let pendingProgressIDs = stateLock.withLock { () -> [UUID] in
+            let ids = Array(activeIncomingProgressIDs.values)
+            activeIncomingProgressIDs.removeAll()
+            return ids
+        }
+        let cancelMessage = MirageSyncError.cancelled.localizedDescription
+        for jobID in pendingProgressIDs {
+            MobileTransferProgressModel.shared.fail(id: jobID, message: cancelMessage)
+        }
+    }
+
+    private func refreshTrustedPeersOnMain() {
+        trustedPeers = trustStore.list()
+    }
+
+    private func updateActiveQRURIOnMain(
+        addresses: [String],
+        qrToken: String,
+        identity: MirageSyncLocalIdentity
+    ) {
+        if let host = addresses.first, listenPort > 0 {
+            let qrPayload = MirageSyncQRPairingPayload(
+                version: MirageSyncProtocol.version,
+                host: host,
+                port: listenPort,
+                fingerprintHex: identity.fingerprintHex,
+                token: qrToken,
+                deviceID: "",
+                deviceName: ""
+            )
+            activeQRURI = qrPayload.uriString
+        } else {
+            activeQRURI = nil
+        }
+    }
+
+    private func restartBonjourOnMain(identity: MirageSyncLocalIdentity, port: UInt16) {
+        stopBonjourOnMain()
+        let service = NetService(
+            domain: "local.",
+            type: MirageSyncProtocol.serviceType,
+            name: "\(identity.deviceName)-\(String(identity.deviceID.prefix(6)))",
+            port: Int32(port)
+        )
+        let txt: [String: Data] = [
+            "v": Data("\(MirageSyncProtocol.version)".utf8),
+            "id": Data(identity.deviceID.utf8),
+            "name": Data(identity.deviceName.utf8),
+            "platform": Data(identity.platform.utf8),
+            "caps": Data(identity.capabilityWireStrings.joined(separator: ",").utf8),
+        ]
+        service.setTXTRecord(NetService.data(fromTXTRecord: txt))
+        service.delegate = self
+        service.publish()
+        publisher = service
+
+        let netBrowser = NetServiceBrowser()
+        netBrowser.delegate = self
+        netBrowser.searchForServices(ofType: MirageSyncProtocol.serviceType, inDomain: "local.")
+        browser = netBrowser
+    }
+
+    private func stopBonjourOnMain() {
         browser?.stop()
         browser?.delegate = nil
         browser = nil
@@ -456,13 +523,30 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
         pendingResolveServices.removeAll()
         resolvedByServiceName.removeAll()
         discoveredPeers = []
-
-        server?.stop()
-        server = nil
     }
 
-    private func refreshTrustedPeersOnMain() {
-        trustedPeers = trustStore.list()
+    private func startNetworkMonitorOnMain() {
+        pathMonitor?.cancel()
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] _ in
+            DispatchQueue.main.async {
+                self?.handleNetworkPathUpdateOnMain()
+            }
+        }
+        monitor.start(queue: networkMonitorQueue)
+        pathMonitor = monitor
+    }
+
+    private func handleNetworkPathUpdateOnMain() {
+        guard isRunning, listenPort > 0 else { return }
+        let updated = Self.activeIPv4Addresses()
+        guard updated != localAddresses else { return }
+        localAddresses = updated
+        guard let identity = stateLock.withLock({ localIdentity }) else { return }
+        if let qrToken = activeQRToken {
+            updateActiveQRURIOnMain(addresses: updated, qrToken: qrToken, identity: identity)
+        }
+        restartBonjourOnMain(identity: identity, port: listenPort)
     }
 
     private func loadOrCreateIdentity() throws -> MirageSyncLocalIdentity {
@@ -475,13 +559,16 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
             attributes: [.posixPermissions: 0o700]
         )
 
-        let meta: StoredIdentityMeta
+        let hadExistingMeta: Bool
+        var meta: StoredIdentityMeta
         if let data = try? Data(contentsOf: metadataURL),
            let decoded = try? JSONDecoder().decode(StoredIdentityMeta.self, from: data),
            MirageSyncProtocol.isValidDeviceID(decoded.deviceID) {
             meta = decoded
+            hadExistingMeta = true
         } else {
             meta = StoredIdentityMeta(deviceID: UUID().uuidString.uppercased())
+            hadExistingMeta = false
             let data = try JSONEncoder().encode(meta)
             try data.write(to: metadataURL, options: .atomic)
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: metadataURL.path)
@@ -492,6 +579,16 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
            let loaded = try? P256.Signing.PrivateKey(rawRepresentation: keyData) {
             signingKey = loaded
         } else {
+            if hadExistingMeta {
+                meta = StoredIdentityMeta(deviceID: UUID().uuidString.uppercased())
+                if let rotatedData = try? JSONEncoder().encode(meta) {
+                    try? rotatedData.write(to: metadataURL, options: .atomic)
+                    try? FileManager.default.setAttributes(
+                        [.posixPermissions: 0o600],
+                        ofItemAtPath: metadataURL.path
+                    )
+                }
+            }
             let created = MirageSyncCrypto.generateIdentityKey()
             try created.rawRepresentation.write(to: keyURL, options: .atomic)
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyURL.path)
@@ -663,6 +760,9 @@ extension MirageSyncService: MirageSyncReceiveDelegate {
               MirageSyncLibraryIngestor.isValidWorkshopID(offer.wallpaperID) else {
             return nil
         }
+        if let existing = WallpaperLibrary.shared.workshopItemDirectory(for: offer.wallpaperID) {
+            return existing
+        }
         return WallpaperLibrary.shared.managedWorkshopDirectory
             .appending(path: offer.wallpaperID, directoryHint: .isDirectory)
     }
@@ -706,6 +806,15 @@ extension MirageSyncService: MirageSyncReceiveDelegate {
                 MobileTransferProgressModel.shared.fail(id: jobID, message: error.localizedDescription)
             }
             throw error
+        }
+    }
+
+    func syncTransferEngine(didAbortTransferID transferID: String, error: Error) {
+        let jobID = stateLock.withLock {
+            activeIncomingProgressIDs.removeValue(forKey: transferID)
+        }
+        if let jobID {
+            MobileTransferProgressModel.shared.fail(id: jobID, message: error.localizedDescription)
         }
     }
 }
@@ -775,6 +884,23 @@ extension MirageSyncService: NetServiceBrowserDelegate, NetServiceDelegate {
             port: port
         )
         resolvedByServiceName[sender.name] = peer
+        if !remoteDeviceID.isEmpty, let existing = trustStore.find(deviceID: remoteDeviceID) {
+            let updatedCaps = caps.isEmpty ? existing.capabilities : caps
+            let updated = MirageSyncTrustedPeer(
+                deviceID: existing.deviceID,
+                deviceName: peer.name,
+                platform: platform.isEmpty ? existing.platform : platform,
+                fingerprintHex: existing.fingerprintHex,
+                pairedAtMs: existing.pairedAtMs,
+                lastHost: host,
+                lastPort: port,
+                capabilities: updatedCaps
+            )
+            if updated != existing {
+                try? trustStore.save(updated)
+                refreshTrustedPeersOnMain()
+            }
+        }
         publishDiscoveredPeers()
     }
 

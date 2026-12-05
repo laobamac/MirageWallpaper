@@ -212,6 +212,9 @@ enum MirageSyncManifestBuilder {
         var relative = (MirageSyncProtocol.nonNullString(project["file"]) ?? fallback)
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "\\", with: "/")
+        while relative.hasPrefix("./") {
+            relative.removeFirst(2)
+        }
         if relative.isEmpty { relative = fallback }
         let candidate = try resolveContainedNoLinks(root: directory, relativePath: relative)
         if isRegularFileWithoutSymlink(candidate.path) { return }

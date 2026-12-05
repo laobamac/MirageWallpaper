@@ -21,10 +21,13 @@ protocol MirageSyncReceiveDelegate: AnyObject {
         for offer: MirageSyncTransferOffer,
         from sender: MirageSyncPeerInfo
     ) throws -> String
+
+    func syncTransferEngine(didAbortTransferID transferID: String, error: Error)
 }
 
 extension MirageSyncReceiveDelegate {
     func syncTransferEngine(existingDirectoryFor offer: MirageSyncTransferOffer) -> URL? { nil }
+    func syncTransferEngine(didAbortTransferID transferID: String, error: Error) {}
 }
 
 // MARK: - Transfer Engine
@@ -164,81 +167,102 @@ enum MirageSyncTransferEngine {
     ) throws -> MirageSyncTransferResult {
         let transport = session.transport
         let transferID = offer.transferID
-
-        let prepared = try prepareReceiveContext(
-            session: session,
-            offer: offer,
-            stagingRoot: stagingRoot,
-            delegate: delegate,
-            isCancelled: isCancelled
-        )
-
-        try transport.writeJSON(type: .transferAccept, object: prepared.accept.dictionaryRepresentation)
-        onProgress?(prepared.bytesPresent, offer.totalBytes, "")
-
-        var state = IncomingStreamState(
-            offer: offer,
-            resumeMap: prepared.resumeMap,
-            stagedDir: prepared.stagedDir,
-            initialProgress: prepared.bytesPresent
-        )
-        defer { state.closeActiveHandle() }
+        var didAcceptOffer = false
+        var didInvokeCommit = false
 
         do {
-            while true {
-                if isCancelled() || Task.isCancelled { throw MirageSyncError.cancelled }
-                let frame = try transport.readFrame()
-                switch frame.type {
-                case .ping:
-                    replyPong(transport: transport, ping: try? frame.jsonDictionary())
+            let prepared = try prepareReceiveContext(
+                session: session,
+                offer: offer,
+                stagingRoot: stagingRoot,
+                delegate: delegate,
+                didAcceptOffer: &didAcceptOffer,
+                isCancelled: isCancelled
+            )
 
-                case .transferCancel:
-                    state.closeActiveHandle()
-                    try? FileManager.default.removeItem(at: prepared.stagedDir)
-                    throw MirageSyncError.cancelled
+            try transport.writeJSON(type: .transferAccept, object: prepared.accept.dictionaryRepresentation)
+            onProgress?(prepared.bytesPresent, offer.totalBytes, "")
 
-                case .fileHeader:
-                    try state.beginFile(from: try frame.jsonDictionary())
+            var state = IncomingStreamState(
+                offer: offer,
+                resumeMap: prepared.resumeMap,
+                stagedDir: prepared.stagedDir,
+                initialProgress: prepared.bytesPresent
+            )
+            defer { state.closeActiveHandle() }
 
-                case .fileChunk:
-                    try state.appendChunk(frame.payload, onProgress: onProgress)
+            do {
+                while true {
+                    if isCancelled() || Task.isCancelled { throw MirageSyncError.cancelled }
+                    let frame = try transport.readFrame()
+                    switch frame.type {
+                    case .ping:
+                        replyPong(transport: transport, ping: try? frame.jsonDictionary())
 
-                case .transferCommit:
-                    return try finalizeCommit(
-                        commitPayload: try frame.jsonDictionary(),
-                        state: state,
-                        session: session,
-                        delegate: delegate,
-                        isCancelled: isCancelled
-                    )
+                    case .transferCancel:
+                        state.closeActiveHandle()
+                        try? FileManager.default.removeItem(at: prepared.stagedDir)
+                        throw MirageSyncError.cancelled
 
-                default:
-                    throw MirageSyncError.protocolError(
-                        "Unexpected frame 0x\(String(frame.rawType, radix: 16))"
-                    )
+                    case .fileHeader:
+                        try state.beginFile(from: try frame.jsonDictionary())
+
+                    case .fileChunk:
+                        try state.appendChunk(frame.payload, onProgress: onProgress)
+
+                    case .transferCommit:
+                        return try finalizeCommit(
+                            commitPayload: try frame.jsonDictionary(),
+                            state: state,
+                            session: session,
+                            delegate: delegate,
+                            didInvokeCommit: &didInvokeCommit,
+                            isCancelled: isCancelled
+                        )
+
+                    default:
+                        throw MirageSyncError.protocolError(
+                            "Unexpected frame 0x\(String(frame.rawType, radix: 16))"
+                        )
+                    }
                 }
+            } catch let error as MirageSyncError {
+                state.closeActiveHandle()
+                if error.errorCode == MirageSyncProtocol.ErrorCode.checksumMismatch.rawValue
+                    || error.errorCode == MirageSyncProtocol.ErrorCode.cancelled.rawValue {
+                    try? FileManager.default.removeItem(at: prepared.stagedDir)
+                }
+                sendResultErrorBestEffort(
+                    transport: transport,
+                    transferID: transferID,
+                    errorCode: error.errorCode,
+                    message: error.localizedDescription
+                )
+                throw error
+            } catch {
+                state.closeActiveHandle()
+                if isCancelled() || Task.isCancelled {
+                    try? FileManager.default.removeItem(at: prepared.stagedDir)
+                    sendResultErrorBestEffort(
+                        transport: transport,
+                        transferID: transferID,
+                        errorCode: MirageSyncProtocol.ErrorCode.cancelled.rawValue,
+                        message: MirageSyncError.cancelled.localizedDescription
+                    )
+                    throw MirageSyncError.cancelled
+                }
+                sendResultErrorBestEffort(
+                    transport: transport,
+                    transferID: transferID,
+                    errorCode: MirageSyncProtocol.ErrorCode.io.rawValue,
+                    message: error.localizedDescription
+                )
+                throw error
             }
-        } catch let error as MirageSyncError {
-            state.closeActiveHandle()
-            if error.errorCode == MirageSyncProtocol.ErrorCode.checksumMismatch.rawValue
-                || error.errorCode == MirageSyncProtocol.ErrorCode.cancelled.rawValue {
-                try? FileManager.default.removeItem(at: prepared.stagedDir)
-            }
-            sendResultErrorBestEffort(
-                transport: transport,
-                transferID: transferID,
-                errorCode: error.errorCode,
-                message: error.localizedDescription
-            )
-            throw error
         } catch {
-            state.closeActiveHandle()
-            sendResultErrorBestEffort(
-                transport: transport,
-                transferID: transferID,
-                errorCode: MirageSyncProtocol.ErrorCode.io.rawValue,
-                message: error.localizedDescription
-            )
+            if didAcceptOffer && !didInvokeCommit {
+                delegate.syncTransferEngine(didAbortTransferID: transferID, error: error)
+            }
             throw error
         }
     }
@@ -467,6 +491,7 @@ enum MirageSyncTransferEngine {
         offer: MirageSyncTransferOffer,
         stagingRoot: URL,
         delegate: MirageSyncReceiveDelegate,
+        didAcceptOffer: inout Bool,
         isCancelled: () -> Bool
     ) throws -> PreparedReceiveContext {
         let transport = session.transport
@@ -485,6 +510,7 @@ enum MirageSyncTransferEngine {
             sendRejectRawBestEffort(transport: transport, transferID: transferID, reason: reason)
             throw MirageSyncError.transferFailed(code: reason, message: "")
         }
+        didAcceptOffer = true
 
         let resumeMap: [Int: MirageSyncResumePlan]
         do {
@@ -556,6 +582,7 @@ enum MirageSyncTransferEngine {
         state: IncomingStreamState,
         session: MirageSyncSession,
         delegate: MirageSyncReceiveDelegate,
+        didInvokeCommit: inout Bool,
         isCancelled: () -> Bool
     ) throws -> MirageSyncTransferResult {
         guard state.activeIndex == nil else {
@@ -569,6 +596,7 @@ enum MirageSyncTransferEngine {
             throw MirageSyncError.protocolError("Missing file before commit: \(state.offer.files[idx].path)")
         }
         try verifyStagedIntegrity(offer: state.offer, stagedDir: state.stagedDir, isCancelled: isCancelled)
+        didInvokeCommit = true
         let savedID = try delegate.syncTransferEngine(
             commitStagedDirectory: state.stagedDir,
             for: state.offer,

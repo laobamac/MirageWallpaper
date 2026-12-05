@@ -15,6 +15,8 @@ private final class TestReceiveHandler: MirageSyncReceiveDelegate, @unchecked Se
     let workshopDir: URL
     let importedDir: URL
     let stagingDir: URL
+    private let lock = NSLock()
+    private(set) var abortedTransferIDs: [String] = []
 
     init(workshopDir: URL, importedDir: URL, stagingDir: URL) {
         self.workshopDir = workshopDir
@@ -69,6 +71,12 @@ private final class TestReceiveHandler: MirageSyncReceiveDelegate, @unchecked Se
         )
         return result.savedID
     }
+
+    func syncTransferEngine(didAbortTransferID transferID: String, error: Error) {
+        lock.withLock {
+            abortedTransferIDs.append(transferID)
+        }
+    }
 }
 
 @main
@@ -111,6 +119,26 @@ struct MirageSyncRegression {
         )
         let decoded = try MirageSyncQRPairingPayload(uriString: payload.uriString)
         precondition(decoded == payload)
+
+        let legacyTrustJSON = """
+        [{
+            "deviceId": "LEGACY-01",
+            "deviceName": "Old Phone",
+            "platform": "android",
+            "fingerprintHex": "\(fp)",
+            "pairedAtMs": 1700000000000
+        }]
+        """
+        let legacyPeers = try JSONDecoder().decode(
+            [MirageSyncTrustedPeer].self,
+            from: Data(legacyTrustJSON.utf8)
+        )
+        precondition(
+            legacyPeers.count == 1
+                && legacyPeers[0].lastHost.isEmpty
+                && legacyPeers[0].lastPort == 0
+                && legacyPeers[0].capabilities.isEmpty
+        )
     }
 
     private static func verifyJSON5ManifestAndEndToEndSync() throws {
@@ -127,7 +155,7 @@ struct MirageSyncRegression {
             /* block comment */
             "title": "Neon Horizon",
             "type": "scene",
-            "file": "scene.pkg",
+            "file": "./scene.pkg",
             "contentrating": "Everyone",
         }
         """
@@ -205,6 +233,17 @@ struct MirageSyncRegression {
 
         let persistedJSON = try String(contentsOf: clientTrustURL, encoding: .utf8)
         precondition(persistedJSON.contains("\"deviceId\""))
+        let savedServerPeer = clientTrust.find(deviceID: "SERVER-01")
+        precondition(
+            savedServerPeer?.lastHost == "127.0.0.1"
+                && savedServerPeer?.lastPort == port
+                && savedServerPeer?.capabilities.contains("raw-scene") == true
+        )
+        let savedClientPeer = serverTrust.find(deviceID: "CLIENT-01")
+        precondition(
+            savedClientPeer?.lastHost == "127.0.0.1"
+                && savedClientPeer?.lastPort == MirageSyncProtocol.defaultPort
+        )
 
         // 2. Trusted reconnect + full directory transfer + ingestion.
         let trustedSession = try MirageSyncClient.connect(
@@ -236,5 +275,62 @@ struct MirageSyncRegression {
             offer: secondOffer
         )
         precondition(secondResult.ok && secondResult.savedID == "314159265")
+
+        // 4. Mid-transfer cancellation triggers receiver abort cleanup delegate.
+        let cancelMeta = MirageSyncManifestBuilder.Metadata(
+            transferID: UUID().uuidString,
+            wallpaperID: "",
+            sourceKind: .local,
+            contentRating: "Everyone",
+            description: "Cancelled local scene",
+            baked: false,
+            dependencyID: "",
+            titleOverride: "Cancelled Run"
+        )
+        let cancelOffer = try MirageSyncManifestBuilder.build(directory: sourceDir, metadata: cancelMeta)
+        var shouldCancel = false
+        var caughtCancel = false
+        do {
+            _ = try MirageSyncTransferEngine.sendDirectory(
+                session: trustedSession,
+                directory: sourceDir,
+                offer: cancelOffer,
+                isCancelled: { shouldCancel },
+                onProgress: { sent, _, _ in
+                    if sent > 0 { shouldCancel = true }
+                }
+            )
+        } catch MirageSyncError.cancelled {
+            caughtCancel = true
+        }
+        precondition(caughtCancel)
+        for _ in 0..<40 {
+            if handler.abortedTransferIDs.contains(cancelOffer.transferID) { break }
+            Thread.sleep(forTimeInterval: 0.025)
+        }
+        precondition(handler.abortedTransferIDs.contains(cancelOffer.transferID))
+
+        // 5. Rotated peer key under the same deviceID surfaces the key-change error message.
+        let rotatedClient = MirageSyncLocalIdentity(
+            deviceID: "CLIENT-01",
+            deviceName: "Client Android",
+            platform: "android",
+            appVersion: "1.0",
+            capabilities: MirageSyncProtocol.Capability.allCases,
+            signingKey: MirageSyncCrypto.generateIdentityKey()
+        )
+        var rotatedErrorText = ""
+        do {
+            _ = try MirageSyncClient.connect(
+                host: "127.0.0.1",
+                port: port,
+                local: rotatedClient,
+                auth: .trusted(expectedServerDeviceID: "SERVER-01"),
+                trustStore: clientTrust
+            )
+        } catch {
+            rotatedErrorText = error.localizedDescription
+        }
+        precondition(rotatedErrorText.contains("对方设备密钥已变更"))
     }
 }

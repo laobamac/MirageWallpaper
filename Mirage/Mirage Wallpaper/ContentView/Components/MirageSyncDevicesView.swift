@@ -218,7 +218,11 @@ struct MirageSyncDevicesView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(verbatim: peer.deviceName)
                             .font(.body)
-                        Text(verbatim: "\(peer.platform) · \(String(peer.fingerprintHex.prefix(12)).uppercased())")
+                        let endpointSuffix = (!peer.lastHost.isEmpty && peer.lastPort > 0)
+                            ? " · \(peer.lastHost):\(peer.lastPort)"
+                            : ""
+                        let shortFP = String(peer.fingerprintHex.prefix(12)).uppercased()
+                        Text(verbatim: "\(peer.platform) · \(shortFP)\(endpointSuffix)")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

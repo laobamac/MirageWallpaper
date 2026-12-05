@@ -15,6 +15,9 @@ struct MirageSyncTrustedPeer: Identifiable, Codable, Equatable, Sendable {
     let platform: String
     let fingerprintHex: String
     let pairedAtMs: Int64
+    let lastHost: String
+    let lastPort: UInt16
+    let capabilities: [String]
 
     private enum CodingKeys: String, CodingKey {
         case deviceID = "deviceId"
@@ -22,6 +25,9 @@ struct MirageSyncTrustedPeer: Identifiable, Codable, Equatable, Sendable {
         case platform
         case fingerprintHex
         case pairedAtMs
+        case lastHost
+        case lastPort
+        case capabilities
     }
 
     init(
@@ -29,13 +35,41 @@ struct MirageSyncTrustedPeer: Identifiable, Codable, Equatable, Sendable {
         deviceName: String,
         platform: String,
         fingerprintHex: String,
-        pairedAtMs: Int64
+        pairedAtMs: Int64,
+        lastHost: String = "",
+        lastPort: UInt16 = 0,
+        capabilities: [String] = []
     ) {
         self.deviceID = deviceID
         self.deviceName = MirageSyncProtocol.sanitizeDisplay(deviceName, maxCodePoints: 64)
         self.platform = MirageSyncProtocol.sanitizeDisplay(platform, maxCodePoints: 32).lowercased()
         self.fingerprintHex = fingerprintHex.lowercased()
         self.pairedAtMs = pairedAtMs
+        self.lastHost = lastHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.lastPort = lastPort
+        self.capabilities = capabilities
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let deviceID = try container.decode(String.self, forKey: .deviceID)
+        let deviceName = try container.decodeIfPresent(String.self, forKey: .deviceName) ?? "Mirage"
+        let platform = try container.decodeIfPresent(String.self, forKey: .platform) ?? ""
+        let fingerprintHex = try container.decode(String.self, forKey: .fingerprintHex)
+        let pairedAtMs = try container.decodeIfPresent(Int64.self, forKey: .pairedAtMs) ?? 0
+        let lastHost = try container.decodeIfPresent(String.self, forKey: .lastHost) ?? ""
+        let lastPort = try container.decodeIfPresent(UInt16.self, forKey: .lastPort) ?? 0
+        let capabilities = try container.decodeIfPresent([String].self, forKey: .capabilities) ?? []
+        self.init(
+            deviceID: deviceID,
+            deviceName: deviceName,
+            platform: platform,
+            fingerprintHex: fingerprintHex,
+            pairedAtMs: pairedAtMs,
+            lastHost: lastHost,
+            lastPort: lastPort,
+            capabilities: capabilities
+        )
     }
 
     var platformSymbolName: String {

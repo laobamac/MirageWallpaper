@@ -1531,3 +1531,4 @@
 "源壁纸目录不可用" = "Source wallpaper directory is unavailable";
 "请输入有效的地址与端口（如 192.168.1.25:7895）" = "Enter a valid address and port (e.g. 192.168.1.25:7895)";
 "无法解析目标地址 %@：%@" = "Unable to resolve %@: %@";
+"对方设备密钥已变更，请移除旧信任记录后重新配对。" = "The peer device's identity key has changed; remove the old trust record and pair again.";
