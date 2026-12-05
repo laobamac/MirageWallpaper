@@ -4080,9 +4080,10 @@ void ParseImageObj(ParseContext& context, wpscene::ImageObject& img_obj,
                     svData.propagatedParallaxDepth = { wpimgobj.parallaxDepth[0],
                                                        wpimgobj.parallaxDepth[1] };
                     svData.parallaxDepth = { wpimgobj.parallaxDepth[0], wpimgobj.parallaxDepth[1] };
-                    svData.effect_projection_node = spImgNode.as_ptr();
-                    svData.effect_projection_size = { static_cast<float>(effect_extent[0]),
-                                                      static_cast<float>(effect_extent[1]) };
+                    svData.effect_projection_fullscreen = wpimgobj.fullscreen;
+                    svData.effect_projection_node       = spImgNode.as_ptr();
+                    svData.effect_projection_size       = { static_cast<float>(effect_extent[0]),
+                                                            static_cast<float>(effect_extent[1]) };
                     if (puppet && wpmat.use_puppet) {
                         svData.puppet_layer = image_puppet_layer;
                         RegisterPuppetLayer(context, spEffNode.as_ptr(), svData.puppet_layer);

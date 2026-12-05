@@ -75,6 +75,42 @@ Vector2f ShakeOffset(float x, float roughness) {
     return a * (1.0f - u) + b * u + curve * bend;
 }
 
+// Extracts the 3x3 planar homography mapping local effect-quad coordinates
+// (qx, qy, 1) on z_local=0 to screen clip (x, y, w), and embeds its inverse
+// back into a 4x4 matrix so preTransformPoint = (ndc_x, ndc_y, 0, 1) unprojects
+// accurately across orthographic, tilted-3D, and perspective cameras.
+Matrix4d InvertPlanarEffectProjection(const Matrix4d& etvp) {
+    Matrix3d homography;
+    homography(0, 0) = etvp(0, 0);
+    homography(0, 1) = etvp(0, 1);
+    homography(0, 2) = etvp(0, 3);
+    homography(1, 0) = etvp(1, 0);
+    homography(1, 1) = etvp(1, 1);
+    homography(1, 2) = etvp(1, 3);
+    homography(2, 0) = etvp(3, 0);
+    homography(2, 1) = etvp(3, 1);
+    homography(2, 2) = etvp(3, 3);
+    if (! homography.allFinite() || std::abs(homography.determinant()) <= 1e-12) {
+        return Matrix4d::Identity();
+    }
+    const Matrix3d h_inv = homography.inverse();
+    if (! h_inv.allFinite()) {
+        return Matrix4d::Identity();
+    }
+    Matrix4d inv = Matrix4d::Zero();
+    inv(0, 0)    = h_inv(0, 0);
+    inv(0, 1)    = h_inv(0, 1);
+    inv(0, 3)    = h_inv(0, 2);
+    inv(1, 0)    = h_inv(1, 0);
+    inv(1, 1)    = h_inv(1, 1);
+    inv(1, 3)    = h_inv(1, 2);
+    inv(2, 2)    = 1.0;
+    inv(3, 0)    = h_inv(2, 0);
+    inv(3, 1)    = h_inv(2, 1);
+    inv(3, 3)    = h_inv(2, 2);
+    return inv;
+}
+
 } // namespace
 
 void SceneUniformUpdater::FrameBegin() {
@@ -486,21 +522,51 @@ void SceneUniformUpdater::UpdateUniforms(SceneNode* pNode, sprite_map_t& sprites
                              ShaderValue::fromMatrix(effect_mvp.inverse()));
             }
         }
-        if (reqETVP || reqETVPI) {
-            /*
-            Vector3d nodePos = pNode->Translate().cast<double>();
-            nodePos.z()      = 1.0f;
-            Matrix4d etvpTrans =
-                viewProTrans * modelTrans * Affine3d(Eigen::Scaling(nodePos)).matrix();
-            if (reqETVPI) updateOp(G_ETVP, ShaderValue::fromMatrix(etvpTrans));
-            if (reqETVPI) updateOp(G_ETVPI, ShaderValue::fromMatrix(etvpTrans.inverse()));
-            */
-        }
     }
-
-    //	g_EffectTextureProjectionMatrix
-    // shadervs.push_back({"g_EffectTextureProjectionMatrixInverse",
-    // ShaderValue::ValueOf(Eigen::Matrix4f::Identity())});
+    if (reqETVP || reqETVPI) {
+        Matrix4d   etvp                 = Matrix4d::Identity();
+        Matrix4d   etvp_inv             = Matrix4d::Identity();
+        const bool is_fullscreen_effect = hasNodeData && nodeDataPtr->effect_projection_fullscreen;
+        if (! is_fullscreen_effect) {
+            SceneNode* source = (hasNodeData && nodeDataPtr->effect_projection_node != nullptr)
+                                    ? nodeDataPtr->effect_projection_node
+                                    : pNode;
+            auto       source_screen = NodeScreenTransform(source, render_view);
+            if (source_screen) {
+                Matrix4d tex_model = source_screen->model;
+                if (source->HasHitCenter()) {
+                    const Vector2f hit_center = source->HitCenter();
+                    tex_model =
+                        tex_model * Affine3d(Translation3d(static_cast<double>(hit_center.x()),
+                                                           static_cast<double>(hit_center.y()),
+                                                           0.0))
+                                        .matrix();
+                }
+                double half_w = 0.0;
+                double half_h = 0.0;
+                if (hasNodeData && nodeDataPtr->effect_projection_size[0] > 0.0f &&
+                    nodeDataPtr->effect_projection_size[1] > 0.0f) {
+                    half_w = static_cast<double>(nodeDataPtr->effect_projection_size[0]) * 0.5;
+                    half_h = static_cast<double>(nodeDataPtr->effect_projection_size[1]) * 0.5;
+                } else if (source->Size().x() > 0.0f && source->Size().y() > 0.0f) {
+                    half_w = static_cast<double>(source->Size().x()) * 0.5;
+                    half_h = static_cast<double>(source->Size().y()) * 0.5;
+                }
+                if (half_w > 0.0 && half_h > 0.0) {
+                    tex_model = tex_model * Affine3d(Scaling(half_w, half_h, 1.0)).matrix();
+                }
+                const Matrix4d candidate = source_screen->view_projection * tex_model;
+                if (candidate.allFinite()) {
+                    etvp = candidate;
+                    if (reqETVPI) {
+                        etvp_inv = InvertPlanarEffectProjection(etvp);
+                    }
+                }
+            }
+        }
+        if (reqETVP) updateOp(G_ETVP, ShaderValue::fromMatrix(etvp));
+        if (reqETVPI) updateOp(G_ETVPI, ShaderValue::fromMatrix(etvp_inv));
+    }
     if (info.has_TIME) updateOp(G_TIME, (float)m_scene->elapsingTime);
 
     if (info.has_FRAMETIME) updateOp(G_FRAMETIME, (float)m_scene->frameTime);
