@@ -10,20 +10,24 @@ struct TopTabBar: View {
     @ObservedObject var navigationModel: MainNavigationModel
     @Bindable var wallpaperViewModel: WallpaperViewModel
     @ObservedObject var mobileDevicesViewModel: MobileDevicesViewModel
+    @ObservedObject var peerSyncService: MirageSyncService
     @State private var hoverSelection: MainSection?
 
     init(
         navigationModel: MainNavigationModel,
         wallpaperViewModel: WallpaperViewModel,
-        mobileDevicesViewModel: MobileDevicesViewModel = AppDelegate.shared.mobileDevicesViewModel
+        mobileDevicesViewModel: MobileDevicesViewModel = AppDelegate.shared.mobileDevicesViewModel,
+        peerSyncService: MirageSyncService = AppDelegate.shared.peerSyncService
     ) {
         self.navigationModel = navigationModel
         self.wallpaperViewModel = wallpaperViewModel
         self.mobileDevicesViewModel = mobileDevicesViewModel
+        self.peerSyncService = peerSyncService
     }
 
     private var hasConnectedMobileDevice: Bool {
         mobileDevicesViewModel.devices.contains(where: \.isConnected)
+            || peerSyncService.hasOnlineTrustedPeer
     }
 
     private var downloadCount: Int {

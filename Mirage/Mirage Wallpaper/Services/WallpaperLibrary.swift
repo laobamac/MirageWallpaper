@@ -611,7 +611,7 @@ final class WallpaperLibrary {
         startMonitoringWorkshopDirectory(onChange: callback)
     }
 
-    private func libraryDidChange(at url: URL?) {
+    func libraryDidChange(at url: URL? = nil) {
         loadCacheLock.lock()
         if let url {
             loadCache.removeValue(forKey: url.standardizedFileURL.path)

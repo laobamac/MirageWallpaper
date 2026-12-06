@@ -20,6 +20,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var workshopViewModel = WorkshopViewModel()
     var navigationModel = MainNavigationModel()
     lazy var mobileDevicesViewModel = MobileDevicesViewModel()
+    lazy var peerSyncService = MirageSyncService()
 
     var importOpenPanel: NSOpenPanel!
     private var developerLogWindowController: DeveloperLogWindowController?
@@ -219,6 +220,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         SteamServiceManager.shared.start()
         mobileDevicesViewModel.startBackgroundReconnect()
+        peerSyncService.start()
 
         DynamicLockScreenManager.shared.prepareAtLaunch()
         if DynamicLockScreenManager.shared.isEnabled {
@@ -317,6 +319,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         SteamServiceManager.shared.shutdown()
         mobileDevicesViewModel.stopPairing()
+        peerSyncService.stop()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
