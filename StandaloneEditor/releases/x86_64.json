@@ -1,14 +1,20 @@
 {
   "schema": 1,
-  "identifier": "we-2.8.42-x86_64-874513e449221f56",
+  "identifier": "we-2.8.42-x86_64-6adcd5dc1be62ec2",
   "architecture": "x86_64",
   "installedBytes": 889423351,
   "compatibility": {
     "version": "2.8.42",
     "branch": "public",
+    "depots": [
+      {
+        "depotId": 431961,
+        "manifestId": "3687007859740550172"
+      }
+    ],
     "sourceHashes": {
       "bin/wallpaperui.exe": "dab38bfc017dd5fd4947a09706d23f27833870d1bbb87485677a3e67d1d55791",
-      "ui/dist/scripts/scripts.js": "ab5a72773ceca706e5f352b0e436b19d1cc20f4b70fd4e310e30d62f80540903"
+      "ui/dist/scripts/scripts.js": "be104cf40bd7fe1e3598f7387f1cfa545c4a71282d9a3a3b30dcc4a8b262373e"
     }
   },
   "files": {
@@ -4933,5 +4939,491 @@
     "url": "https://github.com/laobamac/MirageWallpaper/releases/download/editor-runtime-20261030/EditorRuntime-x86_64-22d1c1676095c5bf.tar.gz",
     "sha256": "22d1c1676095c5bf6a1e167ec9a5bb31e6486a7e4f08069e8afbc830319fe9b6",
     "bytes": 340871601
-  }
+  },
+  "adaptations": [
+    {
+      "path": "bin/wallpaperui.exe",
+      "sourceSHA256": "dab38bfc017dd5fd4947a09706d23f27833870d1bbb87485677a3e67d1d55791",
+      "resultSHA256": "b38ab29c4b4f998375887ff5fff2696bcfe7484780b1fa25f244b6b66552d93f",
+      "operations": [
+        {
+          "offset": 0,
+          "count": 70
+        },
+        {
+          "data": "CQ=="
+        },
+        {
+          "offset": 71,
+          "count": 74
+        },
+        {
+          "data": "UA=="
+        },
+        {
+          "offset": 146,
+          "count": 6
+        },
+        {
+          "data": "AAAA"
+        },
+        {
+          "offset": 155,
+          "count": 493
+        },
+        {
+          "data": "Lm1pcmFnZQ=="
+        },
+        {
+          "offset": 655,
+          "count": 1
+        },
+        {
+          "data": "IgE="
+        },
+        {
+          "offset": 658,
+          "count": 3
+        },
+        {
+          "data": "QMU="
+        },
+        {
+          "offset": 663,
+          "count": 2
+        },
+        {
+          "data": "Ag=="
+        },
+        {
+          "offset": 666,
+          "count": 3
+        },
+        {
+          "data": "cMI="
+        },
+        {
+          "offset": 671,
+          "count": 13
+        },
+        {
+          "data": "IA=="
+        },
+        {
+          "offset": 685,
+          "count": 2
+        },
+        {
+          "data": "YA=="
+        },
+        {
+          "offset": 688,
+          "count": 1268084
+        },
+        {
+          "data": "6avYsQCQkJCQ"
+        },
+        {
+          "offset": 1268781,
+          "count": 3265030
+        },
+        {
+          "data": "6csGgACQkJCQ"
+        },
+        {
+          "offset": 4533820,
+          "count": 605115
+        },
+        {
+          "data": "6RjLdg=="
+        },
+        {
+          "offset": 5138939,
+          "count": 1
+        },
+        {
+          "data": "kA=="
+        },
+        {
+          "offset": 5138941,
+          "count": 6074248
+        },
+        {
+          "data": "TUc="
+        },
+        {
+          "offset": 11213191,
+          "count": 180481
+        },
+        {
+          "data": "d3B4"
+        },
+        {
+          "offset": 11393675,
+          "count": 45234
+        },
+        {
+          "data": "TUc="
+        },
+        {
+          "offset": 11438911,
+          "count": 1303729
+        },
+        {
+          "data": "AAAAAAAAAAAAAAAAAAAAAEiD7FhIiUwkIEiJVCQoTIlEJDBMiUwkOEiJ0THSTI0FUgAAAEUxyf8VA+zY/0iFwHQkSIlEJChIicEx0kyNBVkAAABFMcn/FeTr2P9IhcB0BUiJRCQoSItMJCBIi1QkKEyLRCQwTItMJDhIg8RYSIlREEUz5MNDAGgAcgBvAG0AZQBfAFcAaQBkAGcAZQB0AFcAaQBuAF8AMQAAAEMAaAByAG8AbQBlAF8AUgBlAG4AZABlAHIAVwBpAGQAZwBlAHQASABvAHMAdABIAFcATgBEAAAASItFn4P4AnUhg3wkQAp8GoN8JEBQfRODfCRECHwMg3wkRCB9BbgBAAAA6RMoTv+LQiCD4PeJgRgBAADpKPl//4Pg94mHKAEAAOnbNIn/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+      ]
+    },
+    {
+      "path": "ui/dist/scripts/scripts.js",
+      "sourceSHA256": "be104cf40bd7fe1e3598f7387f1cfa545c4a71282d9a3a3b30dcc4a8b262373e",
+      "resultSHA256": "aa6bded790a0c996c05346154e4cd2dffdfe03ba47ee9b6c4f208acdcb769389",
+      "operations": [
+        {
+          "offset": 0,
+          "count": 6401
+        },
+        {
+          "offset": 6401,
+          "count": 13
+        },
+        {
+          "data": "d2luZG93Lm1pcmFnZUVkaXRvci5icmFuZFRyYW5zbGF0aW9ucyg="
+        },
+        {
+          "offset": 6414,
+          "count": 31
+        },
+        {
+          "data": "KQ=="
+        },
+        {
+          "offset": 6445,
+          "count": 37
+        },
+        {
+          "offset": 6482,
+          "count": 172495
+        },
+        {
+          "offset": 178977,
+          "count": 26
+        },
+        {
+          "data": "d2luZG93Lm1pcmFnZUVkaXRvci5maWx0ZXJNZW51KA=="
+        },
+        {
+          "offset": 179003,
+          "count": 10
+        },
+        {
+          "data": "KQ=="
+        },
+        {
+          "offset": 179013,
+          "count": 41
+        },
+        {
+          "offset": 179054,
+          "count": 5366
+        },
+        {
+          "data": "aWYod2luZG93Lm1pcmFnZUVkaXRvcil7d2luZG93Lm1pcmFnZUVkaXRvci5vcGVuRXh0ZXJuYWxQcm9qZWN0KCk7cmV0dXJufQ=="
+        },
+        {
+          "offset": 184420,
+          "count": 33207
+        },
+        {
+          "offset": 217627,
+          "count": 22
+        },
+        {
+          "data": "d2luZG93"
+        },
+        {
+          "offset": 217650,
+          "count": 1
+        },
+        {
+          "data": "bWly"
+        },
+        {
+          "offset": 217652,
+          "count": 1
+        },
+        {
+          "data": "Zw=="
+        },
+        {
+          "offset": 217666,
+          "count": 7
+        },
+        {
+          "data": "LnNhdmU="
+        },
+        {
+          "offset": 217673,
+          "count": 8
+        },
+        {
+          "offset": 217697,
+          "count": 2
+        },
+        {
+          "offset": 217700,
+          "count": 76
+        },
+        {
+          "offset": 217776,
+          "count": 103877
+        },
+        {
+          "offset": 321653,
+          "count": 17
+        },
+        {
+          "data": "IiI="
+        },
+        {
+          "offset": 321818,
+          "count": 18
+        },
+        {
+          "data": "IiI="
+        },
+        {
+          "offset": 322027,
+          "count": 507
+        },
+        {
+          "data": "LG1pcmFnZVNpemUsbWlyYWdlSW5pdGlhbCxtaXJhZ2VEaXNwb3NlZD0hMSxtaXJhZ2VQcmV2aWV3PXdpbmRvdy5taXJhZ2VFZGl0b3IuY3JlYXRlUHJldmlldyhtLGZ1bmN0aW9uKCl7bWlyYWdlU2l6ZT12b2lkIDA7digpfSk="
+        },
+        {
+          "offset": 322534,
+          "count": 168
+        },
+        {
+          "data": "aWYo"
+        },
+        {
+          "offset": 322702,
+          "count": 1
+        },
+        {
+          "data": "aXJhZ2VEaXNwb3NlZClyZXR1cm47dmFyIG5leHQ9W2U="
+        },
+        {
+          "offset": 322703,
+          "count": 1
+        },
+        {
+          "data": "bGVm"
+        },
+        {
+          "offset": 322707,
+          "count": 1
+        },
+        {
+          "data": "LGUudG9wLA=="
+        },
+        {
+          "offset": 322710,
+          "count": 2
+        },
+        {
+          "data": "dF07aWYo"
+        },
+        {
+          "offset": 322712,
+          "count": 1
+        },
+        {
+          "data": "aXJhZ2VTaXplJiZuZXh0"
+        },
+        {
+          "offset": 322713,
+          "count": 1
+        },
+        {
+          "offset": 322715,
+          "count": 1
+        },
+        {
+          "data": "dmVyeShmdW5jdA=="
+        },
+        {
+          "offset": 322716,
+          "count": 1
+        },
+        {
+          "data": "b24odmFsdWUsaW5kZXgpe3JldHVybiB2YWx1ZT09PW1pcmE="
+        },
+        {
+          "offset": 322717,
+          "count": 1
+        },
+        {
+          "data": "ZVNpemVbaW5kZXhdfSkpcmU="
+        },
+        {
+          "offset": 322719,
+          "count": 1
+        },
+        {
+          "data": "dXJuO21pcmFnZVNpemU="
+        },
+        {
+          "offset": 322720,
+          "count": 1
+        },
+        {
+          "data": "bmV4"
+        },
+        {
+          "offset": 322721,
+          "count": 1
+        },
+        {
+          "data": "O21pcmFnZVByZXZpZXcucmVzaXplKGE="
+        },
+        {
+          "offset": 322722,
+          "count": 1
+        },
+        {
+          "data": "dCk7"
+        },
+        {
+          "offset": 322723,
+          "count": 86
+        },
+        {
+          "data": "aXJhZ2VQcmV2aWV3"
+        },
+        {
+          "offset": 322809,
+          "count": 2
+        },
+        {
+          "data": "aG93KG51"
+        },
+        {
+          "offset": 322813,
+          "count": 1
+        },
+        {
+          "offset": 322822,
+          "count": 1
+        },
+        {
+          "offset": 322872,
+          "count": 16
+        },
+        {
+          "offset": 322929,
+          "count": 65
+        },
+        {
+          "data": "IW1pcmFnZURpc3Bvc2VkKW1pcmFnZVByZXZpZXcucw=="
+        },
+        {
+          "offset": 322994,
+          "count": 1
+        },
+        {
+          "data": "b3c="
+        },
+        {
+          "offset": 322995,
+          "count": 1
+        },
+        {
+          "offset": 322998,
+          "count": 9
+        },
+        {
+          "offset": 324281,
+          "count": 60
+        },
+        {
+          "offset": 324488,
+          "count": 556
+        },
+        {
+          "data": "bWlyYWdlRGlzcG9zZWQ9ITA7eC5jYW5jZWwoaSk7eC5jYW5jZWwodCk7eC5jYW5jZWwoYSk7eC5jYW5jZWwobWlyYWdlSW5pdGlhbCk7bWlyYWdlUHJldmlldy5kZXN0cm95KCk7"
+        },
+        {
+          "offset": 325044,
+          "count": 901
+        },
+        {
+          "data": "bWlyYWdlSW5pdGlhbD0="
+        },
+        {
+          "offset": 325945,
+          "count": 27
+        },
+        {
+          "data": "ZnVuY3Rpb24oKXttaXJhZ2VTaXplPQ=="
+        },
+        {
+          "offset": 325972,
+          "count": 1
+        },
+        {
+          "data": "b2lkIDA7digpfQ=="
+        },
+        {
+          "offset": 325973,
+          "count": 3626
+        },
+        {
+          "offset": 329613,
+          "count": 9
+        },
+        {
+          "offset": 329623,
+          "count": 21
+        },
+        {
+          "data": "fQ=="
+        },
+        {
+          "offset": 329749,
+          "count": 3
+        },
+        {
+          "offset": 329967,
+          "count": 704964
+        },
+        {
+          "offset": 1034931,
+          "count": 426
+        },
+        {
+          "offset": 1035364,
+          "count": 2
+        },
+        {
+          "data": "cmFnZUVkaXRvci4="
+        },
+        {
+          "offset": 1035366,
+          "count": 1
+        },
+        {
+          "data": "b29t"
+        },
+        {
+          "offset": 1035368,
+          "count": 33
+        },
+        {
+          "offset": 1035401,
+          "count": 151733
+        }
+      ]
+    }
+  ]
 }

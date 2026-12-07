@@ -18,6 +18,8 @@ import subprocess
 import sys
 
 def bundle(app, root, architectures, environment):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'StandaloneEditor/tools'))
+    from package_support import editor_identifier, validate_editor_catalog
     source = Path(environment.get('MIRAGE_EDITOR_SUPPORT', root / 'StandaloneEditor/dist/EditorSupport'))
     target = app / 'Contents/Resources/EditorSupport'
     required = environment.get('MIRAGE_REQUIRE_EDITOR_SUPPORT') == '1' or 'MIRAGE_EDITOR_SUPPORT' in environment
@@ -31,6 +33,10 @@ def bundle(app, root, architectures, environment):
             if not manifest.is_file():
                 sys.exit('error: Editor runtime download manifest is missing for ' + architecture)
             catalog = json.loads(manifest.read_text())
+            try:
+                validate_editor_catalog(catalog)
+            except (KeyError, TypeError, ValueError) as error:
+                sys.exit('error: Invalid editor compatibility manifest: ' + str(manifest) + ': ' + str(error))
             archive = catalog.get('archive', {})
             from urllib.parse import urlparse
             url = urlparse(archive.get('url', ''))
@@ -68,6 +74,10 @@ def bundle(app, root, architectures, environment):
     sys.path.insert(0, str(root / 'StandaloneEditor/tools'))
     from runtime_layout import audit, is_macho
     for source, destination, catalog in selected:
+        try:
+            validate_editor_catalog(catalog)
+        except (KeyError, TypeError, ValueError) as error:
+            sys.exit('error: Invalid editor compatibility catalog: ' + str(source) + ': ' + str(error))
         if catalog['architecture'] == 'arm64':
             if catalog.get('rosetta') is not False or catalog.get('minimumMacOS') != '26.5':
                 sys.exit('error: ARM64 editor support must declare its native Wine/FEX runtime requirements.')
@@ -97,6 +107,7 @@ def bundle(app, root, architectures, environment):
             if path.is_file() and not path.is_symlink() and path != destination / 'catalog.json':
                 catalog['files'][str(path.relative_to(destination))] = hashlib.sha256(path.read_bytes()).hexdigest()
                 catalog['installedBytes'] += path.stat().st_size
+        catalog['identifier'] = editor_identifier(catalog)
         (destination / 'catalog.json').write_text(json.dumps(catalog, indent=2) + '\n')
         print('Editor runtime embedded and signed (' + catalog['architecture'] + '); original application files will come from Steam.')
 

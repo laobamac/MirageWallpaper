@@ -1,6 +1,14 @@
 {
   "created": "2026/10/28",
   "copyright": "Copyright \u00a9 2026 \u738b\u5b5d\u6148. All rights reserved.",
+  "version": "2.8.42",
+  "branch": "public",
+  "depots": [
+    {
+      "depotId": 431961,
+      "manifestId": "3687007859740550172"
+    }
+  ],
   "patches": [
     {
       "path": "bin/wallpaperui.exe",
@@ -137,8 +145,8 @@
     },
     {
       "path": "ui/dist/scripts/scripts.js",
-      "sourceSHA256": "ab5a72773ceca706e5f352b0e436b19d1cc20f4b70fd4e310e30d62f80540903",
-      "resultSHA256": "cec3a6e677857c33b394da30388bc26b4b7379414540c01bce08c6b678a10568",
+      "sourceSHA256": "be104cf40bd7fe1e3598f7387f1cfa545c4a71282d9a3a3b30dcc4a8b262373e",
+      "resultSHA256": "aa6bded790a0c996c05346154e4cd2dffdfe03ba47ee9b6c4f208acdcb769389",
       "operations": [
         {
           "offset": 0,
@@ -164,324 +172,324 @@
         },
         {
           "offset": 6482,
-          "count": 172363
+          "count": 172495
         },
         {
-          "offset": 178845,
+          "offset": 178977,
           "count": 26
         },
         {
           "data": "d2luZG93Lm1pcmFnZUVkaXRvci5maWx0ZXJNZW51KA=="
         },
         {
-          "offset": 178871,
+          "offset": 179003,
           "count": 10
         },
         {
           "data": "KQ=="
         },
         {
-          "offset": 178881,
+          "offset": 179013,
           "count": 41
         },
         {
-          "offset": 178922,
+          "offset": 179054,
           "count": 5366
         },
         {
           "data": "aWYod2luZG93Lm1pcmFnZUVkaXRvcil7d2luZG93Lm1pcmFnZUVkaXRvci5vcGVuRXh0ZXJuYWxQcm9qZWN0KCk7cmV0dXJufQ=="
         },
         {
-          "offset": 184288,
+          "offset": 184420,
           "count": 33207
         },
         {
-          "offset": 217495,
+          "offset": 217627,
           "count": 22
         },
         {
           "data": "d2luZG93"
         },
         {
-          "offset": 217518,
+          "offset": 217650,
           "count": 1
         },
         {
           "data": "bWly"
         },
         {
-          "offset": 217520,
+          "offset": 217652,
           "count": 1
         },
         {
           "data": "Zw=="
         },
         {
-          "offset": 217534,
+          "offset": 217666,
           "count": 7
         },
         {
           "data": "LnNhdmU="
         },
         {
-          "offset": 217541,
+          "offset": 217673,
           "count": 8
         },
         {
-          "offset": 217565,
+          "offset": 217697,
           "count": 2
         },
         {
-          "offset": 217568,
+          "offset": 217700,
           "count": 76
         },
         {
-          "offset": 217644,
+          "offset": 217776,
           "count": 103877
         },
         {
-          "offset": 321521,
+          "offset": 321653,
           "count": 17
         },
         {
           "data": "IiI="
         },
         {
-          "offset": 321686,
+          "offset": 321818,
           "count": 18
         },
         {
           "data": "IiI="
         },
         {
-          "offset": 321895,
+          "offset": 322027,
           "count": 507
         },
         {
           "data": "LG1pcmFnZVNpemUsbWlyYWdlSW5pdGlhbCxtaXJhZ2VEaXNwb3NlZD0hMSxtaXJhZ2VQcmV2aWV3PXdpbmRvdy5taXJhZ2VFZGl0b3IuY3JlYXRlUHJldmlldyhtLGZ1bmN0aW9uKCl7bWlyYWdlU2l6ZT12b2lkIDA7digpfSk="
         },
         {
-          "offset": 322402,
+          "offset": 322534,
           "count": 168
         },
         {
           "data": "aWYo"
         },
         {
-          "offset": 322570,
+          "offset": 322702,
           "count": 1
         },
         {
           "data": "aXJhZ2VEaXNwb3NlZClyZXR1cm47dmFyIG5leHQ9W2U="
         },
         {
-          "offset": 322571,
+          "offset": 322703,
           "count": 1
         },
         {
           "data": "bGVm"
         },
         {
-          "offset": 322575,
+          "offset": 322707,
           "count": 1
         },
         {
           "data": "LGUudG9wLA=="
         },
         {
-          "offset": 322578,
+          "offset": 322710,
           "count": 2
         },
         {
           "data": "dF07aWYo"
         },
         {
-          "offset": 322580,
+          "offset": 322712,
           "count": 1
         },
         {
           "data": "aXJhZ2VTaXplJiZuZXh0"
         },
         {
-          "offset": 322581,
+          "offset": 322713,
           "count": 1
         },
         {
-          "offset": 322583,
+          "offset": 322715,
           "count": 1
         },
         {
           "data": "dmVyeShmdW5jdA=="
         },
         {
-          "offset": 322584,
+          "offset": 322716,
           "count": 1
         },
         {
           "data": "b24odmFsdWUsaW5kZXgpe3JldHVybiB2YWx1ZT09PW1pcmE="
         },
         {
-          "offset": 322585,
+          "offset": 322717,
           "count": 1
         },
         {
           "data": "ZVNpemVbaW5kZXhdfSkpcmU="
         },
         {
-          "offset": 322587,
+          "offset": 322719,
           "count": 1
         },
         {
           "data": "dXJuO21pcmFnZVNpemU="
         },
         {
-          "offset": 322588,
+          "offset": 322720,
           "count": 1
         },
         {
           "data": "bmV4"
         },
         {
-          "offset": 322589,
+          "offset": 322721,
           "count": 1
         },
         {
           "data": "O21pcmFnZVByZXZpZXcucmVzaXplKGE="
         },
         {
-          "offset": 322590,
+          "offset": 322722,
           "count": 1
         },
         {
           "data": "dCk7"
         },
         {
-          "offset": 322591,
+          "offset": 322723,
           "count": 86
         },
         {
           "data": "aXJhZ2VQcmV2aWV3"
         },
         {
-          "offset": 322677,
+          "offset": 322809,
           "count": 2
         },
         {
           "data": "aG93KG51"
         },
         {
-          "offset": 322681,
+          "offset": 322813,
           "count": 1
         },
         {
-          "offset": 322690,
+          "offset": 322822,
           "count": 1
         },
         {
-          "offset": 322740,
+          "offset": 322872,
           "count": 16
         },
         {
-          "offset": 322797,
+          "offset": 322929,
           "count": 65
         },
         {
           "data": "IW1pcmFnZURpc3Bvc2VkKW1pcmFnZVByZXZpZXcucw=="
         },
         {
-          "offset": 322862,
+          "offset": 322994,
           "count": 1
         },
         {
           "data": "b3c="
         },
         {
-          "offset": 322863,
+          "offset": 322995,
           "count": 1
         },
         {
-          "offset": 322866,
+          "offset": 322998,
           "count": 9
         },
         {
-          "offset": 324149,
+          "offset": 324281,
           "count": 60
         },
         {
-          "offset": 324356,
+          "offset": 324488,
           "count": 556
         },
         {
           "data": "bWlyYWdlRGlzcG9zZWQ9ITA7eC5jYW5jZWwoaSk7eC5jYW5jZWwodCk7eC5jYW5jZWwoYSk7eC5jYW5jZWwobWlyYWdlSW5pdGlhbCk7bWlyYWdlUHJldmlldy5kZXN0cm95KCk7"
         },
         {
-          "offset": 324912,
+          "offset": 325044,
           "count": 901
         },
         {
           "data": "bWlyYWdlSW5pdGlhbD0="
         },
         {
-          "offset": 325813,
+          "offset": 325945,
           "count": 27
         },
         {
           "data": "ZnVuY3Rpb24oKXttaXJhZ2VTaXplPQ=="
         },
         {
-          "offset": 325840,
+          "offset": 325972,
           "count": 1
         },
         {
           "data": "b2lkIDA7digpfQ=="
         },
         {
-          "offset": 325841,
+          "offset": 325973,
           "count": 3626
         },
         {
-          "offset": 329481,
+          "offset": 329613,
           "count": 9
         },
         {
-          "offset": 329491,
+          "offset": 329623,
           "count": 21
         },
         {
           "data": "fQ=="
         },
         {
-          "offset": 329617,
+          "offset": 329749,
           "count": 3
         },
         {
-          "offset": 329835,
-          "count": 763389
+          "offset": 329967,
+          "count": 704964
         },
         {
-          "offset": 1093224,
+          "offset": 1034931,
           "count": 426
         },
         {
-          "offset": 1093657,
+          "offset": 1035364,
           "count": 2
         },
         {
           "data": "cmFnZUVkaXRvci4="
         },
         {
-          "offset": 1093659,
+          "offset": 1035366,
           "count": 1
         },
         {
           "data": "b29t"
         },
         {
-          "offset": 1093661,
+          "offset": 1035368,
           "count": 33
         },
         {
-          "offset": 1093694,
+          "offset": 1035401,
           "count": 151733
         }
       ]

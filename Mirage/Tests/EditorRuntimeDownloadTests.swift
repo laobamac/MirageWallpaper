@@ -109,7 +109,7 @@ final class FixtureProtocol: URLProtocol, @unchecked Sendable {
         try process.run(); process.waitUntilExit(); precondition(process.terminationStatus == 0)
         let tarBytes = try Data(contentsOf: tar)
         var manifest: [String: Any] = ["schema": 1, "identifier": "fixture", "architecture": EditorInstallation.architecture,
-            "installedBytes": value.count, "compatibility": ["version": "2.8.42", "branch": "public", "sourceHashes": [:]],
+            "installedBytes": value.count, "compatibility": ["version": "2.8.42", "branch": "public", "sourceHashes": [:], "depots": []], "adaptations": [],
             "files": ["runtime/value": digest(value)], "links": ["runtime/alias": "value"],
             "minimumMacOS": "26.5", "rosetta": false,
             "archive": ["url": url.absoluteString, "sha256": digest(tarBytes), "bytes": tarBytes.count]]

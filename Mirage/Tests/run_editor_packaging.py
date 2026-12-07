@@ -23,12 +23,16 @@ class EditorPackagingTests(unittest.TestCase):
             catalog = {'architecture': 'x86_64', 'files': {'runtime/value': 'a' * 64},
                        'archive': {'url': 'https://github.com/laobamac/MirageWallpaper/releases/download/editor-runtime-test/runtime.tar.gz',
                                    'sha256': 'b' * 64, 'bytes': 1234}}
+            import sys
+            sys.path.insert(0, str(ROOT / 'StandaloneEditor/tools'))
+            from package_support import editor_specification
+            catalog['compatibility'], catalog['adaptations'] = editor_specification()
             (manifests / 'x86_64.json').write_text(json.dumps(catalog))
             packaging.bundle(root / 'Mirage.app', root, ['x86_64'], {'MIRAGE_REQUIRE_EDITOR_SUPPORT': '1'})
             payload = root / 'Mirage.app/Contents/Resources/EditorSupport'
             self.assertEqual(json.loads((payload / 'catalog.json').read_text()), catalog)
             self.assertEqual([path.name for path in payload.iterdir()], ['catalog.json'])
-            self.assertLess((payload / 'catalog.json').stat().st_size, 1024)
+            self.assertLess((payload / 'catalog.json').stat().st_size, 32 * 1024)
 
     def test_missing_or_untrusted_download_manifest_rejects_release(self):
         with tempfile.TemporaryDirectory() as directory:

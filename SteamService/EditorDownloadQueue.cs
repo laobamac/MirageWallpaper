@@ -91,8 +91,12 @@ internal sealed class EditorDownloadQueue(DownloadProgressTracker progress,
         if (file.CompatibilityHash != null)
         {
             stream.Position = 0;
-            if (!Convert.ToHexString(SHA256.HashData(stream)).Equals(file.CompatibilityHash, StringComparison.OrdinalIgnoreCase))
-                throw new ServiceException("EDITOR_VERSION_UNAVAILABLE", "The version provided by Steam needs a newer Mirage editor adapter.");
+            var actual = Convert.ToHexString(SHA256.HashData(stream));
+            if (!actual.Equals(file.CompatibilityHash, StringComparison.OrdinalIgnoreCase))
+            {
+                Console.Error.WriteLine($"Editor source mismatch: depot={file.DepotId}, file={file.InstallPath}, expected={file.CompatibilityHash}, actual={actual}");
+                throw new ServiceException("EDITOR_VERSION_UNAVAILABLE", "The pinned editor content does not match the Mirage editor adapter.");
+            }
         }
         progress.CompleteFile();
     }

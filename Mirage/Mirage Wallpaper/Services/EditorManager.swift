@@ -104,15 +104,15 @@ final class EditorManager: ObservableObject {
         task = Task {
             do {
                 if catalog == nil { catalog = try EditorInstallation.catalog() }
+                guard let catalog else { throw EditorServiceError(code: "EDITOR_SUPPORT_MISSING") }
                 account = steam.steamId
-                if installed && !repairRequested {
+                if installed && !repairRequested && EditorInstallation.isCurrent(catalog: catalog) {
                     let result = try await steam.editorRequest("editorOwnership")
                     try Task.checkCancellation()
                     guard operation == id, result["steamId"] as? String == account else { return }
                     try await launch()
                     return
                 }
-                guard let catalog else { throw EditorServiceError(code: "EDITOR_SUPPORT_MISSING") }
                 phase = "正在计算下载大小和所需空间…"
                 let compatibility = try JSONSerialization.jsonObject(with: JSONEncoder().encode(catalog.compatibility))
                 let planResult = try await steam.editorRequest("editorPlan", fields: ["editorCompatibility": compatibility])

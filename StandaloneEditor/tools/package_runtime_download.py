@@ -59,8 +59,9 @@ def package(support, output, base_url, identity, notary_profile=None, notary_key
                 if path.is_file() and not path.is_symlink() and path != payload / 'catalog.json':
                     catalog['files'][str(path.relative_to(payload))] = hashlib.sha256(path.read_bytes()).hexdigest()
                     catalog['installedBytes'] += path.stat().st_size
-        fingerprint = hashlib.sha256(json.dumps(catalog['files'], sort_keys=True).encode()).hexdigest()
-        catalog['identifier'] = 'we-' + catalog['compatibility']['version'] + '-' + architecture + '-' + fingerprint[:16]
+        from package_support import editor_identifier, validate_editor_catalog
+        validate_editor_catalog(catalog)
+        catalog['identifier'] = editor_identifier(catalog)
         (payload / 'catalog.json').write_text(json.dumps(catalog, indent=2) + '\n')
         archive = Path(temporary) / 'runtime.tar.gz'
         def public_metadata(member):

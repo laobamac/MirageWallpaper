@@ -1385,7 +1385,7 @@
 "安装、修复、清理或卸载编辑器。" = "Install, repair, clean up, or uninstall the editor.";
 "登录拥有 Wallpaper Engine 的 Steam 账号，以下载并打开编辑器。" = "Sign in to a Steam account that owns Wallpaper Engine to download and open the editor.";
 "Steam 会话已变化，请重新验证账号。" = "The Steam session changed. Please verify your account again.";
-"Steam 提供的版本尚未适配，请更新 Mirage 后重试。" = "The version provided by Steam needs a newer editor adapter. Update Mirage and try again.";
+"编辑器内容与适配组件不匹配，请更新 Mirage 后重试。" = "The editor content does not match its adapter. Update Mirage and try again.";
 "Steam 账号：%@" = "Steam account: %@";
 "下载大小" = "Download size";
 "下载并安装" = "Download and Install";
@@ -1547,3 +1547,4 @@
 "接收的壁纸清单无法被壁纸库加载。" = "The received wallpaper manifest could not be loaded by the library.";
 "该设备已从信任列表中移除。" = "This device has been removed from the trusted list.";
 "取消传输" = "Cancel Transfer";
+"Steam 暂时无法提供编辑器所需的内容版本，请稍后重试或更新 Mirage。" = "Steam cannot provide the content version required by the editor right now. Try again later or update Mirage.";

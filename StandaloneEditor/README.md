@@ -142,7 +142,7 @@ python3 StandaloneEditor/tools/verify_runtime.py
 python3 StandaloneEditor/tools/package_support.py
 ```
 
-默认使用 `src/EditorAdaptations.json` 中已经验证的转换指令。维护新 UI 版本时，可用 `--original-ui /path/to/Steam/scripts.js --update-adaptations` 迁移锚点；任何锚点不唯一或语法不合法都会拒绝生成。
+默认使用 `src/EditorAdaptations.json` 中已经验证的 Steam depot/manifest 与转换指令。维护新 UI 版本时，可用 `--original-ui /path/to/Steam/scripts.js --update-adaptations` 迁移锚点；任何锚点不唯一或语法不合法都会拒绝生成。更新内容版本时必须同步核实该文件中的 depot/manifest，并验证完整安装。
 
 输出为被 Git 忽略的 `StandaloneEditor/dist/EditorSupport/`。包中仅包含自有适配组件、第三方运行依赖、许可证、校验清单及本地转换指令。原版 WE、包含原版代码的私有补丁清单、已初始化的 Wine prefix、用户配置及工程不会进入组件包。
 
@@ -156,7 +156,7 @@ python3 StandaloneEditor/tools/package_support.py
 
 发行包将 Wine 引擎保存在编辑器应用内，保持其运行库和语言数据的相对目录，并对每个应用执行严格签名校验。原生文件选择服务随编辑器进程退出。
 
-安装器按 Steam 清单挂载原版内容，并将原版安装布局 `distribution/` 的内容映射到安装根目录。清单中的 depot/manifest 固定于当次安装计划，下载首先校验编辑器 EXE 与 UI 的 SHA-256，只有精确匹配的版本才应用转换指令。运行依赖由 Mirage 的签名清单按需选择，WE 本体始终通过用户的 Steam 会话获取。
+安装器按 Mirage 签名清单固定的 Steam depot/manifest 获取原版内容，并将原版安装布局 `distribution/` 的内容映射到安装根目录。当前内容快照为 `431961 / 3687007859740550172`，不随 Steam public 分支更新。转换指令与该快照一起保存在应用内的签名清单中，下载首先校验编辑器 EXE 与 UI 的 SHA-256，只有精确匹配的版本才应用转换指令。已发布的运行组件包继续按原 SHA-256 校验和复用；其中旧的转换指令不再决定安装版本。WE 本体始终通过用户的 Steam 会话获取，快照访问失败时不会回退到未适配版本。
 
 回归检查：
 

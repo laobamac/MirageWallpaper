@@ -11,7 +11,9 @@ using SteamKit2.CDN;
 
 namespace MirageSteamService;
 
-internal sealed record EditorCompatibility(string Version, string Branch, Dictionary<string, string> SourceHashes);
+internal sealed record EditorDepot(uint DepotId, string ManifestId);
+internal sealed record EditorCompatibility(string Version, string Branch, Dictionary<string, string> SourceHashes,
+    EditorDepot[] Depots);
 
 internal sealed class EditorContentService(SteamSession session, ProtocolWriter writer)
 {
@@ -31,7 +33,11 @@ internal sealed class EditorContentService(SteamSession session, ProtocolWriter 
     public async Task<object> PrepareAsync(EditorCompatibility compatibility, CancellationToken token)
     {
         prepared = null;
-        if (compatibility.Branch != "public" || compatibility.SourceHashes.Count < 2 ||
+        if (compatibility.Branch != "public" || string.IsNullOrWhiteSpace(compatibility.Version) ||
+            compatibility.Depots is not { Length: > 0 } ||
+            compatibility.Depots.Any(depot => depot.DepotId == 0 || !ulong.TryParse(depot.ManifestId, out var id) || id == 0) ||
+            compatibility.Depots.Select(depot => depot.DepotId).Distinct().Count() != compatibility.Depots.Length ||
+            compatibility.SourceHashes == null || compatibility.SourceHashes.Count < 2 ||
             !compatibility.SourceHashes.ContainsKey("bin/wallpaperui.exe") ||
             !compatibility.SourceHashes.ContainsKey("ui/dist/scripts/scripts.js") ||
             compatibility.SourceHashes.Any(pair => pair.Value.Length != 64 || !pair.Value.All(Uri.IsHexDigit)))
@@ -42,19 +48,21 @@ internal sealed class EditorContentService(SteamSession session, ProtocolWriter 
         var files = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
         using var cdn = new Client(session.Client);
         using var cancellation = token.Register(cdn.Dispose);
-        foreach (var info in app.KeyValues["depots"].Children)
+        foreach (var selected in compatibility.Depots)
         {
-            if (!uint.TryParse(info.Name, out var id)) continue;
-            if (info["config"]["realm"].Value == "steamchina") continue;
+            var id = selected.DepotId;
+            var info = app.KeyValues["depots"][id.ToString(System.Globalization.CultureInfo.InvariantCulture)];
             var os = info["config"]["oslist"].Value;
-            if (!string.IsNullOrEmpty(os) && !os.Split(',').Contains("windows")) continue;
-            if (info["dlcappid"].AsUnsignedInteger() != 0 || info["depotfromapp"].AsUnsignedInteger() != 0) continue;
-            var manifestId = info["manifests"][compatibility.Branch]["gid"].AsUnsignedLong();
-            if (manifestId == 0) continue;
+            if (info.Children.Count == 0 || info["config"]["realm"].Value == "steamchina" ||
+                (!string.IsNullOrEmpty(os) && !os.Split(',').Contains("windows")) ||
+                info["dlcappid"].AsUnsignedInteger() != 0 || info["depotfromapp"].AsUnsignedInteger() != 0)
+                throw new ServiceException("INVALID_EDITOR_CATALOG", "The pinned editor depot does not belong to the supported application layout.");
+            var manifestId = ulong.Parse(selected.ManifestId, System.Globalization.CultureInfo.InvariantCulture);
+            Console.Error.WriteLine($"Editor source: version={compatibility.Version}, depot={id}, manifest={manifestId}");
             var key = await session.Apps.GetDepotDecryptionKey(id, SteamSession.AppId).ToTask().WaitAsync(token).ConfigureAwait(false);
             if (key.Result != EResult.OK) throw new ServiceException("CONTENT_ACCESS_DENIED", "Steam denied access to Wallpaper Engine files.");
             var code = await session.Content.GetManifestRequestCode(id, SteamSession.AppId, manifestId, compatibility.Branch).WaitAsync(token).ConfigureAwait(false);
-            if (code == 0) throw new ServiceException("MANIFEST_ACCESS_DENIED", "Steam denied access to this Wallpaper Engine version.");
+            if (code == 0) throw new ServiceException("EDITOR_SNAPSHOT_UNAVAILABLE", "Steam denied access to the pinned editor content snapshot.");
             DepotManifest? manifest = null;
             for (var attempt = 0; attempt < 4; attempt++)
             {
@@ -70,7 +78,8 @@ internal sealed class EditorContentService(SteamSession session, ProtocolWriter 
                     await Task.Delay(500 * (attempt + 1), token).ConfigureAwait(false);
                 }
             }
-            if (manifest?.Files == null) throw new ServiceException("EMPTY_MANIFEST", "Steam returned no Wallpaper Engine files.");
+            if (manifest?.Files == null || manifest.DepotID != id || manifest.ManifestGID != manifestId)
+                throw new ServiceException("EMPTY_MANIFEST", "Steam did not return the pinned Wallpaper Engine manifest.");
             var depot = new Depot(id, manifestId, key.DepotKey);
             foreach (var file in manifest.Files)
             {

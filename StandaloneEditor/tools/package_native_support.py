@@ -185,9 +185,10 @@ def prepare(upstream, destination):
             'Third-party licenses and Wine/FEX patches are in Licenses/. Source revisions are in runtime/native-build.json.\n')
         thin_runtime(package, 'arm64')
         audit(package, 'arm64')
+        from package_support import editor_specification, editor_identifier, validate_editor_catalog
+        compatibility, _ = editor_specification()
         catalog = dict(schema=1, architecture='arm64', minimumMacOS='26.5', rosetta=False,
-                       compatibility=dict(version='2.8.42', branch='public', sourceHashes={p['path']: p['sourceSHA256'] for p in adaptations}),
-                       files={}, links={}, installedBytes=0)
+                       compatibility=compatibility, adaptations=adaptations, files={}, links={}, installedBytes=0)
         for path in sorted(package.rglob('*')):
             name = str(path.relative_to(package))
             if path.is_symlink():
@@ -195,8 +196,8 @@ def prepare(upstream, destination):
             elif path.is_file():
                 catalog['files'][name] = digest(path)
                 catalog['installedBytes'] += path.stat().st_size
-        import hashlib
-        catalog['identifier'] = 'we-2.8.42-arm64-' + hashlib.sha256(json.dumps(catalog['files'], sort_keys=True).encode()).hexdigest()[:12]
+        validate_editor_catalog(catalog)
+        catalog['identifier'] = editor_identifier(catalog)
         (package / 'catalog.json').write_text(json.dumps(catalog, indent=2) + '\n')
         if destination.exists():
             shutil.rmtree(destination)

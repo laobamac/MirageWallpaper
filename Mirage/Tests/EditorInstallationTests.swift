@@ -24,7 +24,7 @@ func L(_ key: String, _ arguments: CVarArg...) -> String { key }
         }
         func catalog(_ architecture: String, minimum: String? = nil, rosetta: Bool? = nil) throws -> EditorCatalog {
             var data: [String: Any] = ["schema": 1, "identifier": "test", "architecture": architecture,
-                "installedBytes": 0, "compatibility": ["version": "2.8.42", "branch": "public", "sourceHashes": [:]],
+                "installedBytes": 0, "compatibility": ["version": "2.8.42", "branch": "public", "sourceHashes": [:], "depots": []], "adaptations": [],
                 "files": [:], "links": [:]]
             data["minimumMacOS"] = minimum
             data["rosetta"] = rosetta

@@ -16,7 +16,8 @@ struct EditorServiceError: LocalizedError {
         switch code {
         case "WE_NOT_OWNED": return L("当前 Steam 账号未拥有 Wallpaper Engine 的永久许可证。")
         case "NOT_AUTHENTICATED", "EDITOR_ACCOUNT_CHANGED": return L("Steam 会话已变化，请重新验证账号。")
-        case "EDITOR_VERSION_UNAVAILABLE": return L("Steam 提供的版本尚未适配，请更新 Mirage 后重试。")
+        case "EDITOR_VERSION_UNAVAILABLE": return L("编辑器内容与适配组件不匹配，请更新 Mirage 后重试。")
+        case "EDITOR_SNAPSHOT_UNAVAILABLE": return L("Steam 暂时无法提供编辑器所需的内容版本，请稍后重试或更新 Mirage。")
         case "OWNERSHIP_UNAVAILABLE": return L("暂时无法验证购买资格，请稍后重试。")
         case "EDITOR_PLAN_EXPIRED": return L("安装信息已过期，请重新检查。")
         case "EDITOR_SUPPORT_MISSING": return L("编辑器组件信息不可用，请更新 Mirage 后重试。")
@@ -40,15 +41,32 @@ struct EditorRuntimeArchive: Codable, Sendable {
 
 struct EditorCatalog: Decodable, Sendable {
     struct Compatibility: Codable, Sendable {
+        struct Depot: Codable, Sendable {
+            let depotId: UInt32
+            let manifestId: String
+        }
         let version: String
         let branch: String
         let sourceHashes: [String: String]
+        let depots: [Depot]
+    }
+    struct Adaptation: Codable, Sendable {
+        struct Operation: Codable, Sendable {
+            let offset: Int?
+            let count: Int?
+            let data: String?
+        }
+        let path: String
+        let sourceSHA256: String
+        let resultSHA256: String
+        let operations: [Operation]
     }
     let schema: Int
     let identifier: String
     let architecture: String
     let installedBytes: Int64
     let compatibility: Compatibility
+    let adaptations: [Adaptation]
     let files: [String: String]
     let links: [String: String]
     let minimumMacOS: String?
@@ -103,7 +121,35 @@ enum EditorInstallation {
         let catalog = try JSONDecoder().decode(EditorCatalog.self, from: data)
         guard catalog.schema == 1, !catalog.identifier.isEmpty else { throw EditorServiceError(code: "EDITOR_FILES") }
         try validateCompatibility(catalog)
+        try validateAdaptations(catalog)
         return catalog
+    }
+
+    static func validateAdaptations(_ catalog: EditorCatalog) throws {
+        let compatibility = catalog.compatibility
+        guard !compatibility.version.isEmpty, compatibility.branch == "public", !compatibility.depots.isEmpty,
+              Set(compatibility.depots.map(\.depotId)).count == compatibility.depots.count,
+              compatibility.depots.allSatisfy({ $0.depotId > 0 && (UInt64($0.manifestId) ?? 0) > 0 }),
+              compatibility.sourceHashes["bin/wallpaperui.exe"] != nil,
+              compatibility.sourceHashes["ui/dist/scripts/scripts.js"] != nil,
+              Set(catalog.adaptations.map(\.path)).count == catalog.adaptations.count,
+              catalog.adaptations.count == compatibility.sourceHashes.count else {
+            throw EditorServiceError(code: "EDITOR_FILES")
+        }
+        for patch in catalog.adaptations {
+            _ = try contained(patch.path, in: root)
+            guard compatibility.sourceHashes[patch.path] == patch.sourceSHA256,
+                  [patch.sourceSHA256, patch.resultSHA256].allSatisfy({ $0.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil }),
+                  !patch.operations.isEmpty else { throw EditorServiceError(code: "EDITOR_FILES") }
+            for operation in patch.operations {
+                if let offset = operation.offset, let count = operation.count {
+                    guard operation.data == nil, offset >= 0, count >= 0 else { throw EditorServiceError(code: "EDITOR_FILES") }
+                } else {
+                    guard operation.offset == nil, operation.count == nil, let data = operation.data,
+                          Data(base64Encoded: data) != nil else { throw EditorServiceError(code: "EDITOR_FILES") }
+                }
+            }
+        }
     }
 
     static func validateCompatibility(_ catalog: EditorCatalog, hostArchitecture: String = architecture,
@@ -132,6 +178,12 @@ enum EditorInstallation {
     static var isInstalled: Bool {
         FileManager.default.fileExists(atPath: active.appendingPathComponent("receipt.json").path) &&
             FileManager.default.isExecutableFile(atPath: application.appendingPathComponent("Contents/MacOS/Launcher").path)
+    }
+
+    static func isCurrent(catalog: EditorCatalog) -> Bool {
+        guard let data = try? Data(contentsOf: active.appendingPathComponent("receipt.json")),
+              let receipt = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        return receipt["identifier"] as? String == catalog.identifier
     }
 
     static func contained(_ relative: String, in directory: URL) throws -> URL {
@@ -225,15 +277,8 @@ enum EditorInstallation {
         }
     }
 
-    private struct Patch: Decodable {
-        struct Operation: Decodable { let offset: Int?; let count: Int?; let data: String? }
-        let path: String
-        let sourceSHA256: String
-        let resultSHA256: String
-        let operations: [Operation]
-    }
-
     static func verifyInstalled(catalog: EditorCatalog) throws {
+        try validateAdaptations(catalog)
         try validateRoot()
         var binaries = ["Mirage Editor.app/Contents/MacOS/Launcher", "runtime/MetalInterop.dylib",
                         "runtime/Mirage Project Picker.app/Contents/MacOS/ProjectPicker",
@@ -251,8 +296,7 @@ enum EditorInstallation {
             guard url.resolvingSymlinksInPath().path.hasPrefix(active.resolvingSymlinksInPath().path + "/"),
                   let expected = catalog.files[relative], try hash(url) == expected else { throw EditorServiceError(code: "EDITOR_FILES") }
         }
-        let patches = try JSONDecoder().decode([Patch].self, from: Data(contentsOf: runtime.appendingPathComponent("adaptations.json")))
-        for patch in patches {
+        for patch in catalog.adaptations {
             let url = try contained(patch.path, in: runtime.appendingPathComponent("windows/WallpaperEngine"))
             guard try hash(url) == patch.resultSHA256 else { throw EditorServiceError(code: "EDITOR_FILES") }
         }
@@ -264,6 +308,7 @@ enum EditorInstallation {
     }
 
     static func assemble(catalog: EditorCatalog) throws {
+        try validateAdaptations(catalog)
         try validateRoot()
         guard let support else { throw EditorServiceError(code: "EDITOR_SUPPORT_MISSING") }
         let fm = FileManager.default
@@ -292,11 +337,14 @@ enum EditorInstallation {
         try fm.createDirectory(at: windows, withIntermediateDirectories: true)
         let we = windows.appendingPathComponent("WallpaperEngine", isDirectory: true)
         try fm.copyItem(at: downloads, to: we)
-        let patches = try JSONDecoder().decode([Patch].self, from: Data(contentsOf: runtime.appendingPathComponent("adaptations.json")))
-        for patch in patches {
+        for patch in catalog.adaptations {
             try Task.checkCancellation()
             let target = try contained(patch.path, in: we)
-            guard try hash(target) == patch.sourceSHA256 else { throw EditorServiceError(code: "EDITOR_VERSION_UNAVAILABLE") }
+            let actual = try hash(target)
+            guard actual == patch.sourceSHA256 else {
+                FileHandle.standardError.write(Data("Editor assembly source mismatch: file=\(patch.path), expected=\(patch.sourceSHA256), actual=\(actual)\n".utf8))
+                throw EditorServiceError(code: "EDITOR_VERSION_UNAVAILABLE")
+            }
             let source = try Data(contentsOf: target)
             var result = Data()
             for operation in patch.operations {
@@ -378,7 +426,10 @@ enum EditorInstallation {
             let deadline = Date().addingTimeInterval(10)
             while process.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
             if process.isRunning { process.terminate(); throw EditorServiceError(code: "EDITOR_BUSY") }
-            guard process.terminationStatus == 0 else { throw EditorServiceError(code: "EDITOR_BUSY") }
+            guard process.terminationReason == .exit,
+                  process.terminationStatus == 0 || (arguments == ["-k"] && process.terminationStatus == 1) else {
+                throw EditorServiceError(code: "EDITOR_BUSY")
+            }
         }
     }
 

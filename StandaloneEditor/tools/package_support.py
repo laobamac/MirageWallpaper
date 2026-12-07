@@ -29,6 +29,51 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def editor_specification():
+    source = json.loads((PROJECT / 'src/EditorAdaptations.json').read_text())
+    compatibility = {name: source[name] for name in ['version', 'branch', 'depots']}
+    compatibility['sourceHashes'] = {patch['path']: patch['sourceSHA256'] for patch in source['patches']}
+    return compatibility, source['patches']
+
+
+def editor_identifier(catalog):
+    content = {name: catalog[name] for name in ['architecture', 'compatibility', 'adaptations', 'files', 'links']}
+    fingerprint = digest(json.dumps(content, sort_keys=True, separators=(',', ':')).encode())[:16]
+    return 'we-' + catalog['compatibility']['version'] + '-' + catalog['architecture'] + '-' + fingerprint
+
+
+def validate_editor_catalog(catalog):
+    import re
+    compatibility = catalog.get('compatibility', {})
+    depots = compatibility.get('depots', [])
+    patches = catalog.get('adaptations', [])
+    hashes = compatibility.get('sourceHashes', {})
+    if (not compatibility.get('version') or compatibility.get('branch') != 'public' or not depots or
+        len({depot['depotId'] for depot in depots}) != len(depots) or
+        any(not isinstance(depot['depotId'], int) or not 0 < depot['depotId'] <= 0xffffffff or
+            not isinstance(depot['manifestId'], str) or not re.fullmatch(r'[0-9]+', depot['manifestId']) or
+            not 0 < int(depot['manifestId']) <= 0xffffffffffffffff for depot in depots) or
+        not {'bin/wallpaperui.exe', 'ui/dist/scripts/scripts.js'} <= hashes.keys() or
+        not patches or len({patch['path'] for patch in patches}) != len(patches) or
+        len(patches) != len(hashes)):
+        raise ValueError('Editor catalog must bind an exact Steam snapshot to its adaptations.')
+    for patch in patches:
+        path = patch['path']
+        if (path.startswith('/') or '\\' in path or '..' in Path(path).parts or
+            hashes.get(path) != patch['sourceSHA256'] or
+            any(not re.fullmatch(r'[a-f0-9]{64}', patch[key]) for key in ['sourceSHA256', 'resultSHA256']) or
+            not patch['operations']):
+            raise ValueError('Invalid editor adaptation: ' + path)
+        for operation in patch['operations']:
+            if set(operation) == {'offset', 'count'}:
+                if any(type(operation[key]) is not int or operation[key] < 0 for key in operation):
+                    raise ValueError('Invalid editor copy operation: ' + path)
+            elif set(operation) == {'data'}:
+                base64.b64decode(operation['data'], validate=True)
+            else:
+                raise ValueError('Invalid editor adaptation operation: ' + path)
+
+
 def copy_operation(offset, count):
     return {"offset": offset, "count": count}
 
@@ -142,8 +187,9 @@ def main():
         if args.update_adaptations or not recipes.exists():
             adaptations = [executable_patch(runtime), ui_patch(runtime, args.original_ui)]
             if args.update_adaptations:
-                recipes.write_text(json.dumps({'created': '2026/10/28', 'copyright': 'Copyright © 2026 王孝慈. All rights reserved.',
-                                               'patches': adaptations}, indent=2) + '\n')
+                specification = json.loads(recipes.read_text())
+                specification['patches'] = adaptations
+                recipes.write_text(json.dumps(specification, indent=2) + '\n')
         else:
             adaptations = json.loads(recipes.read_text())['patches']
         (target / 'adaptations.json').write_text(json.dumps(adaptations, separators=(',', ':')))
@@ -155,9 +201,10 @@ def main():
             'Wine: LGPL-2.1-or-later, https://gitlab.winehq.org/wine/wine (wine-11.18).\n'
             'DXVK: zlib, https://github.com/doitsujin/dxvk/tree/v1.10.3\n'
             'MoltenVK: Apache-2.0, https://github.com/KhronosGroup/MoltenVK\n')
-        catalog = dict(schema=1, identifier='we-2.8.42-adapter-1', architecture='x86_64', installedBytes=0,
-                       compatibility=dict(version='2.8.42', branch='public', sourceHashes={p['path']:p['sourceSHA256'] for p in adaptations}),
-                       files={}, links={})
+        compatibility, _ = editor_specification()
+        compatibility['sourceHashes'] = {p['path']: p['sourceSHA256'] for p in adaptations}
+        catalog = dict(schema=1, architecture='x86_64', installedBytes=0,
+                       compatibility=compatibility, adaptations=adaptations, files={}, links={})
         for path in sorted(output.rglob('*')):
             relative = str(path.relative_to(output))
             if path.is_symlink():
@@ -168,7 +215,8 @@ def main():
             elif path.is_file():
                 catalog['files'][relative] = digest(path.read_bytes())
                 catalog['installedBytes'] += path.stat().st_size
-        catalog['identifier'] = 'we-2.8.42-' + digest(json.dumps(catalog['files'], sort_keys=True).encode())[:12]
+        validate_editor_catalog(catalog)
+        catalog['identifier'] = editor_identifier(catalog)
         (output / 'catalog.json').write_text(json.dumps(catalog, indent=2) + '\n')
         if destination.exists(): shutil.rmtree(destination)
         shutil.move(output, destination)
