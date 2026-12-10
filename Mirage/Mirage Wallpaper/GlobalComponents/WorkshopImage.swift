@@ -314,15 +314,23 @@ final class WorkshopImageLoader {
         let animated: Bool
     }
 
+    struct AnimationKey {
+        let cacheKey: NSString
+        let generation: UInt64
+        fileprivate let entry: AnimationEntry
+    }
+
     final class Result {
         let image: NSImage
         let animation: NSImage?
         let cost: Int
+        let animationKey: AnimationKey?
 
-        init(image: NSImage, animation: NSImage?, cost: Int) {
+        init(image: NSImage, animation: NSImage?, cost: Int, animationKey: AnimationKey? = nil) {
             self.image = image
             self.animation = animation
             self.cost = cost
+            self.animationKey = animationKey
         }
     }
 
@@ -365,19 +373,28 @@ final class WorkshopImageLoader {
         }
     }
 
-    private final class AnimationEntry {
+    fileprivate final class AnimationEntry {
         weak var image: NSImage?
         let hasAnimation: Bool
+        let cost: Int?
+        var preparing = false
+        var waiters: [UUID: () -> Void] = [:]
 
-        init(_ image: NSImage?) {
+        init(_ image: NSImage?, cost: Int? = nil) {
             self.image = image
+            self.cost = cost
             hasAnimation = image != nil
         }
     }
 
-    private let memory = CostLimitedCache<NSString, Result>(costLimit: 48 * 1024 * 1024, countLimit: 400)
+    private let memory = CostLimitedCache<NSString, Result>(costLimit: 16 * 1024 * 1024, countLimit: 400)
     private let dataMemory = CostLimitedCache<NSString, NSData>(costLimit: 16 * 1024 * 1024, countLimit: 64)
     private let animations = CostLimitedCache<NSString, AnimationEntry>(costLimit: 400, countLimit: 400)
+    private let recent = CostLimitedCache<NSString, Result>(costLimit: 256 * 1024 * 1024, countLimit: 600)
+    private static let recentLifetime: TimeInterval = 3
+    private var recentIdleTimer: DispatchSourceTimer?
+    private let animationPreparationQueue = OperationQueue()
+    private var animationPreparations: [NSString: UUID] = [:]
     private var memoryPressure: DispatchSourceMemoryPressure?
     private var cacheGeneration: UInt64 = 0
     private let ioQueue = DispatchQueue(label: "cn.laobamac.Mirage.workshopImage",
@@ -399,6 +416,14 @@ final class WorkshopImageLoader {
         let directory = cacheDirectory ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appending(path: "Mirage/WorkshopImageCache")
         diskCache = WorkshopImageDiskCache(directory: directory)
+        animationPreparationQueue.name = "cn.laobamac.Mirage.workshopImage.prepare"
+        animationPreparationQueue.qualityOfService = .userInitiated
+        animationPreparationQueue.maxConcurrentOperationCount = 2
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .distantFuture)
+        timer.setEventHandler { [weak self] in self?.recent.removeAll() }
+        recentIdleTimer = timer
+        timer.resume()
     }
 
     private var requests: [String: Request] = [:]
@@ -424,25 +449,101 @@ final class WorkshopImageLoader {
         source.resume()
     }
 
-    deinit { memoryPressure?.cancel() }
+    deinit {
+        memoryPressure?.cancel()
+        recentIdleTimer?.cancel()
+        animationPreparationQueue.cancelAllOperations()
+    }
+
+    private func touchRecent() {
+        recentIdleTimer?.schedule(deadline: .now() + Self.recentLifetime, leeway: .milliseconds(25))
+    }
+
+    private static func animationCost(_ image: NSImage) -> Int? {
+        guard let rep = image.representations.first as? NSBitmapImageRep,
+              rep.pixelsWide > 0, rep.pixelsHigh > 0 else { return nil }
+        let frames = max(rep.value(forProperty: .frameCount) as? Int ?? 1, 1)
+        let (pixels, overflow1) = rep.pixelsWide.multipliedReportingOverflow(by: rep.pixelsHigh)
+        let (allPixels, overflow2) = pixels.multipliedReportingOverflow(by: frames)
+        let (bytes, overflow3) = allPixels.multipliedReportingOverflow(by: 4)
+        return overflow1 || overflow2 || overflow3 ? nil : bytes
+    }
+
+    func whenAnimationReady(_ image: NSImage, identity: AnimationKey, completion: @escaping () -> Void) -> (() -> Void)? {
+        let entry = identity.entry
+        guard entry.image === image, entry.preparing else { completion(); return nil }
+        let token = UUID()
+        entry.waiters[token] = completion
+        return { [weak entry] in entry?.waiters[token] = nil }
+    }
+
+    func retainRecentAnimation(_ image: NSImage, forKey identity: AnimationKey) {
+        let key = identity.cacheKey
+        let entry = identity.entry
+        guard identity.generation == cacheGeneration, animations.value(forKey: key) === entry,
+              entry.image === image, !entry.preparing, animationPreparations.count < 4,
+              let cost = entry.cost else { return }
+        let recentKey = "\(key)#animation" as NSString
+        let token = UUID()
+        entry.preparing = true
+        animationPreparations[key] = token
+        let operation = BlockOperation()
+        operation.addExecutionBlock { [weak operation] in
+            guard operation?.isCancelled == false else { return }
+            autoreleasepool {
+                if let rep = image.representations.first as? NSBitmapImageRep {
+                    if rep.value(forProperty: .currentFrame) as? Int != 0 {
+                        rep.setProperty(.currentFrame, withValue: 0)
+                    }
+                    _ = rep.cgImage
+                }
+            }
+        }
+        operation.completionBlock = { [weak self] in
+            DispatchQueue.main.async { [weak self] in
+                entry.preparing = false
+                let callbacks = Array(entry.waiters.values)
+                entry.waiters.removeAll()
+                if let self, self.animationPreparations[key] == token {
+                    self.animationPreparations[key] = nil
+                    if identity.generation == self.cacheGeneration,
+                       self.animations.value(forKey: key) === entry {
+                        self.recent.insert(Result(image: image, animation: nil, cost: cost),
+                                           forKey: recentKey, cost: cost, lifetime: Self.recentLifetime)
+                        self.touchRecent()
+                    }
+                }
+                callbacks.forEach { $0() }
+            }
+        }
+        animationPreparationQueue.addOperation(operation)
+    }
 
     func releaseCachedImages() {
         cacheGeneration &+= 1
         memory.removeAll()
         dataMemory.removeAll()
         animations.removeAll()
+        recent.removeAll()
+        animationPreparationQueue.cancelAllOperations()
+        animationPreparations.removeAll()
+        recentIdleTimer?.schedule(deadline: .distantFuture)
     }
 
     func cachedImage(source: Source, variant: Variant) -> Result? {
-        guard let cached = memory.value(forKey: memoryKey(source, variant)) else { return nil }
+        let key = memoryKey(source, variant)
+        guard let cached = recent.value(forKey: key) ?? memory.value(forKey: key) else { return nil }
         var animation: NSImage?
+        var identity: AnimationKey?
         if variant.animated {
-            guard let entry = animations.value(forKey: memoryKey(source, variant)) else { return nil }
-            animation = entry.image
+            guard let entry = animations.value(forKey: key) else { return nil }
+            animation = recent.value(forKey: "\(key)#animation" as NSString)?.image ?? entry.image
             if entry.hasAnimation && animation == nil { return nil }
+            if animation != nil { identity = AnimationKey(cacheKey: key, generation: cacheGeneration, entry: entry) }
         }
+        touchRecent()
         if !source.url.isFileURL { diskCache.recordUsage(for: source.url) }
-        return Result(image: cached.image, animation: animation, cost: cached.cost)
+        return Result(image: cached.image, animation: animation, cost: cached.cost, animationKey: identity)
     }
 
     @discardableResult
@@ -554,34 +655,38 @@ final class WorkshopImageLoader {
         ioQueue.async { [self] in
             var results: [Variant: Result] = [:]
             var stills: [Int: Result] = [:]
+            var animationEntries: [Variant: AnimationEntry] = [:]
             for variant in variants {
                 guard !request.isCancelled else { break }
                 autoreleasepool {
                     let key = memoryKey(request.source, variant)
                     let still: Result
-                    if let cached = stills[variant.pixels] ?? memory.value(forKey: key) {
+                    if let cached = stills[variant.pixels] ?? recent.value(forKey: key) ?? memory.value(forKey: key) {
                         still = cached
                     } else {
-                        guard let image = Self.downsample(data, maxPixel: variant.pixels) else { return }
-                        let rep = image.representations.first
-                        let cost = max(1, (rep?.pixelsWide ?? 1) * (rep?.pixelsHigh ?? 1) * 4)
-                        still = Result(image: image, animation: nil, cost: cost)
+                        guard let result = Self.downsample(data, maxPixel: variant.pixels) else { return }
+                        still = result
                     }
                     stills[variant.pixels] = still
                     var animation: NSImage?
+                    var identity: AnimationKey?
                     if variant.animated {
-                        let entry = animations.value(forKey: key)
-                        if let image = entry?.image {
-                            animation = image
-                        } else if entry?.hasAnimation != false,
-                                  let safeData = Self.safeAnimationData(data),
-                                  let image = NSImage(data: safeData),
-                                  let rep = image.representations.first as? NSBitmapImageRep {
+                        var entry = animations.value(forKey: key)
+                        animation = recent.value(forKey: "\(key)#animation" as NSString)?.image ?? entry?.image
+                        if animation == nil, entry?.hasAnimation != false,
+                           let safeData = Self.safeAnimationData(data),
+                           let image = NSImage(data: safeData),
+                           let rep = image.representations.first as? NSBitmapImageRep {
                             rep.setProperty(.loopCount, withValue: 0)
+                            _ = rep.cgImage
                             animation = image
+                            entry = AnimationEntry(image, cost: Self.animationCost(image))
                         }
+                        let resolved = entry ?? AnimationEntry(nil)
+                        animationEntries[variant] = resolved
+                        if animation != nil { identity = AnimationKey(cacheKey: key, generation: generation, entry: resolved) }
                     }
-                    results[variant] = Result(image: still.image, animation: animation, cost: still.cost)
+                    results[variant] = Result(image: still.image, animation: animation, cost: still.cost, animationKey: identity)
                 }
             }
             if !request.isCancelled {
@@ -601,12 +706,20 @@ final class WorkshopImageLoader {
                 if generation == self.cacheGeneration {
                     for (pixels, still) in stills {
                         let variant = Variant(pixels: pixels, animated: false)
-                        self.memory.insert(still, forKey: self.memoryKey(request.source, variant), cost: still.cost)
+                        let key = self.memoryKey(request.source, variant)
+                        self.memory.insert(still, forKey: key, cost: still.cost)
+                        self.recent.insert(still, forKey: key, cost: still.cost)
                     }
-                    for (variant, result) in results where variant.animated {
-                        self.animations.insert(AnimationEntry(result.animation),
-                                               forKey: self.memoryKey(request.source, variant))
+                    for (variant, entry) in animationEntries {
+                        let key = self.memoryKey(request.source, variant)
+                        self.animations.insert(entry, forKey: key)
+                        if let image = results[variant]?.animation, let cost = entry.cost, !entry.preparing {
+                            self.recent.insert(Result(image: image, animation: nil, cost: cost),
+                                               forKey: "\(key)#animation" as NSString, cost: cost,
+                                               lifetime: Self.recentLifetime)
+                        }
                     }
+                    self.touchRecent()
                 }
                 let completed = request.consumers.filter { variants.contains($0.value.variant) }
                 for token in completed.keys {
@@ -659,10 +772,14 @@ final class WorkshopImageLoader {
         return data
     }
 
-    private static func downsample(_ data: Data, maxPixel: Int) -> NSImage? {
+    private static func downsample(_ data: Data, maxPixel: Int) -> Result? {
         let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions) else {
-            return NSImage(data: data)
+            return NSImage(data: data).map { image in
+                let rep = image.representations.first
+                return Result(image: image, animation: nil,
+                              cost: max(1, (rep?.pixelsWide ?? 1) * (rep?.pixelsHigh ?? 1) * 4))
+            }
         }
         let frameIndex = representativeFrameIndex(in: source)
         let options: [CFString: Any] = [
@@ -672,9 +789,14 @@ final class WorkshopImageLoader {
             kCGImageSourceThumbnailMaxPixelSize: maxPixel
         ]
         guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, frameIndex, options as CFDictionary) else {
-            return NSImage(data: data)
+            return NSImage(data: data).map { image in
+                let rep = image.representations.first
+                return Result(image: image, animation: nil,
+                              cost: max(1, (rep?.pixelsWide ?? 1) * (rep?.pixelsHigh ?? 1) * 4))
+            }
         }
-        return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+        return Result(image: NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height)),
+                      animation: nil, cost: cgImage.bytesPerRow * cgImage.height)
     }
 
     private static func representativeFrameIndex(in source: CGImageSource) -> Int {
@@ -763,6 +885,7 @@ struct WorkshopImage: View {
     @Environment(\.mirageContentActive) private var contentActive
     @State private var image: NSImage?
     @State private var animation: NSImage?
+    @State private var animationKey: WorkshopImageLoader.AnimationKey?
     @State private var failed = false
     @State private var requestID: UUID?
     @State private var loadToken: UInt64 = 0
@@ -803,7 +926,8 @@ struct WorkshopImage: View {
                         .interpolation(.high)
                         .aspectRatio(contentMode: contentMode)
                     if contentActive && isLoadingEnabled && isAnimating, let animation, let source {
-                        WorkshopAnimatedImage(image: animation, identity: source.key, contentMode: contentMode)
+                        WorkshopAnimatedImage(image: animation, identity: source.key, cacheKey: animationKey,
+                                              contentMode: contentMode)
                     }
                 } else if loadedSource == source && failed {
                     Image(systemName: "photo")
@@ -837,6 +961,7 @@ struct WorkshopImage: View {
                 cancel()
                 image = nil
                 animation = nil
+                animationKey = nil
             }
     }
 
@@ -853,6 +978,7 @@ struct WorkshopImage: View {
             loadedSource = request.source
             image = nil
             animation = nil
+            animationKey = nil
             failed = false
         }
         guard let source = request.source else {
@@ -864,12 +990,13 @@ struct WorkshopImage: View {
             cancel()
             image = nil
             animation = nil
+            animationKey = nil
             return
         }
         let variant = WorkshopImageLoader.Variant(
             pixels: request.pixels,
             animated: request.isAnimating && request.isLoadingEnabled)
-        if !variant.animated { animation = nil }
+        if !variant.animated { animation = nil; animationKey = nil }
         let key = "\(source.key)#\(variant.pixels)#\(variant.animated)"
         if loadedKey == key {
             if let requestID {
@@ -882,6 +1009,7 @@ struct WorkshopImage: View {
         if let cached = WorkshopImageLoader.shared.cachedImage(source: source, variant: variant) {
             image = cached.image
             animation = variant.animated ? cached.animation : nil
+            animationKey = cached.animationKey
             failed = false
             return
         }
@@ -893,6 +1021,7 @@ struct WorkshopImage: View {
             if let result {
                 image = result.image
                 animation = variant.animated ? result.animation : nil
+                animationKey = result.animationKey
                 failed = false
             } else {
                 failed = true
@@ -905,6 +1034,7 @@ struct WorkshopImage: View {
 private struct WorkshopAnimatedImage: NSViewRepresentable {
     let image: NSImage
     let identity: String
+    let cacheKey: WorkshopImageLoader.AnimationKey?
     let contentMode: ContentMode
 
     final class Coordinator {
@@ -925,7 +1055,7 @@ private struct WorkshopAnimatedImage: NSViewRepresentable {
         view.contentMode = contentMode
         if context.coordinator.identity != identity || view.image !== image {
             context.coordinator.identity = identity
-            view.image = image
+            view.setImage(image, cacheKey: cacheKey)
         }
     }
 
@@ -940,14 +1070,65 @@ private final class WorkshopAnimatedNSView: NSView {
     var contentMode: ContentMode = .fill {
         didSet { if contentMode != oldValue { needsLayout = true } }
     }
+    private static let players = NSMapTable<NSImage, NSNumber>(keyOptions: .weakMemory, valueOptions: .strongMemory)
+    private var cacheKey: WorkshopImageLoader.AnimationKey?
+
+    private var desiredImage: NSImage?
+    private var pendingCancellation: (() -> Void)?
+    private var loadToken: UInt64 = 0
+
     var image: NSImage? {
-        get { imageView.image }
-        set {
-            imageView.image = newValue
-            imageView.animates = newValue != nil
-            needsLayout = true
-        }
+        get { desiredImage }
+        set { setImage(newValue, cacheKey: nil) }
     }
+
+    func setImage(_ image: NSImage?, cacheKey: WorkshopImageLoader.AnimationKey?) {
+        guard desiredImage !== image else { return }
+        stopPlayback()
+        self.cacheKey = cacheKey
+        desiredImage = image
+        guard let image else { return }
+        let token = loadToken
+        let display = { [weak self] in
+            guard let self, self.loadToken == token, self.desiredImage === image else { return }
+            self.pendingCancellation = nil
+            let count = Self.players.object(forKey: image)?.intValue ?? 0
+            if count == 0, let rep = image.representations.first as? NSBitmapImageRep,
+               rep.value(forProperty: .currentFrame) as? Int != 0 {
+                rep.setProperty(.currentFrame, withValue: 0)
+            }
+            Self.players.setObject(NSNumber(value: count + 1), forKey: image)
+            self.imageView.image = image
+            self.imageView.animates = true
+            self.needsLayout = true
+        }
+        if let cacheKey {
+            pendingCancellation = WorkshopImageLoader.shared.whenAnimationReady(image, identity: cacheKey, completion: display)
+        } else { display() }
+    }
+
+    private func stopPlayback() {
+        loadToken &+= 1
+        pendingCancellation?()
+        pendingCancellation = nil
+        let stoppedImage = imageView.image
+        imageView.animates = false
+        imageView.image = nil
+        if let image = stoppedImage {
+            let count = Self.players.object(forKey: image)?.intValue ?? 0
+            if count <= 1 {
+                Self.players.removeObject(forKey: image)
+                if let cacheKey { WorkshopImageLoader.shared.retainRecentAnimation(image, forKey: cacheKey) }
+            } else {
+                Self.players.setObject(NSNumber(value: count - 1), forKey: image)
+            }
+        }
+        desiredImage = nil
+        cacheKey = nil
+        needsLayout = true
+    }
+
+    deinit { MainActor.assumeIsolated { stopPlayback() } }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
