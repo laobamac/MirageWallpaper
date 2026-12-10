@@ -359,6 +359,7 @@ struct SubscribedWorkshopView: View {
                             }
                         }
                     }
+                    .id(workshopViewModel.subscriptionItems.map(\.id))
                     .padding(.vertical, 2)
                     #if arch(arm64)
                     .padding(.trailing)

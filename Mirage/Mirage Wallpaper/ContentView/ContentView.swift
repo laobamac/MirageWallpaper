@@ -391,6 +391,7 @@ private extension View {
 
     func sectionVisibility(_ visible: Bool) -> some View {
         opacity(visible ? 1 : 0)
+            .transformEnvironment(\.mirageContentActive) { $0 = $0 && visible }
             .allowsHitTesting(visible)
             .accessibilityHidden(!visible)
             .zIndex(visible ? 1 : 0)

@@ -969,6 +969,7 @@ struct CreatorProfileView: View {
                         }
                     }
                 }
+                .id(workshopViewModel.creatorItems.map(\.id))
                 .padding(12)
                 .frame(maxWidth: .infinity)
                 .contentShape(Rectangle())

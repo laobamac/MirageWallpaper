@@ -217,6 +217,7 @@ struct WorkshopView: View {
                                     }
                                 }
                             }
+                            .id(workshopViewModel.items.map(\.id))
                             #if arch(arm64)
                             .padding(.trailing)
                             #endif

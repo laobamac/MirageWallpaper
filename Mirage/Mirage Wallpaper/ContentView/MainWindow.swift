@@ -135,6 +135,7 @@ class MainWindowController: NSWindowController, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         AppDelegate.shared.contentViewModel.isWindowVisible = false
         AppDelegate.shared.contentViewModel.isStaging = false
+        WorkshopImageLoader.shared.releaseCachedImages()
         AppDelegate.shared.enterMenuBarMode()
     }
     

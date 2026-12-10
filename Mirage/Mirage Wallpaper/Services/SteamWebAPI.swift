@@ -27,7 +27,7 @@ final class SteamWebAPI {
     }()
     private let decoder = JSONDecoder()
     private let imageCache = NSCache<NSString, CacheEntry>()
-    private let creatorCache = NSCache<NSString, CreatorCacheEntry>()
+    private let creatorCache = CostLimitedCache<NSString, CreatorCacheEntry>(costLimit: 512, countLimit: 512)
     private let requestThrottle = SteamRequestThrottle(interval: 0.35)
 
     private static let officialBase = "https://api.steampowered.com/"
@@ -600,9 +600,9 @@ final class SteamWebAPI {
 
     private func cachedCreator(steamId: String) -> WorkshopCreator? {
         let key = NSString(string: steamId)
-        guard let entry = creatorCache.object(forKey: key) else { return nil }
+        guard let entry = creatorCache.value(forKey: key) else { return nil }
         if Date().timeIntervalSince(entry.date) > 3_600 {
-            creatorCache.removeObject(forKey: key)
+            creatorCache.removeValue(forKey: key)
             return nil
         }
         return entry.creator
@@ -641,7 +641,7 @@ final class SteamWebAPI {
                     profileURL: player.profileurl.flatMap(URL.init(string:))
                 )
                 result[player.steamid] = creator
-                creatorCache.setObject(CreatorCacheEntry(creator: creator), forKey: NSString(string: player.steamid))
+                creatorCache.insert(CreatorCacheEntry(creator: creator), forKey: NSString(string: player.steamid))
             }
         }
 

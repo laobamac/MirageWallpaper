@@ -252,6 +252,7 @@ struct DiscoverView: View {
                                 }
                             }
                         }
+                        .id(browse.items.map(\.id))
                         .padding(18)
 
                         if browse.totalPages > 1 {

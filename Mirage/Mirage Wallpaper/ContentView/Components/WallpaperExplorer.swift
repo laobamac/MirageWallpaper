@@ -79,6 +79,7 @@ struct WallpaperExplorer: SubviewOfContentView {
                                 }
                             }
                         }
+                        .id(page.items.map(\.id))
                         .padding(.trailing)
                     }
 
