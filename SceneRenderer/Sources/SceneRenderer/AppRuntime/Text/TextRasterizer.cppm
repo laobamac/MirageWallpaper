@@ -238,6 +238,7 @@ struct TextLayoutMetrics {
     float source_center_x { 0.0f };
     float source_center_y { 0.0f };
     float padding { 0.0f };
+    float trailing_line_gap { 0.0f };
     bool  source_centered { true };
 };
 
@@ -268,17 +269,14 @@ TextGeometry ResolveTextGeometry(const TextGeometryPolicy& policy,
 
 // Resolves WE's text-frame alignment. The returned position is where the
 // layout's line box centre goes; a non-centre alignment lands the line box's
-// edge on the frame's edge rather than its centre on the frame's centre.
+// edge on the frame's edge rather than its centre on the frame's centre, while
+// vertical centring compensates trailing font lineGap below the glyph line.
 std::array<float, 2> ResolveTextAnchorPosition(std::string_view horizontal,
-                                               std::string_view vertical,
-                                               float            origin_x,
-                                               float            origin_y,
-                                               float            frame_width,
-                                               float            frame_height,
-                                               float            scale_x,
-                                               float            scale_y,
-                                               float            line_box_width,
-                                               float            line_box_height);
+                                               std::string_view vertical, float origin_x,
+                                               float origin_y, float frame_width,
+                                               float frame_height, float scale_x, float scale_y,
+                                               float line_box_width, float line_box_height,
+                                               float trailing_line_gap = 0.0f);
 
 class TextLayouter {
 public:

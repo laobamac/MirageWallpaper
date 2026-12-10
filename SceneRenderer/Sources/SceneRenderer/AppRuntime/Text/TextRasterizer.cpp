@@ -979,23 +979,24 @@ bool AllowsBreakBefore(std::uint32_t cp) noexcept {
 } // namespace
 
 std::array<float, 2> ResolveTextAnchorPosition(std::string_view horizontal,
-                                               std::string_view vertical,
-                                               float            origin_x,
-                                               float            origin_y,
-                                               float            frame_width,
-                                               float            frame_height,
-                                               float            scale_x,
-                                               float            scale_y,
-                                               float            line_box_width,
-                                               float            line_box_height) {
-    float       x       = origin_x;
-    float       y       = origin_y;
-    const float inset_x = (frame_width - line_box_width) * scale_x * 0.5f;
-    const float inset_y = (frame_height - line_box_height) * scale_y * 0.5f;
+                                               std::string_view vertical, float origin_x,
+                                               float origin_y, float frame_width,
+                                               float frame_height, float scale_x, float scale_y,
+                                               float line_box_width, float line_box_height,
+                                               float trailing_line_gap) {
+    float       x             = origin_x;
+    float       y             = origin_y;
+    const float inset_x       = (frame_width - line_box_width) * scale_x * 0.5f;
+    const float inset_y       = (frame_height - line_box_height) * scale_y * 0.5f;
+    const bool  valign_top    = ContainsSubstring(vertical, "top");
+    const bool  valign_bottom = ContainsSubstring(vertical, "bottom");
     if (ContainsSubstring(horizontal, "left")) x += frame_width * scale_x * 0.5f - inset_x;
     if (ContainsSubstring(horizontal, "right")) x -= frame_width * scale_x * 0.5f - inset_x;
-    if (ContainsSubstring(vertical, "top")) y -= frame_height * scale_y * 0.5f - inset_y;
-    if (ContainsSubstring(vertical, "bottom")) y += frame_height * scale_y * 0.5f - inset_y;
+    if (valign_top) y -= frame_height * scale_y * 0.5f - inset_y;
+    if (valign_bottom) y += frame_height * scale_y * 0.5f - inset_y;
+    if (! valign_top && ! valign_bottom && trailing_line_gap > 0.0f) {
+        y -= trailing_line_gap * scale_y * 0.5f;
+    }
     return { x, y };
 }
 
@@ -1009,6 +1010,7 @@ struct TextLayouter::Impl {
 
     float       last_text_w { 0.0f };
     float       last_text_h { 0.0f };
+    float       last_trailing_line_gap { 0.0f };
     float       last_source_w { 0.0f };
     float       last_source_h { 0.0f };
     float       last_source_center_x { 0.0f };
@@ -1075,14 +1077,15 @@ float             TextLayouter::SourceHeight() const noexcept { return m_impl->l
 FontFace*         TextLayouter::Face() const noexcept { return m_impl->face; }
 TextLayoutMetrics TextLayouter::Metrics() const noexcept {
     return {
-        .text_width      = m_impl->last_text_w,
-        .text_height     = m_impl->last_text_h,
-        .source_width    = m_impl->last_source_w,
-        .source_height   = m_impl->last_source_h,
-        .source_center_x = m_impl->last_source_center_x,
-        .source_center_y = m_impl->last_source_center_y,
-        .padding         = m_impl->style.padding,
-        .source_centered = m_impl->style.center_source,
+        .text_width        = m_impl->last_text_w,
+        .text_height       = m_impl->last_text_h,
+        .source_width      = m_impl->last_source_w,
+        .source_height     = m_impl->last_source_h,
+        .source_center_x   = m_impl->last_source_center_x,
+        .source_center_y   = m_impl->last_source_center_y,
+        .padding           = m_impl->style.padding,
+        .trailing_line_gap = m_impl->last_trailing_line_gap,
+        .source_centered   = m_impl->style.center_source,
     };
 }
 
@@ -1343,14 +1346,17 @@ void TextLayouter::SetText(std::string_view utf8) {
     float text_w = 0.0f;
     for (auto& l : lines)
         if (l.width > text_w) text_w = l.width;
-    float text_h =
-        ascender - descender + static_cast<float>(lines.size() - 1) * line_height;
-    im.last_text_w          = text_w;
-    im.last_text_h          = text_h;
-    im.last_source_w        = text_w;
-    im.last_source_h        = text_h;
-    im.last_source_center_x = 0.0f;
-    im.last_source_center_y = 0.0f;
+    const float glyph_line_h  = ascender - descender;
+    const float single_line_h = std::max(glyph_line_h, line_height);
+    const float trailing_gap  = std::max(0.0f, single_line_h - glyph_line_h);
+    const float text_h        = single_line_h + static_cast<float>(lines.size() - 1) * line_height;
+    im.last_text_w            = text_w;
+    im.last_text_h            = text_h;
+    im.last_trailing_line_gap = trailing_gap;
+    im.last_source_w          = text_w;
+    im.last_source_h          = text_h;
+    im.last_source_center_x   = 0.0f;
+    im.last_source_center_y   = 0.0f;
 
     // Every active quad is overwritten below. Draw and upload counts exclude
     // the inactive tail, so shrinking text needs no capacity-sized clear.

@@ -1160,6 +1160,24 @@ void TestEffectTextureProjectionSceneIntegration() {
                         "visible": true
                     }],
                     "visible": true
+                }, {
+                    "id": 704,
+                    "name": "Large LineGap Centered Effect Text",
+                    "type": "text",
+                    "text": {"value": "21:50", "user": "pixel_clock_text"},
+                    "font": "fonts/8bitOperatorPlus8-Regular.ttf",
+                    "pointsize": 32,
+                    "padding": 49,
+                    "size": [432.0, 251.0],
+                    "horizontalalign": "center",
+                    "verticalalign": "center",
+                    "origin": [960.0, 540.0, 0.0],
+                    "scale": [1.0, 1.0, 1.0],
+                    "effects": [{
+                        "file": "effects/xray/effect.json",
+                        "visible": true
+                    }],
+                    "visible": true
                 }]
             })JSON",
             sr::wpscene::kSceneVersionUnknown);
@@ -1283,6 +1301,18 @@ void TestEffectTextureProjectionSceneIntegration() {
 
                 verify_text_layer(702, "static cropped-UV text ETVP/ETVPI round-trip", true, false);
                 verify_text_layer(703, "initial dynamic text ETVP/ETVPI round-trip", false, false);
+                verify_text_layer(
+                    704, "large-linegap centered effect text ETVP/ETVPI round-trip", false, false);
+                if (sr::SceneNode* pixel_clock = find_node_if(
+                        find_node_if, scene->sceneGraph.as_ptr(), [](const sr::SceneNode& n) {
+                            auto wp = n.WallpaperIdentity();
+                            return wp && wp->value == 704;
+                        })) {
+                    const float geo_y = static_cast<float>(pixel_clock->GeometryTransform()(1, 3));
+                    Check(geo_y < -25.0f && Near(pixel_clock->HitCenter().y(), geo_y, 0.01f),
+                          "center-aligned large-linegap text compensates trailing linegap in "
+                          "geometry transform and hit center");
+                }
 
                 auto it = scene->text_user_index.find("clock_text");
                 Check(it != scene->text_user_index.end() && ! it->second.empty(),

@@ -5786,13 +5786,20 @@ void ParseTextObj(ParseContext& context, wpscene::TextObject& obj) {
 
     auto compose_hold      = SceneNodeArcHold(compose_node.clone());
     auto apply_text_anchor = [compose_hold, anchor_state, layouter, direct_text]() {
-        auto*      node = compose_hold.get();
-        const auto offset = text::ResolveTextAnchorPosition(
-            anchor_state->horizontal, anchor_state->vertical, 0.0f, 0.0f,
-            anchor_state->width, anchor_state->height, 1.0f, 1.0f,
-            anchor_state->line_box_width, anchor_state->line_box_height);
-        Vector3d   draw_offset { offset[0], offset[1], 0.0 };
+        auto*      node    = compose_hold.get();
         const auto metrics = layouter->Metrics();
+        const auto offset  = text::ResolveTextAnchorPosition(anchor_state->horizontal,
+                                                             anchor_state->vertical,
+                                                             0.0f,
+                                                             0.0f,
+                                                             anchor_state->width,
+                                                             anchor_state->height,
+                                                             1.0f,
+                                                             1.0f,
+                                                             anchor_state->line_box_width,
+                                                             anchor_state->line_box_height,
+                                                             metrics.trailing_line_gap);
+        Vector3d   draw_offset { offset[0], offset[1], 0.0 };
         if (direct_text && metrics.source_centered) {
             draw_offset.x() += metrics.source_center_x;
             draw_offset.y() += metrics.source_center_y;
@@ -5801,7 +5808,6 @@ void ParseTextObj(ParseContext& context, wpscene::TextObject& obj) {
         node->SetGeometryTransform(Affine3d(Translation3d(draw_offset)).matrix());
         node->SetHitCenter({ offset[0], offset[1] });
     };
-
 
     // Per-frame compose-quad rebuild: world card sized to current visible
     // source bbox. The quad offset keeps glyphs at their logical text-box

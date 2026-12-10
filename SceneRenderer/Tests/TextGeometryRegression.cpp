@@ -1,6 +1,8 @@
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -350,6 +352,115 @@ int main() {
                 background_layouter.SetAlpha(0.2f);
                 ok &= Near(background_vertex.Data()[background_offset + 3], 0.2f);
                 ok &= Near(background_vertex.Data()[glyph_offset + 3], 0.2f);
+            }
+        }
+    }
+
+    // Workshop 3386216650: fonts with a large positive lineGap (such as
+    // 8bitOperatorPlus8-Regular.ttf) must keep the full single-line
+    // line_height in text_height so glyphs sit in the upper part of the RT
+    // where reflection/waterripple masks expect them, while reporting
+    // trailing_line_gap so center-aligned compose quads stay vertically
+    // anchored.
+    const char*           assets_env = std::getenv("SCENERENDERER_ASSETS_DIR");
+    std::filesystem::path assets_dir =
+        (assets_env != nullptr && assets_env[0] != '\0')
+            ? std::filesystem::path(assets_env)
+            : std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "assets";
+    const auto pixel_font_path = assets_dir / "fonts" / "8bitOperatorPlus8-Regular.ttf";
+    ok &= Check(std::filesystem::exists(pixel_font_path),
+                "bundled 8bitOperatorPlus8-Regular.ttf exists for linegap regression");
+    if (std::filesystem::exists(pixel_font_path)) {
+        sr::fs::VFS font_vfs;
+        ok &= Check(font_vfs.Mount("/assets", sr::fs::CreatePhysicalFs(assets_dir.string())),
+                    "mount bundled fonts for linegap regression");
+        auto pixel_font = sr::text::FontCache::ResolveFont(
+            font_vfs, "fonts/8bitOperatorPlus8-Regular.ttf", false);
+        ok &= Check(pixel_font.bytes != nullptr, "resolve 8bitOperatorPlus8-Regular.ttf");
+        if (pixel_font.bytes) {
+            sr::text::FontCache cache;
+            auto*               face = cache.GetFace(pixel_font.bytes, 128, pixel_font.face_index);
+            ok &= Check(face != nullptr, "load 8bitOperatorPlus8-Regular.ttf at 128px");
+            if (face != nullptr) {
+                const auto cps = sr::text::DecodeUtf8("21:50");
+                face->Populate(cps);
+                const auto  fm = face->Metrics();
+                const float expected_gap =
+                    std::max(0.0f, fm.line_height - (fm.ascender - fm.descender));
+                ok &=
+                    Check(expected_gap > 50.0f, "8bitOperatorPlus8 reports large positive lineGap");
+
+                auto mesh = std::make_shared<sr::SceneMesh>(true);
+                mesh->AddVertexArray(sr::SceneVertexArray(
+                    sr::MakeAttrSet({ sr::VAttr::Position, sr::VAttr::TexCoord, sr::VAttr::Color }),
+                    20));
+                mesh->AddIndexArray(sr::SceneIndexArray(30));
+                sr::text::TextLayoutStyle style;
+                style.padding       = 49.0f;
+                style.center_source = false;
+                sr::text::TextLayouter layouter(face, mesh, style, 5);
+                layouter.SetText("21:50");
+
+                const auto metrics = layouter.Metrics();
+                ok &= Near(metrics.text_height, fm.line_height, 0.01f);
+                ok &= Near(metrics.trailing_line_gap, expected_gap, 0.01f);
+
+                const auto centered_anchor =
+                    sr::text::ResolveTextAnchorPosition("center",
+                                                        "center",
+                                                        0.0f,
+                                                        0.0f,
+                                                        432.0f,
+                                                        251.0f,
+                                                        1.0f,
+                                                        1.0f,
+                                                        metrics.text_width,
+                                                        metrics.text_height,
+                                                        metrics.trailing_line_gap);
+                const auto top_anchor =
+                    sr::text::ResolveTextAnchorPosition("center",
+                                                        "top",
+                                                        0.0f,
+                                                        0.0f,
+                                                        432.0f,
+                                                        251.0f,
+                                                        1.0f,
+                                                        1.0f,
+                                                        metrics.text_width,
+                                                        metrics.text_height,
+                                                        metrics.trailing_line_gap);
+                const auto bottom_anchor =
+                    sr::text::ResolveTextAnchorPosition("center",
+                                                        "bottom",
+                                                        0.0f,
+                                                        0.0f,
+                                                        432.0f,
+                                                        251.0f,
+                                                        1.0f,
+                                                        1.0f,
+                                                        metrics.text_width,
+                                                        metrics.text_height,
+                                                        metrics.trailing_line_gap);
+                ok &= Near(centered_anchor[1], -expected_gap * 0.5f, 0.01f);
+                ok &= Near(top_anchor[1], -metrics.text_height * 0.5f, 0.01f);
+                ok &= Near(bottom_anchor[1], metrics.text_height * 0.5f, 0.01f);
+
+                const sr::text::TextGeometryPolicy clock_effect_policy {
+                    .frame_width        = 432.0f,
+                    .frame_height       = 251.0f,
+                    .dynamic            = true,
+                    .has_effect         = true,
+                    .preserve_text_bbox = false,
+                };
+                const auto geom = sr::text::ResolveTextGeometry(clock_effect_policy, metrics);
+                ok &= Near(geom.rt_height, 251.0f, 0.01f);
+                // Digits occupy the upper half of the 251 px RT so reflection
+                // (offset = -0.15, mirror axis v = 0.575) does not overlap.
+                const float glyph_bottom_y = metrics.source_center_y - metrics.source_height * 0.5f;
+                const float v_bottom       = 0.5f - glyph_bottom_y / geom.rt_height;
+                const float v_reflected_top = 1.15f - v_bottom;
+                ok &= Check(v_bottom < 0.53f && v_reflected_top > v_bottom + 0.08f,
+                            "clock digits sit above reflection mirror axis with clean gap");
             }
         }
     }
