@@ -19,8 +19,10 @@ typedef void (*MirageWebSaverCallback)(void *, int32_t);
 @property (nonatomic, assign) void *context;
 @property (nonatomic, assign) BOOL stopped;
 @property (nonatomic, assign) BOOL ready;
+@property (nonatomic, assign) NSUInteger propertyRevision;
 - (void)report:(int32_t)status;
 - (void)stop;
+- (void)applyConfiguration:(NSDictionary *)configuration;
 @end
 
 @implementation MirageWebSaverSession
@@ -55,6 +57,19 @@ typedef void (*MirageWebSaverCallback)(void *, int32_t);
     _engine.webView.UIDelegate = nil;
     [_engine.webView removeFromSuperview];
     _engine = nil;
+}
+
+- (void)applyConfiguration:(NSDictionary *)configuration {
+    NSDictionary *color = configuration[@"colorAdjustment"];
+    if ([color isKindOfClass:NSDictionary.class]) [self.engine setColorAdjustment:color];
+    [self.engine setFrameRate:[configuration[@"fps"] intValue]];
+    NSDictionary *properties = configuration[@"rawProperties"];
+    if ([properties isKindOfClass:NSDictionary.class]) {
+        NSMutableDictionary *mutedProperties = [properties mutableCopy];
+        mutedProperties[@"audio"] = @{@"value": @0};
+        NSString *generation = [NSString stringWithFormat:@"screensaver-%lu", (unsigned long)++_propertyRevision];
+        [self.engine applyUserProperties:mutedProperties generation:generation];
+    }
 }
 @end
 
@@ -92,13 +107,10 @@ void *MirageWebSaverCreate(void *viewPointer, const char *configurationJSON,
         for (id overlay in overlays) if (![overlay isKindOfClass:NSString.class]) return NULL;
         config.assetOverlayDirectories = overlays;
     }
-    NSDictionary *color = configuration[@"colorAdjustment"];
-    if (![color isKindOfClass:NSDictionary.class]) color = @{};
     MirageWebSaverSession *session = [MirageWebSaverSession new];
     session.callback = callback;
     session.context = context;
     session.engine = [[WebRendererEngine alloc] initWithFrame:view.bounds config:config];
-    [session.engine setColorAdjustment:color];
     session.engine.webView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     [view addSubview:session.engine.webView];
     __weak MirageWebSaverSession *weakSession = session;
@@ -125,17 +137,30 @@ void *MirageWebSaverCreate(void *viewPointer, const char *configurationJSON,
     }];
     [NSRunLoop.mainRunLoop addTimer:session.deadline forMode:NSRunLoopCommonModes];
     [session.engine openWallpaper:manifest];
-    NSDictionary *properties = configuration[@"rawProperties"];
-    if ([properties isKindOfClass:NSDictionary.class])
-        [session.engine applyUserProperties:properties generation:@"screensaver"];
+    [session applyConfiguration:configuration];
     return (__bridge_retained void *)session;
+}
+
+extern "C" __attribute__((visibility("default")))
+int32_t MirageWebSaverUpdate(void *pointer, const char *configurationJSON) {
+    if (!pointer || !configurationJSON || !NSThread.isMainThread) return 0;
+    MirageWebSaverSession *session = (__bridge MirageWebSaverSession *)pointer;
+    if (session.stopped) return 0;
+    NSData *data = [[NSString stringWithUTF8String:configurationJSON] dataUsingEncoding:NSUTF8StringEncoding];
+    id configuration = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if (![configuration isKindOfClass:NSDictionary.class]) return 0;
+    [session applyConfiguration:configuration];
+    return 1;
 }
 
 extern "C" __attribute__((visibility("default")))
 void MirageWebSaverSetPaused(void *pointer, int32_t paused) {
     if (!pointer || !NSThread.isMainThread) return;
     MirageWebSaverSession *session = (__bridge MirageWebSaverSession *)pointer;
-    if (!session.stopped) [session.engine setPaused:paused != 0];
+    if (!session.stopped) {
+        [session.engine setPaused:paused != 0];
+        [session.engine setHostMediaPlaybackSuspended:paused != 0 completion:nil];
+    }
 }
 
 extern "C" __attribute__((visibility("default")))

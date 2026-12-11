@@ -107,6 +107,11 @@ extension AppDelegate {
         // Also drop consent given via "继续" without the checkbox, otherwise
         // those wallpapers stay launchable and the reset is only partial.
         WallpaperViewModel.clearSessionTrust()
+        Task { @MainActor in
+            DynamicLockScreenManager.shared.revokeWebLockScreen()
+            ScreenSaverDynamicLockScreenManager.shared.revokeWebLockScreen()
+            WallpaperFollowService.shared.refresh()
+        }
     }
 }
 

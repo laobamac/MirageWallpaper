@@ -55,6 +55,9 @@ struct DynamicLockScreenDisplayConfiguration: Codable {
     var scriptStorage: [String: String]? = nil
     var runtimeRevision: UUID? = nil
     var renderedPreviewRevision: UUID? = nil
+    var assetOverlayDirectories: [String]? = nil
+    var webResourceMappings: [String: String]? = nil
+    var webTrusted: Bool? = nil
 }
 
 struct DynamicLockScreenConfiguration: Codable {
@@ -174,6 +177,13 @@ final class DynamicLockScreenManager: ObservableObject {
         let data: Data
     }
 
+    struct WallpaperDeployment: Sendable {
+        let root: URL
+        let renderDirectory: URL
+        let entryURL: URL
+        var web: ScreenSaverWebResources.Deployment?
+    }
+
     private init() {
         let storedEnabled = UserDefaults.standard.bool(forKey: Self.enabledKey)
         isEnabled = storedEnabled
@@ -245,7 +255,7 @@ final class DynamicLockScreenManager: ObservableObject {
               let data = try? Data(contentsOf: url),
               let configuration = try? JSONDecoder().decode(DynamicLockScreenConfiguration.self, from: data) else { return false }
         return configuration.enabled != false && !configuration.displays.isEmpty && configuration.displays.values.allSatisfy {
-            $0.kind == WallpaperKind.video.rawValue || $0.kind == WallpaperKind.scene.rawValue
+            Self.supports($0)
         }
     }
 
@@ -314,9 +324,10 @@ final class DynamicLockScreenManager: ObservableObject {
                                    displayIDs: [UInt32], sourceDisplay: DisplayKey? = nil) async throws {
         guard canUse else { throw DynamicLockScreenError.notEnabled }
         guard wallpaper.isValid else { throw DynamicLockScreenError.noWallpaper }
-        guard wallpaper.kind == .video || wallpaper.kind == .scene else {
+        guard wallpaper.kind.supportsDynamicLockScreen else {
             throw DynamicLockScreenError.unsupportedWallpaper
         }
+        try Self.validateWebTrust(for: wallpaper)
         guard let container = sharedContainerURL else { throw DynamicLockScreenError.appGroupUnavailable }
         let interruptedRecovery = restorationTask != nil
         restorationTask?.cancel()
@@ -366,9 +377,26 @@ final class DynamicLockScreenManager: ObservableObject {
         let previewDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("mirage-lock-preview-\(UUID().uuidString)", isDirectory: true)
         defer { previewQueue.async { try? FileManager.default.removeItem(at: previewDirectory) } }
+        let webDeployment: WallpaperDeployment?
+        if wallpaper.kind == .web {
+            webDeployment = try await withCheckedThrowingContinuation { continuation in
+                deploymentQueue.async {
+                    continuation.resume(with: Result { try Self.deploy(wallpaper: wallpaper, in: container) })
+                }
+            }
+        } else {
+            webDeployment = nil
+        }
+        defer {
+            if !committed, let webDeployment {
+                deploymentQueue.async { try? FileManager.default.removeItem(at: webDeployment.root) }
+            }
+        }
+        guard configurationRequestID == requestID, canUse, !Task.isCancelled else { throw CancellationError() }
+        try Self.validateWebTrust(for: wallpaper)
         let captured = await capturePreviews(for: wallpaper, runtime: runtime, properties: properties,
                                             fps: fps, displays: displays, loadFromMemory: loadFromMemory,
-                                            directory: previewDirectory)
+                                            directory: previewDirectory, webDeployment: webDeployment?.web)
         guard configurationRequestID == requestID, canUse, !Task.isCancelled else { throw CancellationError() }
         let prepared: PreparedConfiguration
         do {
@@ -377,7 +405,8 @@ final class DynamicLockScreenManager: ObservableObject {
                     continuation.resume(with: Result {
                         try Self.prepareConfiguration(wallpaper, runtime: runtime, properties: properties,
                                                       fps: fps, displays: captured,
-                                                      loadFromMemory: loadFromMemory, container: container)
+                                                      loadFromMemory: loadFromMemory, container: container,
+                                                      using: webDeployment)
                     })
                 }
             }
@@ -400,6 +429,7 @@ final class DynamicLockScreenManager: ObservableObject {
         guard configurationRequestID == requestID, canUse, !Task.isCancelled else {
             throw CancellationError()
         }
+        try Self.validateWebTrust(for: wallpaper)
         try commitConfiguration(prepared, in: container)
         committed = true
         previewFailure = nil
@@ -543,7 +573,8 @@ final class DynamicLockScreenManager: ObservableObject {
     private func capturePreviews(for wallpaper: WEWallpaper, runtime: WallpaperRuntimeState,
                                  properties: [String: WEProjectProperty], fps: Int,
                                  displays: [DisplaySnapshot], loadFromMemory: Bool,
-                                 directory: URL) async -> [DisplaySnapshot] {
+                                 directory: URL,
+                                 webDeployment: ScreenSaverWebResources.Deployment? = nil) async -> [DisplaySnapshot] {
         guard (try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)) != nil else {
             return displays
         }
@@ -556,6 +587,22 @@ final class DynamicLockScreenManager: ObservableObject {
                     let captureDisplayID = display.displayKey.flatMap {
                         DisplayRegistry.shared.displayID(for: DisplayKey(rawValue: $0))
                     } ?? display.displayID
+                    if wallpaper.kind == .web {
+                        let url = directory.appendingPathComponent("display-\(display.displayID).png")
+                        let rawProperties = display.runtime?.rawProperties.mapValues(\.foundationValue)
+                            ?? WallpaperPropertyEncoding.values(properties)
+                        let configuration = MirageWebWallpaperConfiguration(
+                            renderDirectory: (webDeployment?.renderDirectory ?? wallpaper.renderDirectory).path,
+                            entryPath: (webDeployment?.entryURL ?? wallpaper.resolvedEntryURL).path,
+                            assetOverlayDirectories: (webDeployment?.overlays ?? wallpaper.assetOverlayDirectories).map(\.path),
+                            rawProperties: MirageWebResourcePaths.remapProperties(rawProperties, using: webDeployment?.mappings ?? [:]),
+                            colorAdjustment: display.runtime?.colorAdjustment ?? runtime.colorAdjustment,
+                            fps: fps, loadFromMemory: loadFromMemory)
+                        if await Self.captureWebPreview(configuration, displayID: captureDisplayID, to: url) {
+                            result.renderedPreviewSource = url
+                        }
+                        return result
+                    }
                     let url = directory.appendingPathComponent("display-\(display.displayID).heic")
                     var options = RenderOptions()
                     options.fps = min(max(fps, 10), 60)
@@ -611,6 +658,20 @@ final class DynamicLockScreenManager: ObservableObject {
         }
     }
 
+    private static func captureWebPreview(_ configuration: MirageWebWallpaperConfiguration,
+                                          displayID: UInt32, to url: URL) async -> Bool {
+        guard #available(macOS 26.0, *) else { return false }
+        let screen = NSScreen.screens.first {
+            ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == displayID
+        }
+        let displayBounds = CGDisplayBounds(displayID)
+        let size = screen?.frame.size ?? (displayBounds.isEmpty ? CGSize(width: 1280, height: 720) : displayBounds.size)
+        let library = Bundle.main.bundleURL.appendingPathComponent("Contents/Frameworks/libMirageWebSaver.dylib")
+        let scale = min(screen?.backingScaleFactor ?? 1, 4096 / max(size.width, size.height))
+        return await MirageWebFrameSession.writePreview(configuration: configuration, libraryURL: library,
+                                                         displayID: displayID, size: size, scale: scale, to: url)
+    }
+
     private func commitConfiguration(_ prepared: PreparedConfiguration, in container: URL) throws {
         configurationLock.lock()
         defer { configurationLock.unlock() }
@@ -637,11 +698,13 @@ final class DynamicLockScreenManager: ObservableObject {
                                                          fps: Int,
                                                          displays: [DisplaySnapshot],
                                                          loadFromMemory: Bool,
-                                                         container: URL) throws -> PreparedConfiguration {
+                                                         container: URL,
+                                                         using staged: WallpaperDeployment? = nil) throws -> PreparedConfiguration {
         guard wallpaper.isValid, !displays.isEmpty else { throw DynamicLockScreenError.noWallpaper }
-        guard wallpaper.kind == .video || wallpaper.kind == .scene else {
+        guard wallpaper.kind.supportsDynamicLockScreen else {
             throw DynamicLockScreenError.unsupportedWallpaper
         }
+        try validateWebTrust(for: wallpaper)
         do {
             try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
         } catch {
@@ -650,13 +713,14 @@ final class DynamicLockScreenManager: ObservableObject {
             }
             throw error
         }
-        let deployment = try deploy(wallpaper: wallpaper, in: container)
+        let deployment = try staged ?? deploy(wallpaper: wallpaper, in: container)
         let root = container.appendingPathComponent("DynamicLockScreen/Deployments", isDirectory: true)
             .appendingPathComponent(deployment.root.lastPathComponent, isDirectory: true)
         func deployedPath(_ path: String) -> String {
             guard path.hasPrefix(deployment.root.path + "/") else { return path }
             return root.path + path.dropFirst(deployment.root.path.count)
         }
+        let webMappings = deployment.web?.mappings.mapValues(deployedPath)
         var keepDeployment = false
         defer {
             if !keepDeployment { try? FileManager.default.removeItem(at: deployment.root) }
@@ -670,8 +734,12 @@ final class DynamicLockScreenManager: ObservableObject {
             enabled: true,
             displays: Dictionary(uniqueKeysWithValues: try displays.map { display in
                 let snapshot = display.runtime ?? fallbackRuntime
-                let rawProperties = try deployedProperties(snapshot.rawProperties, in: deployment.root,
-                                                           publishedRoot: root)
+                let rawProperties: [String: AnyCodableValue]
+                if let webMappings {
+                    rawProperties = remapWebProperties(snapshot.rawProperties, using: webMappings)
+                } else {
+                    rawProperties = try deployedProperties(snapshot.rawProperties, in: deployment.root, publishedRoot: root)
+                }
                 let displayID = display.displayID
                 guard let source = display.renderedPreviewSource, let data = renderedPreviewData(source: source) else {
                     MirageLogService.shared.append("Initial preview is unavailable for display \(displayID)", source: "wallpaper-extension")
@@ -716,7 +784,9 @@ final class DynamicLockScreenManager: ObservableObject {
                     colorAdjustment: snapshot.colorAdjustment,
                     scriptStorage: snapshot.scriptStorage ?? storedStorage,
                     runtimeRevision: revision,
-                    renderedPreviewRevision: revision
+                    renderedPreviewRevision: revision,
+                    assetOverlayDirectories: deployment.web?.overlays.map { deployedPath($0.path) },
+                    webResourceMappings: webMappings, webTrusted: deployment.web == nil ? nil : true
                 )
                 return ("display-\(displayID)", record)
             }),
@@ -764,8 +834,11 @@ final class DynamicLockScreenManager: ObservableObject {
             $0.value.wallpaperID == wallpaper.id &&
                 ($0.value.displayKey == displayKey || ($0.value.displayKey == nil && $0.value.displayID == displayID))
         })?.key, var display = configuration.displays[key] else { return nil }
+        guard supports(display) else { return nil }
         let root = URL(fileURLWithPath: display.renderDirectory).deletingLastPathComponent()
-        let properties = try deployedProperties(snapshot.rawProperties, in: root, publishedRoot: root)
+        let properties = display.kind == "web"
+            ? remapWebProperties(snapshot.rawProperties, using: display.webResourceMappings ?? [:])
+            : try deployedProperties(snapshot.rawProperties, in: root, publishedRoot: root)
         let storage = snapshot.scriptStorage ?? WallpaperRenderSnapshot.storedScriptStorage(for: wallpaper)
         guard properties != display.rawProperties || display.fillMode != snapshot.fillMode ||
             (display.position ?? .center) != snapshot.position || (display.speed ?? 1) != snapshot.speed ||
@@ -798,7 +871,14 @@ final class DynamicLockScreenManager: ObservableObject {
         }) else { return }
         let snapshots = records.map(Self.previewSnapshot)
         let root = URL(fileURLWithPath: display.renderDirectory).deletingLastPathComponent()
-        startPreviewUpdate(for: wallpaper, runtime: WallpaperRuntimeState(), properties: [:],
+        let source: WEWallpaper
+        if display.kind == "web" {
+            guard let deployed = try? Self.deployedWallpaper(for: display) else { return }
+            source = deployed
+        } else {
+            source = wallpaper
+        }
+        startPreviewUpdate(for: source, runtime: WallpaperRuntimeState(), properties: [:],
                            fps: display.fps, displays: snapshots, loadFromMemory: display.loadFromMemory ?? false,
                            deployment: root, configurationURL: configurationURL)
     }
@@ -906,7 +986,7 @@ final class DynamicLockScreenManager: ObservableObject {
         let root = URL(fileURLWithPath: record.renderDirectory).standardizedFileURL.resolvingSymlinksInPath()
         let entry = URL(fileURLWithPath: record.entryPath).standardizedFileURL.resolvingSymlinksInPath()
         guard entry.path.hasPrefix(root.path + "/"), FileManager.default.isReadableFile(atPath: entry.path),
-              record.kind == "scene" || record.kind == "video" else {
+              supports(record) else {
             throw DynamicLockScreenError.unsupportedWallpaper
         }
         let properties = record.rawProperties.mapValues { value -> [String: Any] in
@@ -928,7 +1008,8 @@ final class DynamicLockScreenManager: ObservableObject {
         if record.kind == "video" {
             try data.write(to: root.appendingPathComponent("project.json"), options: .atomic)
         }
-        return WEWallpaper(using: project, where: URL(fileURLWithPath: record.wallpaperID), renderDirectory: root)
+        return WEWallpaper(using: project, where: URL(fileURLWithPath: record.wallpaperID), renderDirectory: root,
+                           assetOverlayDirectories: (record.assetOverlayDirectories ?? []).map { URL(fileURLWithPath: $0) })
     }
 
     private func reportPreviewFailure(_ error: Error) {
@@ -1111,6 +1192,16 @@ final class DynamicLockScreenManager: ObservableObject {
         notifyConfigurationChanged()
     }
 
+    func revokeWebLockScreen() {
+        configurationLock.lock()
+        defer { configurationLock.unlock() }
+        guard let configurationURL, let data = try? Data(contentsOf: configurationURL),
+              let current = try? JSONDecoder().decode(DynamicLockScreenConfiguration.self, from: data),
+              current.displays.values.contains(where: { $0.kind == "web" }) else { return }
+        clearConfiguration()
+        if isEnabled && connectionState != .failed { connectionState = .needsWallpaper }
+    }
+
     func openSystemSettings() {
         if canUse, isConfigured {
             restoreConfigurationAndRegister(requireAcknowledgement: true)
@@ -1145,7 +1236,7 @@ final class DynamicLockScreenManager: ObservableObject {
         return FileManager.default.fileExists(atPath: cache.path) ? cache : source
     }
 
-    private nonisolated static func deploy(wallpaper: WEWallpaper, in container: URL) throws -> (root: URL, renderDirectory: URL, entryURL: URL) {
+    private nonisolated static func deploy(wallpaper: WEWallpaper, in container: URL) throws -> WallpaperDeployment {
         let deployments = container.appendingPathComponent("DynamicLockScreen/Staging", isDirectory: true)
         let root = deployments.appendingPathComponent(UUID().uuidString.lowercased(), isDirectory: true)
         do {
@@ -1161,6 +1252,10 @@ final class DynamicLockScreenManager: ObservableObject {
         let source = playableEntryURL(for: wallpaper)
         let renderDirectory = root.appendingPathComponent("render", isDirectory: true)
         do {
+            if wallpaper.kind == .web {
+                let web = try ScreenSaverWebResources.deploy(wallpaper, to: root)
+                return WallpaperDeployment(root: root, renderDirectory: web.renderDirectory, entryURL: web.entryURL, web: web)
+            }
             let entryURL: URL
             if wallpaper.kind == .scene {
                 let sourceRoot = wallpaper.renderDirectory.resolvingSymlinksInPath()
@@ -1178,11 +1273,29 @@ final class DynamicLockScreenManager: ObservableObject {
                 entryURL = renderDirectory.appendingPathComponent(source.lastPathComponent)
                 try linkOrCopy(source, to: entryURL)
             }
-            return (root, renderDirectory, entryURL)
+            return WallpaperDeployment(root: root, renderDirectory: renderDirectory, entryURL: entryURL)
         } catch {
             try? FileManager.default.removeItem(at: root)
             throw error
         }
+    }
+
+    private nonisolated static func supports(_ record: DynamicLockScreenDisplayConfiguration) -> Bool {
+        let kind = WallpaperKind(rawType: record.kind)
+        return kind.supportsDynamicLockScreen && (kind != .web ||
+            (record.webTrusted == true && WallpaperViewModel.isWallpaperPersistentlyTrusted(atPath: record.wallpaperID)))
+    }
+
+    private nonisolated static func validateWebTrust(for wallpaper: WEWallpaper) throws {
+        guard wallpaper.kind != .web || WallpaperViewModel.isWallpaperPersistentlyTrusted(atPath: wallpaper.id) else {
+            throw DynamicLockScreenError.untrustedWebWallpaper
+        }
+    }
+
+    private nonisolated static func remapWebProperties(_ properties: [String: AnyCodableValue],
+                                                      using mappings: [String: String]) -> [String: AnyCodableValue] {
+        MirageWebResourcePaths.remapProperties(properties.mapValues(\.foundationValue), using: mappings)
+            .mapValues(AnyCodableValue.init)
     }
 
     private nonisolated static func deployedProperties(_ properties: [String: AnyCodableValue],
@@ -1553,7 +1666,7 @@ final class DynamicLockScreenManager: ObservableObject {
         }
         var configuration = try JSONDecoder().decode(DynamicLockScreenConfiguration.self, from: data)
         guard (1...2).contains(configuration.version), !configuration.displays.isEmpty,
-              configuration.displays.values.allSatisfy({ $0.kind == "video" || $0.kind == "scene" }) else {
+              configuration.displays.values.allSatisfy(Self.supports) else {
             throw DynamicLockScreenError.unsupportedWallpaper
         }
         for display in configuration.displays.values {
@@ -1604,6 +1717,7 @@ enum DynamicLockScreenError: LocalizedError {
     case notEnabled
     case noWallpaper
     case unsupportedWallpaper
+    case untrustedWebWallpaper
     case appGroupUnavailable
     case fullDiskAccessRequired
     case previewUnavailable
@@ -1613,6 +1727,7 @@ enum DynamicLockScreenError: LocalizedError {
         case .notEnabled: return L("请先开启动态锁屏并完成确认")
         case .noWallpaper: return L("请先播放一张壁纸")
         case .unsupportedWallpaper: return L("当前壁纸不能用作动态锁屏")
+        case .untrustedWebWallpaper: return L("请先在 Mirage 中信任此网页壁纸，再将它设为动态锁屏")
         case .appGroupUnavailable: return L("动态锁屏共享容器不可用")
         case .fullDiskAccessRequired: return L("动态锁屏需要完全磁盘访问权限")
         case .previewUnavailable: return L("动态锁屏预览生成失败，请重试；详细原因已写入日志")

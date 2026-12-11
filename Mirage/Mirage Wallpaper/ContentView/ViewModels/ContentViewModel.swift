@@ -183,6 +183,7 @@ class ContentViewModel: DropDelegate {
             case applyOnDisplay(CGDirectDisplayID)
             case applyToAllDisplays
             case setAsScreenSaver
+            case setAsDynamicLockScreen(@MainActor () -> Void)
         }
         let id = UUID()
         let wallpaper: WEWallpaper

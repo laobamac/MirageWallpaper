@@ -226,7 +226,7 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
                                                    selectedKey: configurationKey)
                 guard let activeRenderer = self.renderer(
                     for: entry, rootLayer: rootLayer, size: size, scale: scale,
-                    enabled: configuration?.enabled != false, contextID: identifier) else {
+                    enabled: configuration?.enabled != false, displayID: displayID, contextID: identifier) else {
                     self.reloadSettings()
                     reply(nil, MirageLockBridge.failure("Lock screen configuration is unavailable"))
                     return
@@ -262,9 +262,20 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
 
     func update(withId id: Any?, request: Any?, reply: @escaping ((any Error)?) -> Void) {
         let mode = Self.enumCase(named: "presentationMode", in: request)
+        let geometry = Self.geometry(from: request)
         let work = {
-            if let identifier = self.contextID(from: id), self.contexts[identifier]?.isPreview == false {
+            if let identifier = self.contextID(from: id), let context = self.contexts[identifier], !context.isPreview {
                 self.updateAgentPresentation(mode)
+                let size = geometry.size ?? context.rootLayer.bounds.size
+                let scale = geometry.scale ?? context.rootLayer.contentsScale
+                if context.renderer?.isWeb == true,
+                   size.width.isFinite, size.height.isFinite, size.width >= 1, size.height >= 1,
+                   scale.isFinite, scale > 0,
+                   size != context.rootLayer.bounds.size || scale != context.rootLayer.contentsScale,
+                   let configuration = Self.loadConfiguration(), let entry = self.display(for: context, configuration: configuration) {
+                    self.replaceRenderer(in: context, entry: entry, size: size, scale: scale, enabled: configuration.enabled != false)
+                    self.publishHealth()
+                }
             }
             reply(nil)
         }
@@ -370,23 +381,27 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
             }
             let entry = display(for: context, configuration: configuration)
             if let entry, let renderer = context.renderer,
-               renderer.matches(entry, enabled: configuration.enabled != false) {
-                renderer.updateDesktopFallback(path: entry.desktopFallbackPath)
-                renderer.updateLockPreview(entry)
+               renderer.applyConfiguration(entry, enabled: configuration.enabled != false) {
                 return
             }
-            readyContexts.remove(context.id)
-            rendererErrors.removeValue(forKey: context.id)
-            let previous = context.renderer
-            let renderer = self.renderer(
-                for: entry, rootLayer: context.rootLayer, size: context.rootLayer.bounds.size,
-                scale: context.rootLayer.contentsScale, enabled: configuration.enabled != false,
-                contextID: context.id, prepareImmediately: presentation == .locked, replacing: previous)
-            lock.lock()
-            context.renderer = renderer
-            lock.unlock()
+            replaceRenderer(in: context, entry: entry, size: context.rootLayer.bounds.size,
+                            scale: context.rootLayer.contentsScale, enabled: configuration.enabled != false)
         }
         publishHealth()
+    }
+
+    private func replaceRenderer(in context: MirageLockContext, entry: MirageLockDisplayConfiguration?,
+                                 size: CGSize, scale: CGFloat, enabled: Bool) {
+        readyContexts.remove(context.id)
+        rendererErrors.removeValue(forKey: context.id)
+        let previous = context.renderer
+        let renderer = self.renderer(for: entry, rootLayer: context.rootLayer, size: size, scale: scale,
+                                     enabled: enabled, displayID: context.displayID, contextID: context.id,
+                                     prepareImmediately: presentation == .locked, replacing: previous)
+        if renderer == nil { previous?.stop() }
+        lock.lock()
+        context.renderer = renderer
+        lock.unlock()
     }
 
     private func reloadDesktopFallbacks() {
@@ -617,6 +632,10 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
         lock.unlock()
         values.forEach {
             $0.renderer?.setLocked(newValue == .locked, holdsLockPreview: newValue == .unlocking)
+            if $0.renderer?.isWeb == true && newValue != .locked {
+                readyContexts.remove($0.id)
+                rendererErrors.removeValue(forKey: $0.id)
+            }
         }
         if newValue != .unlocking {
             snapshotRevision = UUID()
@@ -626,14 +645,14 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
     }
 
     private func renderer(for entry: MirageLockDisplayConfiguration?, rootLayer: CALayer,
-                          size: CGSize, scale: CGFloat, enabled: Bool, contextID: UInt32,
+                          size: CGSize, scale: CGFloat, enabled: Bool, displayID: UInt32, contextID: UInt32,
                           prepareImmediately: Bool = true,
                           replacing previous: MirageLockRenderer? = nil) -> MirageLockRenderer? {
         guard let entry else { return nil }
         let instanceID = UUID()
         return MirageLockRenderer(
             rootLayer: rootLayer, size: size, scale: scale,
-            configuration: entry,
+            configuration: entry, displayID: displayID,
             locked: presentation == .locked,
             dynamicEnabled: enabled,
             holdsLockPreview: presentation == .unlocking,

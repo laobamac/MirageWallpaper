@@ -12,6 +12,16 @@ import Darwin
 import Foundation
 import ImageIO
 
+private extension MirageLockDisplayConfiguration {
+    var webConfiguration: MirageWebWallpaperConfiguration? {
+        guard kind == "web", webTrusted == true else { return nil }
+        return MirageWebWallpaperConfiguration(
+            renderDirectory: renderDirectory, entryPath: entryPath,
+            assetOverlayDirectories: assetOverlayDirectories ?? [], rawProperties: rawProperties.mapValues(\.foundationValue),
+            colorAdjustment: colorAdjustment ?? .init(), fps: fps, loadFromMemory: loadFromMemory ?? false)
+    }
+}
+
 private enum MirageHostApplication {
     static var contentsURL: URL {
         Bundle.main.bundleURL.appendingPathComponent("Contents", isDirectory: true)
@@ -19,6 +29,10 @@ private enum MirageHostApplication {
 
     static var sceneLibraryURL: URL {
         contentsURL.appendingPathComponent("Frameworks/libMirageSceneSaver.dylib")
+    }
+
+    static var webLibraryURL: URL {
+        contentsURL.appendingPathComponent("Frameworks/libMirageWebSaver.dylib")
     }
 
     static var assetsURL: URL {
@@ -78,31 +92,51 @@ final class MirageLockRenderer {
     private let rootLayer: CALayer
     private let lockPreviewLayer = CALayer()
     private var lockPreviewPath: String?
-    private let configuration: MirageLockDisplayConfiguration
+    private var configuration: MirageLockDisplayConfiguration
     private let renderSize: CGSize
+    private let outputDisplayID: CGDirectDisplayID
     private var player: AVQueuePlayer?
     private var looper: AVPlayerLooper?
     private var memoryAssetLoader: MirageMemoryVideoAssetLoader?
     private var playerLayer: AVPlayerLayer?
     private var videoLayout: WallpaperVideoLayout?
     private var desktopLayer: AVSampleBufferDisplayLayer?
+    private var desktopImageLayer: CALayer?
     private var desktopFallbackPath: String?
     private var readyObservation: NSKeyValueObservation?
     private var videoLoadTask: Task<Void, Never>?
     private var videoLoadID = UUID()
     private var videoReady = false
     private var sceneReady = false
+    private var webReady = false
+    private var webCapture: MirageWebFrameSession?
+    private var webLayer: AVSampleBufferDisplayLayer?
+    private var webReadyObserver: NSObjectProtocol?
+    private var webDeadline: DispatchWorkItem?
+    private var webRetry: DispatchWorkItem?
+    private var webRetries = 0
     private var isPaused = false
     private var hasStartedRendering = false
     private var needsWakeRecovery = false
 
-    func matches(_ value: MirageLockDisplayConfiguration, enabled: Bool) -> Bool {
-        dynamicEnabled == enabled && configuration.renderIdentity == value.renderIdentity
+    func applyConfiguration(_ value: MirageLockDisplayConfiguration, enabled: Bool) -> Bool {
+        guard dynamicEnabled == enabled else { return false }
+        if configuration.renderIdentity != value.renderIdentity {
+            guard configuration.wallpaperID == value.wallpaperID,
+                  let current = configuration.webConfiguration, let updated = value.webConfiguration,
+                  current.hasSameResources(as: updated), current.fps == updated.fps else { return false }
+            if let webCapture, !MainActor.assumeIsolated({ webCapture.update(updated) }) { return false }
+        }
+        configuration = value
+        updateDesktopFallback(path: value.desktopFallbackPath)
+        updateLockPreview(value)
+        return true
     }
     private var isLocked: Bool
     private var holdsLockPreview = false
     private let dynamicEnabled: Bool
     private let isVideo: Bool
+    var isWeb: Bool { configuration.kind == "web" }
     private var sceneLibrary: MirageSceneLibrary?
     private var sceneEngine: UnsafeMutableRawPointer?
     private var sceneStart: DispatchWorkItem?
@@ -110,7 +144,7 @@ final class MirageLockRenderer {
     private let onStateChange: (String?) -> Void
 
     init(rootLayer: CALayer, size: CGSize, scale: CGFloat,
-         configuration: MirageLockDisplayConfiguration, locked: Bool,
+         configuration: MirageLockDisplayConfiguration, displayID: CGDirectDisplayID, locked: Bool,
          dynamicEnabled: Bool, holdsLockPreview: Bool = false, prepareImmediately: Bool = true,
          replacing previous: MirageLockRenderer? = nil, instanceID: UUID = UUID(),
          onStateChange: @escaping (String?) -> Void = { _ in }) {
@@ -129,6 +163,7 @@ final class MirageLockRenderer {
         rootLayer.addSublayer(contentLayer)
         self.configuration = configuration
         self.renderSize = size
+        self.outputDisplayID = displayID
         self.isLocked = locked && dynamicEnabled
         self.dynamicEnabled = dynamicEnabled
         self.isVideo = configuration.kind == "video"
@@ -170,7 +205,7 @@ final class MirageLockRenderer {
     }
 
     private func startRendering() {
-        guard !hasStartedRendering, dynamicEnabled else { return }
+        guard !hasStartedRendering, dynamicEnabled, !isWeb || isLocked else { return }
         hasStartedRendering = true
         switch configuration.kind {
         case "video": loadVideo(configuration)
@@ -182,8 +217,86 @@ final class MirageLockRenderer {
             }
             sceneStart = work
             DispatchQueue.main.async(execute: work)
+        case "web":
+            MainActor.assumeIsolated { loadWeb() }
         default: break
         }
+    }
+
+    @MainActor
+    private func loadWeb() {
+        guard let configuration = configuration.webConfiguration else {
+            reportFailure("Web wallpaper configuration is unavailable")
+            return
+        }
+        let layer = AVSampleBufferDisplayLayer()
+        layer.frame = rootLayer.bounds
+        layer.contentsScale = rootLayer.contentsScale
+        layer.videoGravity = .resize
+        layer.isOpaque = true
+        rootLayer.addSublayer(layer)
+        webLayer = layer
+        let signal = FrameSignal(renderer: self)
+        webReadyObserver = NotificationCenter.default.addObserver(
+            forName: .AVSampleBufferDisplayLayerReadyForDisplayDidChange, object: layer, queue: .main
+        ) { notification in
+            guard let layer = notification.object as? AVSampleBufferDisplayLayer else { return }
+            signal.renderer?.webDidBecomeReady(layer)
+        }
+        let deadline = DispatchWorkItem { [weak self, weak layer] in
+            guard let self, let layer, self.webLayer === layer, !self.webReady else { return }
+            self.webFailed("Web wallpaper first frame was not displayed")
+        }
+        webDeadline = deadline
+        DispatchQueue.main.asyncAfter(deadline: .now() + 26, execute: deadline)
+        let capture = MirageWebFrameSession()
+        webCapture = capture
+        capture.start(configuration: configuration, libraryURL: MirageHostApplication.webLibraryURL,
+                      displayID: outputDisplayID, size: renderSize, scale: rootLayer.contentsScale,
+                      frameHandler: { [weak self, weak layer] sample in
+            guard let self, let layer, self.webLayer === layer, self.isLocked, !self.needsWakeRecovery else { return }
+            let renderer = layer.sampleBufferRenderer
+            if renderer.requiresFlushToResumeDecoding {
+                self.webFailed(renderer.error?.localizedDescription ?? "Web wallpaper frame renderer requires recovery")
+            } else if renderer.isReadyForMoreMediaData {
+                Self.setDisplayImmediately(sample)
+                renderer.enqueue(sample)
+                self.webDidBecomeReady(layer)
+            }
+        }, failureHandler: { [weak self, weak layer] error in
+            guard let self, let layer, self.webLayer === layer else { return }
+            self.webFailed(error.localizedDescription)
+        })
+    }
+
+    private func webDidBecomeReady(_ layer: AVSampleBufferDisplayLayer) {
+        guard webLayer === layer, webCapture != nil, isLocked, !isPaused, !needsWakeRecovery,
+              layer.isReadyForDisplay, !webReady else { return }
+        webDeadline?.cancel()
+        webDeadline = nil
+        webReady = true
+        updateLayerVisibility()
+        finishReplacement()
+        onStateChange(nil)
+    }
+
+    private func webFailed(_ message: String) {
+        webReady = false
+        updateLayerVisibility()
+        resetWebResources()
+        NSLog("[MirageLock] web wallpaper display %u: %@", outputDisplayID, message)
+        reportFailure(message)
+        guard isLocked, !needsWakeRecovery, webRetries < 2 else { return }
+        webRetries += 1
+        let delay = Double(webRetries)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.isLocked, !self.needsWakeRecovery else { return }
+            self.webRetry = nil
+            self.hasStartedRendering = false
+            self.startRendering()
+        }
+        webRetry = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func loadVideo(_ configuration: MirageLockDisplayConfiguration) {
@@ -340,6 +453,7 @@ final class MirageLockRenderer {
         isPaused = true
         player?.pause()
         if let sceneEngine { sceneLibrary?.setPaused(sceneEngine, 1) }
+        stopWebCapture()
     }
 
     func prepareForSleep() {
@@ -364,8 +478,15 @@ final class MirageLockRenderer {
             }
         } else {
             pause()
+            if isWeb {
+                webReady = false
+                updateLayerVisibility()
+                resetWebResources()
+                webRetries = 0
+                hasStartedRendering = false
+            }
             finishReplacement()
-            if !self.holdsLockPreview && desktopLayer == nil {
+            if !self.holdsLockPreview && !isWeb && desktopLayer == nil {
                 enqueueDesktopFallback(force: false)
             }
         }
@@ -373,10 +494,11 @@ final class MirageLockRenderer {
     }
 
     private func updateLayerVisibility() {
-        let dynamicReady = !needsWakeRecovery && (isVideo ? videoReady : sceneReady)
+        let dynamicReady = !needsWakeRecovery && (videoReady || sceneReady || webReady)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         desktopLayer?.opacity = isLocked || holdsLockPreview ? 0 : 1
+        desktopImageLayer?.opacity = isLocked || holdsLockPreview ? 0 : 1
         lockPreviewLayer.opacity = (holdsLockPreview || isLocked) && !dynamicReady ? 1 : 0
         CATransaction.commit()
         CATransaction.flush()
@@ -393,8 +515,24 @@ final class MirageLockRenderer {
     }
 
     func updateDesktopFallback(path: String?) {
-        guard desktopFallbackPath != path || desktopLayer == nil else { return }
+        let needsLayer = isWeb ? desktopImageLayer == nil : desktopLayer == nil
+        guard desktopFallbackPath != path || needsLayer else { return }
         desktopFallbackPath = path
+        if isWeb {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let layer = desktopImageLayer ?? CALayer()
+            layer.frame = rootLayer.bounds
+            layer.contentsScale = rootLayer.contentsScale
+            layer.contentsGravity = .resizeAspectFill
+            layer.zPosition = 1_000_000
+            layer.contents = path.flatMap(Self.loadImage) ?? Self.systemFallbackImage() ?? Self.solidImage()
+            layer.opacity = isLocked || holdsLockPreview ? 0 : 1
+            if desktopImageLayer == nil { rootLayer.addSublayer(layer) }
+            desktopImageLayer = layer
+            CATransaction.commit()
+            return
+        }
         guard !isLocked, !holdsLockPreview else {
             desktopLayer?.removeFromSuperlayer()
             desktopLayer = nil
@@ -429,7 +567,7 @@ final class MirageLockRenderer {
     func recoverAfterWake() -> Bool {
         guard needsWakeRecovery else { return false }
         needsWakeRecovery = false
-        if !isLocked && !holdsLockPreview {
+        if !isWeb && !isLocked && !holdsLockPreview {
             enqueueDesktopFallback(force: true)
         } else if let desktopLayer {
             desktopLayer.removeFromSuperlayer()
@@ -438,6 +576,9 @@ final class MirageLockRenderer {
         if hasStartedRendering {
             if isVideo {
                 resetVideoResources()
+            } else if isWeb {
+                resetWebResources()
+                webRetries = 0
             } else {
                 resetSceneResources()
             }
@@ -477,6 +618,24 @@ final class MirageLockRenderer {
         sceneReady = false
     }
 
+    private func stopWebCapture() {
+        webRetry?.cancel()
+        webRetry = nil
+        webDeadline?.cancel()
+        webDeadline = nil
+        if let webCapture { MainActor.assumeIsolated { webCapture.stop() } }
+        webCapture = nil
+    }
+
+    private func resetWebResources() {
+        stopWebCapture()
+        if let webReadyObserver { NotificationCenter.default.removeObserver(webReadyObserver) }
+        webReadyObserver = nil
+        webLayer?.removeFromSuperlayer()
+        webLayer = nil
+        webReady = false
+    }
+
     private static let firstFrameCallback: MirageSceneLibrary.FirstFrameCallback = { pointer in
         guard let pointer else { return }
         let signal = Unmanaged<FrameSignal>.fromOpaque(pointer).takeUnretainedValue()
@@ -494,9 +653,12 @@ final class MirageLockRenderer {
         previousRenderer = nil
         resetVideoResources()
         resetSceneResources()
+        resetWebResources()
         desktopLayer?.sampleBufferRenderer.flush()
         desktopLayer?.removeFromSuperlayer()
         desktopLayer = nil
+        desktopImageLayer?.removeFromSuperlayer()
+        desktopImageLayer = nil
         rootLayer.removeFromSuperlayer()
     }
 

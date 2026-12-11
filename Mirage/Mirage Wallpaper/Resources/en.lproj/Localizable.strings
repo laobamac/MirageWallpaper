@@ -950,7 +950,7 @@
 "输入“我同意”或“Agree”" = "Enter “我同意” or “Agree”";
 "请输入“我同意”或“Agree”" = "Enter “我同意” or “Agree”";
 "确认开启" = "Enable";
-"动态锁屏使用逆向得到的系统 API，可能随 macOS 更新失效。动态锁屏支持视频和场景壁纸。启用后请前往墙纸内切换为Mirage动态锁屏。" = "Dynamic Lock Screen uses a reverse-engineered system API and may stop working after macOS updates. Dynamic Lock Screen supports video and scene wallpapers.Once enabled, please go to the Wallpaper settings and switch to the Mirage dynamic lock screen.";
+"动态锁屏使用逆向得到的系统 API，可能随 macOS 更新失效。支持视频、场景和网页壁纸。启用后请在系统墙纸设置中选择 Mirage 动态锁屏。" = "Dynamic Lock Screen uses reverse-engineered system APIs that may stop working after a macOS update. It supports video, scene, and web wallpapers. After enabling it, select Mirage Dynamic Lock Screen in Wallpaper settings.";
 "已设为动态锁屏" = "Dynamic Lock Screen Set";
 "“%@”已部署到锁屏扩展。" = "“%@” was deployed to the lock screen extension.";
 "设置动态锁屏失败" = "Could Not Set Dynamic Lock Screen";
@@ -1470,7 +1470,7 @@
 "动态锁屏扩展注册命令执行失败；详细原因已写入日志" = "The dynamic lock screen extension registration command failed. Details have been saved to the log.";
 "动态锁屏预览生成失败，请重试；详细原因已写入日志" = "Failed to generate the dynamic lock screen preview. Try again; details have been saved to the log.";
 
-"保存后生效。手动选择壁纸和播放列表切换都会同步。默认跟随系统主显示器；屏保支持网页壁纸。来源未连接或目标不支持当前壁纸时保留上次配置。" = "Applies after saving. Manual selections and playlist changes are synchronized. Follows the main display by default. Screen savers support web wallpapers. Disconnected sources or unsupported wallpaper types keep the last configuration.";
+"保存后生效。手动选择壁纸和播放列表切换都会同步。默认跟随系统主显示器。来源未连接、目标不支持或网页壁纸尚未信任时，保留上次配置。" = "Changes take effect after saving. Manual wallpaper selections and playlist changes are synchronized. Follows the main display by default. The previous configuration stays in use if the source is disconnected or its wallpaper is unsupported or untrusted.";
 
 "视频、场景和网页壁纸由独立屏保组件加载，不要求 Mirage 主程序保持运行。屏保始终静音；网页视频和动画继续播放，音频响应使用静默输入。" = "Video, scene, and web wallpapers run in an independent screen saver component without requiring Mirage to remain open. The screen saver is always silent. Web videos and animations keep playing; audio-reactive effects receive silent input.";
 
@@ -1548,3 +1548,5 @@
 "该设备已从信任列表中移除。" = "This device has been removed from the trusted list.";
 "取消传输" = "Cancel Transfer";
 "Steam 暂时无法提供编辑器所需的内容版本，请稍后重试或更新 Mirage。" = "Steam cannot provide the content version required by the editor right now. Try again later or update Mirage.";
+"请先在 Mirage 中信任此网页壁纸，再将它设为动态锁屏" = "Trust this web wallpaper in Mirage before using it as your dynamic lock screen.";
+"设为动态锁屏后，此网页壁纸将在以后锁屏时继续运行。" = "This web wallpaper will keep running on future lock screens once you set it.";

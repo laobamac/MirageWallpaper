@@ -457,12 +457,16 @@ class WallpaperViewModel: PlaylistPlayback {
     }
 
     static func isWallpaperTrusted(_ w: WEWallpaper) -> Bool {
-        let list = UserDefaults.standard.stringArray(forKey: "TrustedWallpapers") ?? []
         let id = trustID(for: w)
-        if list.contains(id) || list.contains(w.id) { return true }
+        if isWallpaperPersistentlyTrusted(atPath: w.id) { return true }
         sessionTrustLock.lock()
         defer { sessionTrustLock.unlock() }
         return sessionTrusted.contains(id)
+    }
+
+    static func isWallpaperPersistentlyTrusted(atPath path: String) -> Bool {
+        let list = UserDefaults.standard.stringArray(forKey: "TrustedWallpapers") ?? []
+        return list.contains(path) || list.contains(URL(fileURLWithPath: path).standardizedFileURL.path)
     }
 
     func isTrusted(_ w: WEWallpaper) -> Bool {

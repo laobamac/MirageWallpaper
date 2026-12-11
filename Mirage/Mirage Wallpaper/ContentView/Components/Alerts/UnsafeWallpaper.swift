@@ -16,6 +16,11 @@ struct UnsafeWallpaper: View {
     @State var seconds: Int = 5
     @State private var continued = false
 
+    private var isLockScreenRequest: Bool {
+        if case .setAsDynamicLockScreen = request.action { return true }
+        return false
+    }
+
     var typeStringDict: [String : String] =
     [
         "web": "网页",
@@ -45,6 +50,9 @@ struct UnsafeWallpaper: View {
                     Text(L("你即将把以下%@类文件作为壁纸运行：", L(typeStringDict[wallpaper.project.type.lowercased()] ?? "未知来源")))
                     Text(wallpaper.resolvedEntryURL.path(percentEncoded: false)).bold()
                     Text(L("Mirage 无法控制该文件的行为，网页壁纸可能包含可执行脚本。请确认它来自可信来源后再继续。"))
+                    if isLockScreenRequest {
+                        Text(L("设为动态锁屏后，此网页壁纸将在以后锁屏时继续运行。"))
+                    }
                     Text(seconds > 0 ? L("请等待 %d 秒。", seconds) : L("请注意潜在的恶意代码风险。"))
                 }
                 .frame(maxWidth: .infinity)
@@ -63,13 +71,15 @@ struct UnsafeWallpaper: View {
                 .buttonStyle(.borderedProminent)
                 .tint(.red)
                 .disabled(seconds > 0 ? true : false)
-                Button {
-                    continueApplying(persistently: false)
-                } label: {
-                    Text(L("仅本次继续"))
-                        .padding(.horizontal, 10)
+                if !isLockScreenRequest {
+                    Button {
+                        continueApplying(persistently: false)
+                    } label: {
+                        Text(L("仅本次继续"))
+                            .padding(.horizontal, 10)
+                    }
+                    .disabled(seconds > 0 ? true : false)
                 }
-                .disabled(seconds > 0 ? true : false)
                 Button {
                     dismiss()
                 } label: {
@@ -90,7 +100,7 @@ struct UnsafeWallpaper: View {
             }
         }
         .onDisappear {
-            guard !continued else { return }
+            guard !continued, !isLockScreenRequest else { return }
             if case .setAsScreenSaver = request.action { return }
             let model = AppDelegate.shared.wallpaperViewModel
             if case .applyOnDisplay(let displayID) = request.action {
@@ -118,6 +128,8 @@ struct UnsafeWallpaper: View {
             viewModel.applyToAllDisplays(wallpaper)
         case .setAsScreenSaver:
             AppDelegate.shared.contentViewModel.setAsScreenSaver(wallpaper)
+        case .setAsDynamicLockScreen(let configure):
+            configure()
         }
         dismiss()
     }

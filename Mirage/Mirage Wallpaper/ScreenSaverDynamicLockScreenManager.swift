@@ -166,8 +166,11 @@ final class ScreenSaverDynamicLockScreenManager: ObservableObject {
             throw ScreenSaverDynamicLockScreenError.notEnabled
         }
         guard wallpaper.isValid else { throw ScreenSaverDynamicLockScreenError.noWallpaper }
-        guard wallpaper.kind == .video || wallpaper.kind == .scene else {
+        guard wallpaper.kind.supportsDynamicLockScreen else {
             throw ScreenSaverDynamicLockScreenError.unsupportedWallpaper
+        }
+        if wallpaper.kind == .web && !WallpaperViewModel.isWallpaperPersistentlyTrusted(atPath: wallpaper.id) {
+            throw DynamicLockScreenError.untrustedWebWallpaper
         }
         if sourceDisplay == nil { WallpaperFollowService.shared.beginManualConfiguration(.lockScreen) }
         let manager = ScreenSaverManager.shared
@@ -192,17 +195,20 @@ final class ScreenSaverDynamicLockScreenManager: ObservableObject {
         }
         let context = ScreenSaverManager.ConfigurationContext(
             wallpaperID: wallpaper.id, runtime: runtime, fps: fps, sourceDisplay: sourceDisplay)
-        let data: Data
+        let prepared: ScreenSaverManager.PreparedLockScreenConfiguration
         do {
-            data = try await withCheckedThrowingContinuation { continuation in
+            prepared = try await withCheckedThrowingContinuation { continuation in
                 deploymentQueue.async {
                     continuation.resume(with: Result {
                         let data = try ScreenSaverManager.prepareConfiguration(
-                            with: wallpaper, runtime: runtime, properties: properties, context: context)
-                        if !ScreenSaverManager.shared.isDynamicLockScreenInstalled {
-                            try ScreenSaverManager.shared.installDynamicLockScreen()
+                            with: wallpaper, runtime: runtime, properties: properties, context: context,
+                            forDynamicLockScreen: true)
+                        let manager = ScreenSaverManager.shared
+                        let prepared = try manager.prepareLockScreenPublication(data)
+                        if !manager.isDynamicLockScreenInstalled {
+                            try manager.installDynamicLockScreen()
                         }
-                        return data
+                        return prepared
                     })
                 }
             }
@@ -217,11 +223,21 @@ final class ScreenSaverDynamicLockScreenManager: ObservableObject {
               DynamicLockScreenModeStore.active == .screenSaver, !Task.isCancelled else {
             throw CancellationError()
         }
-        try manager.configure(with: data, forDynamicLockScreen: true)
+        try manager.configureLockScreen(with: prepared)
         AppDelegate.shared.wallpaperViewModel.saveRuntime()
         // An active lock host reloads through the configuration notification.
         // Reinstalling or restarting it on each playlist tick interrupts playback.
         if sourceDisplay == nil || !isLocked { reassertIfEnabled() }
+    }
+
+    func revokeWebLockScreen() {
+        do {
+            if try ScreenSaverManager.shared.revokeWebLockScreen() {
+                leaveLockedState()
+            }
+        } catch {
+            recoveryErrorMessage = error.localizedDescription
+        }
     }
 
     func updateLoadFromMemory(_ enabled: Bool) {

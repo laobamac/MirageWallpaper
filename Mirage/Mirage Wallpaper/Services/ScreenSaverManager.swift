@@ -379,7 +379,6 @@ final class ScreenSaverManager {
                    properties: [String: WEProjectProperty], fps: Int,
                    forDynamicLockScreen: Bool = false,
                    context: ConfigurationContext? = nil, requestID: UUID? = nil) throws {
-        if forDynamicLockScreen && wallpaper.kind == .web { throw MirageScreenSaverError.unsupportedWallpaper }
         let snapshot = context ?? ConfigurationContext(wallpaperID: wallpaper.id, runtime: runtime, fps: fps)
         try configurationQueue.sync {
             let targetURL = forDynamicLockScreen ? dynamicLockScreenConfigurationURL : configurationURL
@@ -389,7 +388,8 @@ final class ScreenSaverManager {
                 throw CancellationError()
             }
             let data = try preparePublication(Self.prepareConfiguration(with: wallpaper, runtime: runtime,
-                properties: properties, context: snapshot), forDynamicLockScreen: forDynamicLockScreen)
+                properties: properties, context: snapshot, forDynamicLockScreen: forDynamicLockScreen),
+                forDynamicLockScreen: forDynamicLockScreen)
             if let requestID {
                 try configurationRequests.perform(requestID) {
                     try commitConfiguration(data, forDynamicLockScreen: forDynamicLockScreen)
@@ -404,6 +404,29 @@ final class ScreenSaverManager {
         try configurationQueue.sync {
             let prepared = try preparePublication(data, forDynamicLockScreen: forDynamicLockScreen)
             try commitConfiguration(prepared, forDynamicLockScreen: forDynamicLockScreen)
+        }
+    }
+
+    struct PreparedLockScreenConfiguration {
+        fileprivate let data: Data
+        fileprivate let webWallpaperID: String?
+    }
+
+    func prepareLockScreenPublication(_ input: Data) throws -> PreparedLockScreenConfiguration {
+        try configurationQueue.sync {
+            let data = try preparePublication(input, forDynamicLockScreen: true)
+            let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            let id = object?["kind"] as? String == "web" ? object?["wallpaperID"] as? String : nil
+            return PreparedLockScreenConfiguration(data: data, webWallpaperID: id)
+        }
+    }
+
+    func configureLockScreen(with prepared: PreparedLockScreenConfiguration) throws {
+        try configurationQueue.sync {
+            if let id = prepared.webWallpaperID, !WallpaperViewModel.isWallpaperPersistentlyTrusted(atPath: id) {
+                throw DynamicLockScreenError.untrustedWebWallpaper
+            }
+            try commitConfiguration(prepared.data, forDynamicLockScreen: true)
         }
     }
 
@@ -437,19 +460,27 @@ final class ScreenSaverManager {
                                     forDynamicLockScreen: Bool,
                                     preservingSettingsFrom existing: [String: Any]? = nil) throws {
         let data = try preparePublication(Self.prepareConfiguration(with: wallpaper, runtime: runtime, properties: properties,
-            context: context, preservingSettingsFrom: existing), forDynamicLockScreen: forDynamicLockScreen)
+            context: context, forDynamicLockScreen: forDynamicLockScreen, preservingSettingsFrom: existing),
+            forDynamicLockScreen: forDynamicLockScreen)
         try commitConfiguration(data, forDynamicLockScreen: forDynamicLockScreen)
     }
 
     static func prepareConfiguration(with wallpaper: WEWallpaper, runtime: WallpaperRuntimeState,
                                      properties: [String: WEProjectProperty], context: ConfigurationContext,
+                                     forDynamicLockScreen: Bool = false,
                                      preservingSettingsFrom existing: [String: Any]? = nil) throws -> Data {
         guard wallpaper.isValid else { throw MirageScreenSaverError.noWallpaper }
         guard wallpaper.kind == .video || wallpaper.kind == .scene || wallpaper.kind == .web else {
             throw MirageScreenSaverError.unsupportedWallpaper
         }
-        if wallpaper.kind == .web && !WallpaperViewModel.isWallpaperTrusted(wallpaper) {
-            throw MirageScreenSaverError.untrustedWebWallpaper
+        if wallpaper.kind == .web {
+            if forDynamicLockScreen {
+                guard WallpaperViewModel.isWallpaperPersistentlyTrusted(atPath: wallpaper.id) else {
+                    throw DynamicLockScreenError.untrustedWebWallpaper
+                }
+            } else if !WallpaperViewModel.isWallpaperTrusted(wallpaper) {
+                throw MirageScreenSaverError.untrustedWebWallpaper
+            }
         }
 
         let rawPropertyValues = WallpaperPropertyEncoding.values(properties)
@@ -485,10 +516,21 @@ final class ScreenSaverManager {
         ]
         if let source = context.sourceDisplayKey { object["sourceDisplayKey"] = source }
         if wallpaper.kind == .web {
+            guard let entry = PathContainment.containedURLPreservingShape(wallpaper.project.file,
+                                                                          in: wallpaper.renderDirectory) else {
+                throw MirageScreenSaverError.invalidConfiguration
+            }
+            object["entryPath"] = entry.path
             object["renderDirectory"] = wallpaper.renderDirectory.path
             object["assetOverlayDirectories"] = wallpaper.assetOverlayDirectories.map(\.path)
             object["webTrusted"] = true
             object.removeValue(forKey: "playableEntryPath")
+            if forDynamicLockScreen, !wallpaper.project.preview.isEmpty,
+               let preview = PathContainment.containedURLPreservingShape(wallpaper.project.preview,
+                                                                         in: wallpaper.wallpaperDirectory),
+               (try? preview.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+                object["webPreviewPath"] = preview.path
+            }
         }
         if let existing {
             var savedRuntimes = existing["runtimeByDisplay"] as? [String: Any] ?? [:]
@@ -515,8 +557,13 @@ final class ScreenSaverManager {
             throw MirageScreenSaverError.invalidConfiguration
         }
         if object["kind"] as? String == "web" {
-            guard !forDynamicLockScreen else { throw MirageScreenSaverError.unsupportedWallpaper }
             guard object["webTrusted"] as? Bool == true else { throw MirageScreenSaverError.untrustedWebWallpaper }
+            if forDynamicLockScreen {
+                guard let id = object["wallpaperID"] as? String,
+                      WallpaperViewModel.isWallpaperPersistentlyTrusted(atPath: id) else {
+                    throw DynamicLockScreenError.untrustedWebWallpaper
+                }
+            }
             object = try ScreenSaverWebResources.prepare(object,
                 cache: configurationURL.deletingLastPathComponent().appending(path: "WebScreenSaverResources"))
             return try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
@@ -531,6 +578,10 @@ final class ScreenSaverManager {
         try fm.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         if (try? Data(contentsOf: targetURL)) == data { return }
         try data.write(to: targetURL, options: .atomic)
+        notifyConfigurationChanged(forDynamicLockScreen: forDynamicLockScreen)
+    }
+
+    private func notifyConfigurationChanged(forDynamicLockScreen: Bool) {
         DistributedNotificationCenter.default().postNotificationName(
             Notification.Name("cn.laobamac.Mirage.screensaver.configurationChanged"),
             object: forDynamicLockScreen ? "lock" : "saver", userInfo: nil, deliverImmediately: true)
@@ -621,6 +672,16 @@ final class ScreenSaverManager {
         supportedConfigurationObject(at: dynamicLockScreenConfigurationURL)?["title"] as? String
     }
 
+    func revokeWebLockScreen() throws -> Bool {
+        try configurationQueue.sync {
+            guard let object = supportedConfigurationObject(at: dynamicLockScreenConfigurationURL),
+                  object["kind"] as? String == "web" else { return false }
+            try fm.removeItem(at: dynamicLockScreenConfigurationURL)
+            notifyConfigurationChanged(forDynamicLockScreen: true)
+            return true
+        }
+    }
+
     func migrateDynamicLockScreenConfigurationIfNeeded() {
         configurationQueue.sync {
             guard supportedConfigurationObject(at: dynamicLockScreenConfigurationURL) == nil,
@@ -639,7 +700,7 @@ final class ScreenSaverManager {
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let kind = object["kind"] as? String,
               kind == WallpaperKind.video.rawValue || kind == WallpaperKind.scene.rawValue ||
-                (kind == WallpaperKind.web.rawValue && url == configurationURL && object["webTrusted"] as? Bool == true)
+                (kind == WallpaperKind.web.rawValue && object["webTrusted"] as? Bool == true)
         else { return nil }
         return object
     }

@@ -102,6 +102,11 @@
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
+		E40000010000000000000000 = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = WebWallpaperSupport;
+			sourceTree = "<group>";
+		};
 		E30000010000000000000000 = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = WallpaperExtensionSupport;
@@ -177,6 +182,7 @@
 			isa = PBXGroup;
 			children = (
 				E30000010000000000000000,
+				E40000010000000000000000,
 				E20000010000000000000000,
 				BB52C0202FFC254D00C34DE3 /* Mirage Wallpaper */,
 				A10000020000000000000000 /* Mirage Screen Saver */,
@@ -234,6 +240,7 @@
 				BB52C0202FFC254D00C34DE3 /* Mirage Wallpaper */,
 				E30000010000000000000000,
 				E20000010000000000000000,
+				E40000010000000000000000,
 			);
 			name = "Mirage Wallpaper";
 			packageProductDependencies = (
@@ -258,6 +265,7 @@
 			fileSystemSynchronizedGroups = (
 				A10000020000000000000000 /* Mirage Screen Saver */,
 				E20000010000000000000000,
+				E40000010000000000000000,
 			);
 			name = MirageScreenSaver;
 			productName = MirageScreenSaver;
@@ -300,6 +308,7 @@
 				D10000020000000000000000 /* Mirage Wallpaper Extension */,
 				E30000010000000000000000,
 				E20000010000000000000000,
+				E40000010000000000000000,
 			);
 			name = MirageWallpaperExtension;
 			productName = MirageWallpaperExtension;

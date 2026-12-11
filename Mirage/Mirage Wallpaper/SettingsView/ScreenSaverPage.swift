@@ -22,6 +22,7 @@ struct ScreenSaverPage: SettingsPage {
     @State private var showingError = false
     @State private var showingFullDiskAccessPrompt = false
     @State private var isWorking = false
+    @State private var lockScreenTrustRequest: ContentViewModel.PendingTrustRequest?
 
     init(globalSettings viewModel: GlobalSettingsViewModel) {
         self.viewModel = viewModel
@@ -70,7 +71,7 @@ struct ScreenSaverPage: SettingsPage {
             } header: {
                 Label("自动跟随桌面", systemImage: "arrow.triangle.2.circlepath")
             } footer: {
-                Text("保存后生效。手动选择壁纸和播放列表切换都会同步。默认跟随系统主显示器；屏保支持网页壁纸。来源未连接或目标不支持当前壁纸时保留上次配置。")
+                Text("保存后生效。手动选择壁纸和播放列表切换都会同步。默认跟随系统主显示器。来源未连接、目标不支持或网页壁纸尚未信任时，保留上次配置。")
                     .font(.caption)
             }
 
@@ -157,13 +158,13 @@ struct ScreenSaverPage: SettingsPage {
                 } else {
                     LabeledContent("方案 A 锁屏壁纸", value: dynamicLockScreenManager.configuredWallpaperTitle ?? L("尚未设置"))
                     Button("将正在播放的壁纸设为动态锁屏") {
-                        performLockScreenConfiguration { try await configureCurrentDynamicLockScreen() }
+                        requestLockScreenConfiguration(.extensionMode)
                     }
-                    .disabled(isWorking || !dynamicLockScreenManager.canUse || !wallpaper.presentationIsValid || (wallpaper.kind != .video && wallpaper.kind != .scene))
+                    .disabled(isWorking || !dynamicLockScreenManager.canUse || !wallpaper.presentationIsValid || !wallpaper.kind.supportsDynamicLockScreen)
                     Button("打开系统墙纸设置") {
                         dynamicLockScreenManager.openSystemSettings()
                     }
-                    Text(LocalizedStringKey("动态锁屏使用逆向得到的系统 API，可能随 macOS 更新失效。动态锁屏支持视频和场景壁纸。启用后请前往墙纸内切换为Mirage动态锁屏。"))
+                    Text(LocalizedStringKey("动态锁屏使用逆向得到的系统 API，可能随 macOS 更新失效。支持视频、场景和网页壁纸。启用后请在系统墙纸设置中选择 Mirage 动态锁屏。"))
                         .foregroundStyle(.secondary)
                 }
                 Toggle("启用动态锁屏方案 B", isOn: Binding(
@@ -180,9 +181,9 @@ struct ScreenSaverPage: SettingsPage {
                 } else {
                     LabeledContent("方案 B 锁屏壁纸", value: screenSaverDynamicLockScreenManager.configuredWallpaperTitle ?? L("尚未设置"))
                     Button("将正在播放的壁纸设为方案 B 锁屏") {
-                        performLockScreenConfiguration { try await configureCurrentScreenSaverDynamicLockScreen() }
+                        requestLockScreenConfiguration(.screenSaver)
                     }
-                    .disabled(isWorking || !screenSaverDynamicLockScreenManager.isEnabled || !wallpaper.presentationIsValid || (wallpaper.kind != .video && wallpaper.kind != .scene))
+                    .disabled(isWorking || !screenSaverDynamicLockScreenManager.isEnabled || !wallpaper.presentationIsValid || !wallpaper.kind.supportsDynamicLockScreen)
                     Text(LocalizedStringKey("方案 B 使用 Mirage 屏保组件，仅在锁屏时临时接管系统墙纸槽位，解锁后恢复原桌面配置。"))
                         .foregroundStyle(.secondary)
                 }
@@ -216,6 +217,10 @@ struct ScreenSaverPage: SettingsPage {
         }
         .sheet(isPresented: $screenSaverDynamicLockScreenManager.isConfirmationPresented) {
             ScreenSaverDynamicLockScreenConfirmationSheet(manager: screenSaverDynamicLockScreenManager)
+        }
+        .sheet(item: $lockScreenTrustRequest) { request in
+            UnsafeWallpaper(request: request)
+                .frame(width: 600, height: 300)
         }
     }
 
@@ -258,27 +263,33 @@ struct ScreenSaverPage: SettingsPage {
         wallpaperViewModel.saveRuntime()
     }
 
-    private func configureCurrentDynamicLockScreen() async throws {
-        guard wallpaper.kind == .video || wallpaper.kind == .scene else {
-            throw DynamicLockScreenError.unsupportedWallpaper
+    private func requestLockScreenConfiguration(_ mode: DynamicLockScreenMode) {
+        let wallpaper = wallpaperViewModel.currentWallpaper
+        let sourceDisplay = wallpaperViewModel.selectedDisplayKey
+        let configure: @MainActor () -> Void = {
+            performLockScreenConfiguration {
+                let runtime = wallpaperViewModel.state(for: sourceDisplay).flatMap {
+                    $0.wallpaper.hasSamePresentation(as: wallpaper) ? $0.runtime : nil
+                } ?? wallpaperViewModel.loadRuntime(for: wallpaper)
+                let properties = wallpaperViewModel.effectiveProperties(for: wallpaper, runtime: runtime)
+                let fps = Int(viewModel.settings.fps)
+                switch mode {
+                case .extensionMode:
+                    let displayIDs = wallpaperViewModel.connectedDisplays
+                        .compactMap { DisplayRegistry.shared.displayID(for: $0.key) }
+                    try await dynamicLockScreenManager.configureCurrentWallpaper(
+                        wallpaper, runtime: runtime, properties: properties, fps: fps, displayIDs: displayIDs)
+                case .screenSaver:
+                    try await screenSaverDynamicLockScreenManager.configureCurrentWallpaper(
+                        wallpaper, runtime: runtime, properties: properties, fps: fps)
+                }
+            }
         }
-        let displayIDs = wallpaperViewModel.connectedDisplays.compactMap { DisplayRegistry.shared.displayID(for: $0.key) }
-        try await dynamicLockScreenManager.configureCurrentWallpaper(
-            wallpaperViewModel.currentWallpaper,
-            runtime: wallpaperViewModel.runtime,
-            properties: wallpaperViewModel.effectiveProperties(for: wallpaperViewModel.currentWallpaper),
-            fps: Int(viewModel.settings.fps),
-            displayIDs: displayIDs
-        )
-    }
-
-    private func configureCurrentScreenSaverDynamicLockScreen() async throws {
-        try await screenSaverDynamicLockScreenManager.configureCurrentWallpaper(
-            wallpaperViewModel.currentWallpaper,
-            runtime: wallpaperViewModel.runtime,
-            properties: wallpaperViewModel.effectiveProperties(for: wallpaperViewModel.currentWallpaper),
-            fps: Int(viewModel.settings.fps)
-        )
+        if wallpaper.kind == .web && !WallpaperViewModel.isWallpaperPersistentlyTrusted(atPath: wallpaper.id) {
+            lockScreenTrustRequest = .init(wallpaper: wallpaper, action: .setAsDynamicLockScreen(configure))
+        } else {
+            configure()
+        }
     }
 
     private func perform(_ operation: () throws -> Void) {

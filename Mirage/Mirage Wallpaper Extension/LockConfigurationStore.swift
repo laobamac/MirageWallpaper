@@ -68,6 +68,8 @@ struct MirageLockDisplayConfiguration: Codable, Equatable {
     var colorAdjustment: WallpaperColorAdjustment? = nil
     var scriptStorage: [String: String]? = nil
     var runtimeRevision: UUID? = nil
+    var assetOverlayDirectories: [String]? = nil
+    var webTrusted: Bool? = nil
 
     var playbackSpeed: Float {
         guard let speed, speed.isFinite, speed > 0 else { return 1 }
@@ -140,7 +142,9 @@ final class MirageLockConfigurationStore {
         if let stored, stored.data == data { return stored }
         let configuration = try JSONDecoder().decode(MirageLockConfiguration.self, from: data)
         guard (1...2).contains(configuration.version), !configuration.displays.isEmpty,
-              configuration.displays.values.allSatisfy({ $0.kind == "video" || $0.kind == "scene" }) else {
+              configuration.displays.values.allSatisfy({
+                  $0.kind == "video" || $0.kind == "scene" || ($0.kind == "web" && $0.webTrusted == true)
+              }) else {
             throw MirageLockBridge.failure("Unsupported lock screen configuration")
         }
         let result = (configuration, data)

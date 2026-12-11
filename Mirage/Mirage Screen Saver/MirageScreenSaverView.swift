@@ -1,5 +1,6 @@
 import AVFoundation
 import AppKit
+import ImageIO
 import Darwin
 import OSLog
 import ScreenSaver
@@ -29,26 +30,40 @@ private struct MirageSaverConfiguration {
     let speed: Float
     let scriptStorage: [String: String]
     let hostApplicationPath: String?
+    let webPreviewPath: String?
     let identity: Data
+    let configurationSession: String?
+    let configuredAt: Double?
 
-    static func load(displayKey: String? = nil) -> Self? {
+    var webConfiguration: MirageWebWallpaperConfiguration? {
+        guard kind == "web", let renderDirectory else { return nil }
+        return MirageWebWallpaperConfiguration(
+            renderDirectory: renderDirectory, entryPath: entryURL.path,
+            assetOverlayDirectories: assetOverlayDirectories, rawProperties: rawProperties,
+            colorAdjustment: colorAdjustment, fps: fps, loadFromMemory: loadFromMemory)
+    }
+
+    static var usesLockScreenConfiguration: Bool {
+        Bundle(for: MirageScreenSaverView.self).bundleIdentifier == "cn.laobamac.Mirage.DynamicLockScreen"
+    }
+
+    static var configurationURL: URL {
         let home: URL
         if let record = getpwuid(getuid()), let path = String(validatingUTF8: record.pointee.pw_dir) {
             home = URL(fileURLWithPath: path, isDirectory: true)
         } else {
             home = FileManager.default.homeDirectoryForCurrentUser
         }
-        let configurationName = Bundle(for: MirageScreenSaverView.self).bundleIdentifier
-            == "cn.laobamac.Mirage.DynamicLockScreen"
-            ? "dynamic-lock-screen-screensaver.json"
-            : "screensaver.json"
-        let url = home
-            .appendingPathComponent("Library/Application Support/Mirage/\(configurationName)")
-        guard let data = try? Data(contentsOf: url),
+        let name = usesLockScreenConfiguration ? "dynamic-lock-screen-screensaver.json" : "screensaver.json"
+        return home.appendingPathComponent("Library/Application Support/Mirage/\(name)")
+    }
+
+    static func load(displayKey: String? = nil) -> Self? {
+        guard let data = try? Data(contentsOf: configurationURL),
               let decoded = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               (decoded["version"] as? Int) == 1,
               let kind = decoded["kind"] as? String,
-              kind == "video" || kind == "scene" || (kind == "web" && configurationName == "screensaver.json"),
+              kind == "video" || kind == "scene" || kind == "web",
               let entryPath = decoded["entryPath"] as? String else { return nil }
         var object = decoded
         if kind == "web" && object["webTrusted"] as? Bool != true { return nil }
@@ -62,20 +77,8 @@ private struct MirageSaverConfiguration {
         if let displayKey, let positions = decoded["positionsByDisplay"] as? [String: [String: Any]],
            let position = positions[displayKey] { object["position"] = position }
         if kind == "web", let mappings = object["webResourceMappings"] as? [String: String] {
-            let roots = mappings.keys.sorted { $0.count > $1.count }
-            func remap(_ value: Any) -> Any {
-                if let values = value as? [String: Any] { return values.mapValues(remap) }
-                if let values = value as? [Any] { return values.map(remap) }
-                guard let text = value as? String else { return value }
-                let fileURL = URL(string: text).flatMap { $0.isFileURL ? $0 : nil }
-                let path = fileURL?.path ?? text
-                for root in roots where path == root || path.hasPrefix(root + "/") {
-                    let mapped = mappings[root]! + path.dropFirst(root.count)
-                    return fileURL == nil ? mapped : URL(fileURLWithPath: mapped).absoluteString
-                }
-                return text
-            }
-            object["rawProperties"] = remap(object["rawProperties"] as? [String: Any] ?? [:])
+            object["rawProperties"] = MirageWebResourcePaths.remapProperties(
+                object["rawProperties"] as? [String: Any] ?? [:], using: mappings)
         }
         var identityObject = object
         identityObject.removeValue(forKey: "runtimeByDisplay")
@@ -124,7 +127,10 @@ private struct MirageSaverConfiguration {
             speed: speed,
             scriptStorage: object["scriptStorage"] as? [String: String] ?? [:],
             hostApplicationPath: object["hostApplicationPath"] as? String,
-            identity: identity
+            webPreviewPath: object["webPreviewPath"] as? String,
+            identity: identity,
+            configurationSession: object["configurationSession"] as? String,
+            configuredAt: object["configuredAt"] as? Double
         )
     }
 
@@ -373,7 +379,10 @@ final class MirageScreenSaverView: ScreenSaverView {
     private var sceneView: NSView?
     private var webSession: MirageSaverWebSession?
     private var webView: NSView?
+    private var webPreviewLayer: CALayer?
     private var webRequestID = UUID()
+    private var webRecovery: DispatchWorkItem?
+    private var retriedWebConfiguration: Data?
     private var lifecycleObservers: [NSObjectProtocol] = []
     private var wallpaperLoadWorkItem: DispatchWorkItem?
     private var didLoadWallpaper = false
@@ -385,6 +394,7 @@ final class MirageScreenSaverView: ScreenSaverView {
     private var configurationObserver: NSObjectProtocol?
     private var videoReadyObservation: NSKeyValueObservation?
     private var finishReload: (() -> Void)?
+    private var restoreReload: (() -> Void)?
     private var configurationReload: DispatchWorkItem?
     private var configurationRequestID = UUID()
 
@@ -395,11 +405,16 @@ final class MirageScreenSaverView: ScreenSaverView {
         return wallpaperDisplayKey(displayID)
     }
 
+    private var isLockScreen: Bool {
+        MirageSaverConfiguration.usesLockScreenConfiguration
+    }
+
     private func observeConfiguration() {
         guard configurationObserver == nil else { return }
         if !isPreview {
             lifecycleObservers.append(DistributedNotificationCenter.default().addObserver(
-                forName: Notification.Name("com.apple.screensaver.willstop"), object: nil, queue: .main) { [weak self] _ in
+                forName: Notification.Name(isLockScreen ? "com.apple.screenIsUnlocked" : "com.apple.screensaver.willstop"),
+                object: nil, queue: .main) { [weak self] _ in
                     guard let self, self.configuration?.kind == "web" else { return }
                     self.stopAnimation()
                 })
@@ -408,8 +423,7 @@ final class MirageScreenSaverView: ScreenSaverView {
             forName: Notification.Name("cn.laobamac.Mirage.screensaver.configurationChanged"),
             object: nil, queue: .main) { [weak self] notification in
                 guard let self else { return }
-                let target = Bundle(for: MirageScreenSaverView.self).bundleIdentifier
-                    == "cn.laobamac.Mirage.DynamicLockScreen" ? "lock" : "saver"
+                let target = self.isLockScreen ? "lock" : "saver"
                 guard notification.object as? String == target else { return }
                 self.reloadConfiguration()
             }
@@ -423,16 +437,32 @@ final class MirageScreenSaverView: ScreenSaverView {
         let displayKey = currentDisplayKey
         let work = DispatchWorkItem { [weak self] in
             let value = MirageSaverConfiguration.load(displayKey: displayKey)
+            let removed = value == nil && !FileManager.default.fileExists(atPath: MirageSaverConfiguration.configurationURL.path)
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.configurationRequestID == request, self.isAnimatingWallpaper,
-                      let value, value.identity != self.configuration?.identity else { return }
-                self.preserveWallpaperForReload()
-                self.releaseWallpaper(preservingReload: true)
-                self.loadWallpaper(value)
+                guard let self, self.configurationRequestID == request, self.isAnimatingWallpaper else { return }
+                if let value {
+                    self.applyConfiguration(value)
+                } else if removed && self.isLockScreen && self.configuration?.kind == "web" {
+                    self.releaseWallpaper()
+                }
             }
         }
         configurationReload = work
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.2, execute: work)
+    }
+
+    private func applyConfiguration(_ value: MirageSaverConfiguration) {
+        guard value.identity != configuration?.identity || (value.kind == "web" && webSession == nil) else { return }
+        if let current = configuration, let currentWeb = current.webConfiguration, let updatedWeb = value.webConfiguration,
+           current.configurationSession == value.configurationSession, current.configuredAt == value.configuredAt,
+           currentWeb.hasSameResources(as: updatedWeb), webSession?.update(updatedWeb) == true {
+            configuration = value
+            animationTimeInterval = 1.0 / Double(value.fps)
+            return
+        }
+        preserveWallpaperForReload()
+        releaseWallpaper(preservingReload: true)
+        loadWallpaper(value)
     }
 
     override init?(frame: NSRect, isPreview: Bool) {
@@ -460,6 +490,7 @@ final class MirageScreenSaverView: ScreenSaverView {
         finishReload?()
         videoReadyObservation?.invalidate()
         configurationReload?.cancel()
+        webRecovery?.cancel()
         if let configurationObserver { DistributedNotificationCenter.default().removeObserver(configurationObserver) }
         for observer in lifecycleObservers { DistributedNotificationCenter.default().removeObserver(observer) }
         player?.pause()
@@ -560,12 +591,26 @@ final class MirageScreenSaverView: ScreenSaverView {
     private func loadWeb(_ configuration: MirageSaverConfiguration) {
         let bundle = Bundle(for: MirageScreenSaverView.self)
         screenSaverLogger.notice("Starting web screen saver, host=\(ProcessInfo.processInfo.processName, privacy: .public) pid=\(getpid()) preview=\(self.isPreview, privacy: .public) points=\(self.bounds.width, privacy: .public)x\(self.bounds.height, privacy: .public)")
+        if isLockScreen, finishReload == nil, let path = configuration.webPreviewPath,
+           let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+           let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+               kCGImageSourceCreateThumbnailFromImageAlways: true,
+               kCGImageSourceCreateThumbnailWithTransform: true,
+               kCGImageSourceThumbnailMaxPixelSize: 4096
+           ] as CFDictionary) {
+            let preview = CALayer()
+            preview.frame = bounds
+            preview.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+            preview.contents = image
+            preview.contentsGravity = .resizeAspectFill
+            layer?.addSublayer(preview)
+            webPreviewLayer = preview
+        }
         guard let host = MirageHostApplication.locate(configuredPath: configuration.hostApplicationPath,
                                                      component: bundle, forWeb: true),
-              let directory = configuration.renderDirectory else {
+              let webConfiguration = configuration.webConfiguration else {
             screenSaverLogger.error("Web screen saver resources unavailable")
-            finishConfigurationReload()
-            showMessage(localized("网页屏保资源不完整"))
+            handleWebFailure(configuration, message: "网页屏保资源不完整")
             return
         }
         let view = NSView(frame: bounds)
@@ -574,37 +619,46 @@ final class MirageScreenSaverView: ScreenSaverView {
             let scale = max(1, 500 / min(bounds.width, bounds.height))
             view.bounds = NSRect(origin: .zero, size: NSSize(width: bounds.width * scale, height: bounds.height * scale))
         }
-        view.alphaValue = finishReload == nil ? 1 : 0
+        view.alphaValue = finishReload == nil && webPreviewLayer == nil ? 1 : 0
         addSubview(view)
         webView = view
         let request = UUID()
         webRequestID = request
-        webSession = MirageSaverWebSession(view: view, libraryURL: host.webLibraryURL, configuration: [
-            "renderDirectory": directory, "entryPath": configuration.entryURL.path,
-            "assetOverlayDirectories": configuration.assetOverlayDirectories,
-            "rawProperties": configuration.rawProperties, "colorAdjustment": configuration.colorAdjustment.dictionary,
-            "fps": configuration.fps, "loadFromMemory": configuration.loadFromMemory
-        ]) { [weak self] ready in
+        webSession = MirageSaverWebSession(view: view, libraryURL: host.webLibraryURL,
+                                          configuration: webConfiguration) { [weak self] ready in
             guard let self, self.webRequestID == request, self.isAnimatingWallpaper else { return }
-            self.finishConfigurationReload()
             if !ready {
                 screenSaverLogger.error("Web screen saver page failed")
-                self.webSession?.stop()
-                self.webSession = nil
-                self.webView?.removeFromSuperview()
-                self.webView = nil
-                self.showMessage(self.localized("网页壁纸加载失败"))
+                self.handleWebFailure(configuration, message: "网页壁纸加载失败")
             } else {
+                self.finishConfigurationReload()
                 screenSaverLogger.notice("Web screen saver first frame ready, preview=\(self.isPreview, privacy: .public)")
             }
         }
         if webSession == nil {
             screenSaverLogger.error("Web screen saver component unavailable")
-            view.removeFromSuperview()
-            webView = nil
-            finishConfigurationReload()
-            showMessage(localized("网页屏保组件不可用"))
+            handleWebFailure(configuration, message: "网页屏保组件不可用")
         }
+    }
+
+    private func handleWebFailure(_ failed: MirageSaverConfiguration, message: String) {
+        if let restore = restoreReload {
+            finishReload = nil
+            restoreReload = nil
+            releaseWallpaper(preservingReload: true)
+            restore()
+        } else {
+            webSession?.stop()
+            webSession = nil
+            webView?.removeFromSuperview()
+            webView = nil
+            showMessage(localized(message))
+        }
+        guard isLockScreen, retriedWebConfiguration != failed.identity else { return }
+        retriedWebConfiguration = failed.identity
+        let work = DispatchWorkItem { [weak self] in self?.reloadConfiguration() }
+        webRecovery = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: work)
     }
 
     private func normalizeFullScreenBoundsIfNeeded() {
@@ -801,6 +855,7 @@ final class MirageScreenSaverView: ScreenSaverView {
         let oldSession = sceneSession, oldView = sceneView
         let oldWebSession = webSession, oldWebView = webView
         let oldPlayer = player, oldLayer = playerLayer, oldLooper = looper, oldLoader = memoryAssetLoader
+        let oldConfiguration = configuration, oldLayout = videoLayout
         oldSession?.setPaused(true)
         oldWebSession?.setPaused(true)
         webSession = nil
@@ -825,6 +880,23 @@ final class MirageScreenSaverView: ScreenSaverView {
                 oldLayer?.removeFromSuperlayer()
             }
         }
+        restoreReload = { [weak self] in
+            guard let self else { return }
+            sceneSession = oldSession
+            sceneView = oldView
+            webSession = oldWebSession
+            webView = oldWebView
+            player = oldPlayer
+            playerLayer = oldLayer
+            looper = oldLooper
+            memoryAssetLoader = oldLoader
+            videoLayout = oldLayout
+            configuration = oldConfiguration
+            didLoadWallpaper = true
+            oldSession?.setPaused(false)
+            oldWebSession?.setPaused(false)
+            oldPlayer?.playImmediately(atRate: oldConfiguration?.speed ?? 1)
+        }
     }
 
     private func finishConfigurationReload() {
@@ -833,13 +905,19 @@ final class MirageScreenSaverView: ScreenSaverView {
         playerLayer?.opacity = 1
         finishReload?()
         finishReload = nil
+        restoreReload = nil
+        webPreviewLayer?.removeFromSuperlayer()
+        webPreviewLayer = nil
     }
 
     private func releaseWallpaper(preservingReload: Bool = false) {
         if !preservingReload {
             finishReload?()
             finishReload = nil
+            restoreReload = nil
         }
+        webRecovery?.cancel()
+        webRecovery = nil
         videoReadyObservation?.invalidate()
         videoReadyObservation = nil
         if didLoadWallpaper {
@@ -854,6 +932,8 @@ final class MirageScreenSaverView: ScreenSaverView {
         webSession = nil
         webView?.removeFromSuperview()
         webView = nil
+        webPreviewLayer?.removeFromSuperlayer()
+        webPreviewLayer = nil
         videoLoadTask?.cancel()
         videoLoadTask = nil
         player?.pause()
@@ -917,6 +997,7 @@ final class MirageScreenSaverView: ScreenSaverView {
 
     override func startAnimation() {
         super.startAnimation()
+        retriedWebConfiguration = nil
         isAnimatingWallpaper = true
         observeConfiguration()
         reloadConfiguration()

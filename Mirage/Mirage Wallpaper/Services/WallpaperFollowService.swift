@@ -220,8 +220,7 @@ final class WallpaperFollowService: ObservableObject {
             wait(.waitingForWallpaper, for: target)
             return
         }
-        guard state.wallpaper.kind == .video || state.wallpaper.kind == .scene ||
-                (target == .screenSaver && state.wallpaper.kind == .web) else {
+        guard state.wallpaper.kind.supportsDynamicLockScreen else {
             wait(.unsupportedWallpaper, for: target)
             return
         }
@@ -233,6 +232,12 @@ final class WallpaperFollowService: ObservableObject {
         if target == .lockScreen, environment.lockScreenMode == nil {
             completed[target] = nil
             wait(.waitingForLockScreen, for: target)
+            return
+        }
+        if target == .lockScreen, state.wallpaper.kind == .web,
+           !WallpaperViewModel.isWallpaperPersistentlyTrusted(atPath: state.wallpaper.id) {
+            completed[target] = nil
+            wait(.failed(DynamicLockScreenError.untrustedWebWallpaper.localizedDescription), for: target)
             return
         }
         let mode = target == .lockScreen ? environment.lockScreenMode : nil

@@ -81,7 +81,7 @@ struct ExplorerItemMenu: SubviewOfContentView {
                 Button(action: setAsDynamicLockScreen) {
                     Label("设为动态锁屏", systemImage: "lock.rectangle")
                 }
-                .disabled(!canApply || (hoveredWallpaper.kind != .video && hoveredWallpaper.kind != .scene))
+                .disabled(!canApply || !hoveredWallpaper.kind.supportsDynamicLockScreen)
             }
 
             Section {
@@ -359,8 +359,12 @@ struct ExplorerItemMenu: SubviewOfContentView {
     private func setAsDynamicLockScreen() {
         if DynamicLockScreenModeStore.active == .screenSaver || !DynamicLockScreenManager.shared.isAvailable {
             setAsScreenSaverDynamicLockScreen()
-            return
+        } else {
+            setAsExtensionLockScreen()
         }
+    }
+
+    private func setAsExtensionLockScreen() {
         let manager = DynamicLockScreenManager.shared
         guard manager.isAvailable else {
             viewModel.screenSaverFeedback = ScreenSaverFeedback(
@@ -373,13 +377,14 @@ struct ExplorerItemMenu: SubviewOfContentView {
             manager.requestEnable()
             return
         }
-        guard hoveredWallpaper.kind == .video || hoveredWallpaper.kind == .scene else {
+        guard hoveredWallpaper.kind.supportsDynamicLockScreen else {
             viewModel.screenSaverFeedback = ScreenSaverFeedback(
                 title: L("设置动态锁屏失败"),
                 message: L("当前壁纸不能用作动态锁屏")
             )
             return
         }
+        guard authorizeLockScreenWallpaper(setAsExtensionLockScreen) else { return }
         let displayIDs = displays.compactMap { DisplayRegistry.shared.displayID(for: $0.key) }
         let runtime = wallpaperViewModel.loadRuntime(for: hoveredWallpaper)
         let properties = wallpaperViewModel.effectiveProperties(for: hoveredWallpaper, runtime: runtime)
@@ -426,13 +431,14 @@ struct ExplorerItemMenu: SubviewOfContentView {
             manager.requestEnable()
             return
         }
-        guard hoveredWallpaper.kind == .video || hoveredWallpaper.kind == .scene else {
+        guard hoveredWallpaper.kind.supportsDynamicLockScreen else {
             viewModel.screenSaverFeedback = ScreenSaverFeedback(
                 title: L("设置动态锁屏失败"),
                 message: L("当前壁纸不能用作动态锁屏")
             )
             return
         }
+        guard authorizeLockScreenWallpaper(setAsScreenSaverDynamicLockScreen) else { return }
         let runtime = wallpaperViewModel.loadRuntime(for: hoveredWallpaper)
         let properties = wallpaperViewModel.effectiveProperties(for: hoveredWallpaper, runtime: runtime)
         Task { @MainActor in
@@ -456,6 +462,13 @@ struct ExplorerItemMenu: SubviewOfContentView {
                 )
             }
         }
+    }
+
+    private func authorizeLockScreenWallpaper(_ configure: @escaping @MainActor () -> Void) -> Bool {
+        guard hoveredWallpaper.kind == .web, !WallpaperViewModel.isWallpaperPersistentlyTrusted(atPath: hoveredWallpaper.id)
+        else { return true }
+        viewModel.warningUnsafeWallpaperModal(which: hoveredWallpaper, action: .setAsDynamicLockScreen(configure))
+        return false
     }
 }
 
