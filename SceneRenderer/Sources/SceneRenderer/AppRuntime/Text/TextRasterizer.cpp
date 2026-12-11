@@ -1013,6 +1013,7 @@ struct TextLayouter::Impl {
     float       last_source_h { 0.0f };
     float       last_source_center_x { 0.0f };
     float       last_source_center_y { 0.0f };
+    float       last_trailing_line_gap { 0.0f };
     std::string current_text;
     bool        layout_dirty { true };
     bool        missing_glyph_logged { false };
@@ -1075,14 +1076,15 @@ float             TextLayouter::SourceHeight() const noexcept { return m_impl->l
 FontFace*         TextLayouter::Face() const noexcept { return m_impl->face; }
 TextLayoutMetrics TextLayouter::Metrics() const noexcept {
     return {
-        .text_width      = m_impl->last_text_w,
-        .text_height     = m_impl->last_text_h,
-        .source_width    = m_impl->last_source_w,
-        .source_height   = m_impl->last_source_h,
-        .source_center_x = m_impl->last_source_center_x,
-        .source_center_y = m_impl->last_source_center_y,
-        .padding         = m_impl->style.padding,
-        .source_centered = m_impl->style.center_source,
+        .text_width        = m_impl->last_text_w,
+        .text_height       = m_impl->last_text_h,
+        .source_width      = m_impl->last_source_w,
+        .source_height     = m_impl->last_source_h,
+        .source_center_x   = m_impl->last_source_center_x,
+        .source_center_y   = m_impl->last_source_center_y,
+        .padding           = m_impl->style.padding,
+        .trailing_line_gap = m_impl->last_trailing_line_gap,
+        .source_centered   = m_impl->style.center_source,
     };
 }
 
@@ -1191,20 +1193,20 @@ TextGeometry ResolveTextGeometry(const TextGeometryPolicy& policy,
         return out;
     }
 
-    if (dynamic_effect) {
-        out.draw_width          = std::max(frame_w, src_bbox_w);
-        out.draw_height         = frame_h;
-        out.uv_source_width     = out.draw_width;
-        out.uv_source_height    = std::max(frame_h, src_bbox_h);
-        out.effect_frame_width  = out.uv_source_width;
-        out.effect_frame_height = out.uv_source_height;
-        return out;
-    }
+    out.draw_width          = dynamic_effect ? std::max(frame_w, src_bbox_w) : frame_w;
+    out.draw_height         = frame_h;
+    out.uv_source_width     = out.draw_width;
+    out.uv_source_height    = dynamic_effect ? std::max(frame_h, src_bbox_h) : frame_h;
+    out.effect_frame_width  = out.uv_source_width;
+    out.effect_frame_height = out.uv_source_height;
 
-    out.draw_width       = frame_w;
-    out.draw_height      = frame_h;
-    out.uv_source_width  = frame_w;
-    out.uv_source_height = frame_h;
+    if (! policy.preserve_text_bbox && ! metrics.source_centered &&
+        metrics.trailing_line_gap > 0.0f) {
+        const float padded_top = src_cy + src_h * 0.5f + pad;
+        const float headroom   = std::max(0.0f, out.uv_source_height * 0.5f - padded_top);
+        out.source_offset_y = std::floor(std::min(metrics.trailing_line_gap * 0.5f, headroom));
+        out.draw_offset_y   = -out.source_offset_y * (out.draw_height / out.uv_source_height);
+    }
     return out;
 }
 
@@ -1343,8 +1345,8 @@ void TextLayouter::SetText(std::string_view utf8) {
     float text_w = 0.0f;
     for (auto& l : lines)
         if (l.width > text_w) text_w = l.width;
-    float text_h =
-        ascender - descender + static_cast<float>(lines.size() - 1) * line_height;
+    const float glyph_line_height = ascender - descender;
+    const float text_h = glyph_line_height + static_cast<float>(lines.size() - 1) * line_height;
     im.last_text_w          = text_w;
     im.last_text_h          = text_h;
     im.last_source_w        = text_w;
@@ -1484,6 +1486,8 @@ void TextLayouter::SetText(std::string_view utf8) {
         if (emitted_glyphs >= total_glyph_quads) break;
     }
 
+    im.last_trailing_line_gap =
+        have_glyph_bounds ? std::max(0.0f, line_height - glyph_line_height) : 0.0f;
     if (have_glyph_bounds) {
         im.last_source_w               = std::max(1.0f, glyph_max_x - glyph_min_x);
         im.last_source_h               = std::max(1.0f, glyph_max_y - glyph_min_y);

@@ -238,6 +238,7 @@ struct TextLayoutMetrics {
     float source_center_x { 0.0f };
     float source_center_y { 0.0f };
     float padding { 0.0f };
+    float trailing_line_gap { 0.0f };
     bool  source_centered { true };
 };
 
@@ -260,6 +261,7 @@ struct TextGeometry {
     float uv_source_height { 1.0f };
     float effect_frame_width { 1.0f };
     float effect_frame_height { 1.0f };
+    float source_offset_y { 0.0f };
     bool  operator==(const TextGeometry&) const = default;
 };
 

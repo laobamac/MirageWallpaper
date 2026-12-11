@@ -5835,6 +5835,8 @@ void ParseTextObj(ParseContext& context, wpscene::TextObject& obj) {
         const bool target_changed = runtime_targets->Apply(geometry);
         if (! target_changed && *last_geometry == geometry) return;
         *last_geometry                 = geometry;
+        sp_mesh->SetGeometryTransform(
+            Affine3d(Translation3d(0.0, geometry.source_offset_y, 0.0)).matrix());
         const float                 hx = geometry.draw_width * 0.5f;
         const float                 hy = geometry.draw_height * 0.5f;
         const float                 cx = geometry.draw_offset_x;
