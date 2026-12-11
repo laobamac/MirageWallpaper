@@ -23,17 +23,13 @@ struct SceneRendererMacDesktopCallbacks {
     void (*redraw_requested)(void* userdata);
     // Fired once, from Metal's drawable-presented callback, after the first
     // real scene frame has reached the presentation path.
-    void (*first_frame_presented)(void* userdata);
-    // Fired once AppKit and WindowServer confirm that an already-prepared
-    // wallpaper window is visible with the validated display geometry.
-    // The parent can safely retire the previous wallpaper at this point.
-    void (*activated)(void* userdata);
+    void (*first_frame_presented)(std::uint32_t window_id, void* userdata);
+    void (*presented)(std::uint32_t window_id, void* userdata);
+    void (*activated)(std::uint32_t window_id, void* userdata);
     // Fired only after a failed activation has been hidden again and that
     // hidden state is confirmed by AppKit and WindowServer.
     void (*activation_failed)(void* userdata);
     // Fired after AppKit and WindowServer both report the wallpaper window hidden.
-    // The parent may then reveal a prepared replacement without two live desktop
-    // surfaces being visible at the same time.
     void (*deactivated)(void* userdata);
     void* userdata;
 };
@@ -44,8 +40,9 @@ void  SceneRendererMacDesktopDestroy(void* handle);
 int   SceneRendererMacDesktopRun(void* handle);
 void  SceneRendererMacDesktopStop(void* handle);
 void  SceneRendererMacDesktopWake(void* handle);
-void  SceneRendererMacDesktopActivate(void* handle);
-void  SceneRendererMacDesktopDeactivate(void* handle);
+void  SceneRendererMacDesktopActivate(void* handle, bool defer_playback);
+void  SceneRendererMacDesktopCommitActivation(void* handle);
+void  SceneRendererMacDesktopDeactivate(void* handle, bool keep_visible);
 void  SceneRendererMacDesktopSetPaused(void* handle, bool paused);
 bool  SceneRendererMacDesktopPrepareMetalFX(void* handle);
 void  SceneRendererMacDesktopPresentMetalFrame(void* handle, void* texture,

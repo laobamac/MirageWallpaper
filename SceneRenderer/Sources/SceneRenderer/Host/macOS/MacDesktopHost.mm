@@ -61,6 +61,7 @@ struct MacDesktopHost {
     NSUInteger                       last_buttons { 0 };
     bool                             mouse_inside { false };
     bool                             sent_enter { false };
+    bool                             playback_deferred { false };
     std::atomic<bool>                first_frame_presented { false };
     std::atomic<bool>                activation_requested { false };
     std::atomic<bool>                activation_confirmed { false };
@@ -540,15 +541,20 @@ void BeginActivationFailure(SRHostRef* ref) {
     ConfirmActivationFailed(ref, 200);
 }
 
+void ReportVisibleWindow(MacDesktopHost* host) {
+    if (host->activation_confirmed.exchange(true)) return;
+    auto callback = host->playback_deferred ? host->callbacks.presented : host->callbacks.activated;
+    if (callback != nullptr) {
+        callback(static_cast<std::uint32_t>(host->window.windowNumber), host->callbacks.userdata);
+    }
+}
+
 void ConfirmActivated(SRHostRef* ref, int attempts_left) {
     auto* host = ref != nil ? static_cast<MacDesktopHost*>(ref.hostPtr) : nullptr;
     if (host == nullptr || ! host->activation_requested.load() ||
         host->activation_confirmed.load()) return;
     if (ValidateGeometry(host, true)) {
-        if (! host->activation_confirmed.exchange(true) &&
-            host->callbacks.activated != nullptr) {
-            host->callbacks.activated(host->callbacks.userdata);
-        }
+        ReportVisibleWindow(host);
         return;
     }
     if (attempts_left <= 0) {
@@ -566,7 +572,8 @@ void FramePresented(SRHostRef* ref) {
     if (host == nullptr || ! NormalizeGeometry(host)) return;
     if (! host->first_frame_presented.exchange(true) &&
         host->callbacks.first_frame_presented != nullptr) {
-        host->callbacks.first_frame_presented(host->callbacks.userdata);
+        host->callbacks.first_frame_presented(static_cast<std::uint32_t>(host->window.windowNumber),
+                                             host->callbacks.userdata);
     }
     if (host->activation_requested.load() &&
         host->activation_frame_pending.load() && ValidateGeometry(host, false)) {
@@ -578,10 +585,7 @@ void FramePresented(SRHostRef* ref) {
     }
     if (host->activation_requested.load() && ! host->activation_confirmed.load() &&
         ValidateGeometry(host, true)) {
-        if (! host->activation_confirmed.exchange(true) &&
-            host->callbacks.activated != nullptr) {
-            host->callbacks.activated(host->callbacks.userdata);
-        }
+        ReportVisibleWindow(host);
     }
 }
 
@@ -614,7 +618,7 @@ void PollInput(MacDesktopHost* host) {
         return;
     }
 
-    if (! host->activation_confirmed.load()) {
+    if (! host->activation_confirmed.load() || host->playback_deferred) {
         EmitMouseEnter(host, false);
         host->last_buttons = 0;
         return;
@@ -850,7 +854,7 @@ extern "C" void SceneRendererMacDesktopWake(void* handle) {
     });
 }
 
-extern "C" void SceneRendererMacDesktopActivate(void* handle) {
+extern "C" void SceneRendererMacDesktopActivate(void* handle, bool defer_playback) {
     auto* host = static_cast<MacDesktopHost*>(handle);
     if (host == nullptr) return;
     auto activate = ^{
@@ -863,6 +867,7 @@ extern "C" void SceneRendererMacDesktopActivate(void* handle) {
       host->activation_failure_reported.store(false);
       host->activation_requested.store(true);
       host->activation_frame_pending.store(true);
+      host->playback_deferred = defer_playback;
       host->window.backgroundColor = NSColor.blackColor;
       host->window.opaque          = YES;
       if (host->surface_layer != nil) host->surface_layer.opaque = YES;
@@ -884,11 +889,39 @@ extern "C" void SceneRendererMacDesktopActivate(void* handle) {
     }
 }
 
-extern "C" void SceneRendererMacDesktopDeactivate(void* handle) {
+extern "C" void SceneRendererMacDesktopCommitActivation(void* handle) {
+    auto* host = static_cast<MacDesktopHost*>(handle);
+    if (host == nullptr) return;
+    auto commit = ^{
+      if (! host->activation_confirmed.load() || ! host->playback_deferred) return;
+      if (! ValidateGeometry(host, true)) {
+          BeginActivationFailure(host->hostRef);
+          return;
+      }
+      host->playback_deferred = false;
+      if (host->callbacks.activated != nullptr) {
+          host->callbacks.activated(static_cast<std::uint32_t>(host->window.windowNumber),
+                                    host->callbacks.userdata);
+      }
+    };
+    if (NSThread.isMainThread) {
+        commit();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), commit);
+    }
+}
+
+extern "C" void SceneRendererMacDesktopDeactivate(void* handle, bool keep_visible) {
     auto* host = static_cast<MacDesktopHost*>(handle);
     if (host == nullptr) return;
     auto deactivate = ^{
       if (host->window == nil) return;
+      if (keep_visible) {
+          host->playback_deferred = true;
+          EmitMouseEnter(host, false);
+          host->last_buttons = 0;
+          return;
+      }
       host->activation_requested.store(false);
       host->activation_confirmed.store(false);
       host->activation_failure_pending.store(false);

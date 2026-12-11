@@ -171,15 +171,16 @@ std::mutex& LifecycleOutputMutex() {
     return mutex;
 }
 
-void EmitLifecycleEvent(const AppState* state, std::string_view event) {
+void EmitLifecycleEvent(const AppState* state, std::string_view event, std::uint32_t window_id = 0) {
     const auto elapsed = state == nullptr
                              ? 0
                              : std::chrono::duration_cast<std::chrono::milliseconds>(
                                    std::chrono::steady_clock::now() - state->started_at)
                                    .count();
     std::lock_guard lock(LifecycleOutputMutex());
-    std::cout << "{\"event\":\"" << event << "\",\"elapsed_ms\":" << elapsed << "}\n"
-              << std::flush;
+    std::cout << "{\"event\":\"" << event << "\",\"elapsed_ms\":" << elapsed;
+    if (window_id != 0) std::cout << ",\"window_id\":" << window_id;
+    std::cout << "}\n" << std::flush;
 }
 
 void EmitAudioDemand(bool needed) {
@@ -480,14 +481,19 @@ void MouseEnterCallback(int entered, void* userdata) {
     state->wallpaper->mouseEnter(entered != 0);
 }
 
-void FirstFramePresentedCallback(void* userdata) {
+void FirstFramePresentedCallback(std::uint32_t window_id, void* userdata) {
     auto* state = static_cast<AppState*>(userdata);
-    EmitLifecycleEvent(state, "first-frame-presented");
+    EmitLifecycleEvent(state, "first-frame-presented", window_id);
 }
 
-void ActivatedCallback(void* userdata) {
+void PresentedCallback(std::uint32_t window_id, void* userdata) {
     auto* state = static_cast<AppState*>(userdata);
-    EmitLifecycleEvent(state, "activated");
+    EmitLifecycleEvent(state, "presented", window_id);
+}
+
+void ActivatedCallback(std::uint32_t window_id, void* userdata) {
+    auto* state = static_cast<AppState*>(userdata);
+    EmitLifecycleEvent(state, "activated", window_id);
 }
 
 void ActivationFailedCallback(void* userdata) {
@@ -544,6 +550,7 @@ int main(int argc, char** argv) {
                 if (state->wallpaper) state->wallpaper->requestFrame();
             },
         .first_frame_presented = FirstFramePresentedCallback,
+        .presented             = PresentedCallback,
         .activated             = ActivatedCallback,
         .activation_failed     = ActivationFailedCallback,
         .deactivated           = DeactivatedCallback,
@@ -760,11 +767,11 @@ int main(int argc, char** argv) {
             [desktop]() {
                 SceneRendererMacDesktopStop(desktop);
             },
-            [desktop]() {
-                SceneRendererMacDesktopActivate(desktop);
+            [desktop](bool defer_playback) {
+                SceneRendererMacDesktopActivate(desktop, defer_playback);
             },
-            [desktop]() {
-                SceneRendererMacDesktopDeactivate(desktop);
+            [desktop](bool keep_visible) {
+                SceneRendererMacDesktopDeactivate(desktop, keep_visible);
             },
             [renderer = wallpaper.get()](const std::string& path, const std::string& token) {
                 const bool ok = ! path.empty() && mirage::WriteSceneSnapshot(path, 4.0, [renderer] {
@@ -778,6 +785,12 @@ int main(int argc, char** argv) {
                     std::cout << "{\"event\":\"script-storage\",\"token\":\"" << JsonEscaped(token)
                               << "\",\"values\":" << snapshot << "}\n" << std::flush;
                 });
+            },
+            [desktop]() {
+                SceneRendererMacDesktopCommitActivation(desktop);
+            },
+            [&state]() {
+                EmitLifecycleEvent(&state, "quiesced");
             });
         control->start();
     }

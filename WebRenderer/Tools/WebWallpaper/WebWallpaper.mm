@@ -296,14 +296,16 @@ static BOOL ParseArgs(int argc, char **argv, WallpaperArgs &out) {
 @property (nonatomic, assign) BOOL deferredShow;
 @property (nonatomic, assign) BOOL prepared;
 @property (nonatomic, assign) BOOL windowActivated;
+@property (nonatomic, assign) BOOL playbackDeferred;
 @property (nonatomic, assign) float playbackVolume;
 @property (nonatomic, assign) BOOL playbackMuted;
 @property (nonatomic, assign) BOOL playbackPaused;
 @property (nonatomic, assign) NSUInteger visibilityEpoch;
 - (void)observeScreenParameterChanges;
 - (void)contentDidBecomeReady;
-- (void)activateWindow;
-- (void)deactivateWindow;
+- (void)activateWindowDeferringPlayback:(BOOL)deferPlayback;
+- (void)commitActivation;
+- (void)deactivateWindowKeepingVisible:(BOOL)keepVisible;
 - (void)prepareActivationForEpoch:(NSUInteger)epoch attempts:(NSInteger)attempts;
 - (void)beginActivationFailureForEpoch:(NSUInteger)epoch;
 - (void)confirmActivationFailureForEpoch:(NSUInteger)epoch attempts:(NSInteger)attempts;
@@ -395,10 +397,10 @@ static BOOL MirageWindowServerState(NSWindow *window, CGRect *bounds,
     if (epoch != self.visibilityEpoch) return;
     if ([self visibleStateMatches:visible]) {
         if (visible) {
-            // Keep WebKit's host barrier engaged while the alpha-zero window is
-            // registered and its target-display geometry is validated. Only a
-            // WindowServer-visible window may resume media, and `activated` is
-            // not true until WebKit confirms that paired resume completed.
+            if (self.playbackDeferred) {
+                MirageEmitEvent(@{ @"event": @"presented", @"window_id": @(self.window.windowNumber) });
+                return;
+            }
             __weak WebWallpaperAppDelegate *weakSelf = self;
             [self.engine setHostMediaPlaybackSuspended:NO completion:^{
                 WebWallpaperAppDelegate *strongSelf = weakSelf;
@@ -410,7 +412,7 @@ static BOOL MirageWindowServerState(NSWindow *window, CGRect *bounds,
                 strongSelf.windowActivated = YES;
                 [strongSelf applyPlaybackState];
                 [strongSelf syncInputForwarder];
-                MirageEmitEvent(@{ @"event": @"activated" });
+                MirageEmitEvent(@{ @"event": @"activated", @"window_id": @(strongSelf.window.windowNumber) });
             }];
             return;
         }
@@ -433,6 +435,7 @@ static BOOL MirageWindowServerState(NSWindow *window, CGRect *bounds,
 
 - (void)beginActivationFailureForEpoch:(NSUInteger)epoch {
     if (epoch != self.visibilityEpoch) return;
+    self.playbackDeferred = NO;
     [self.engine setMuted:YES];
     [self.engine setPaused:YES];
     self.windowActivated = NO;
@@ -471,20 +474,28 @@ static BOOL MirageWindowServerState(NSWindow *window, CGRect *bounds,
 - (void)contentDidBecomeReady {
     if (self.prepared) return;
     self.prepared = YES;
-    MirageEmitEvent(@{ @"event": @"prepared" });
+    MirageEmitEvent(@{ @"event": @"prepared", @"window_id": @(self.window.windowNumber) });
 }
 
-- (void)activateWindow {
+- (void)activateWindowDeferringPlayback:(BOOL)deferPlayback {
     if (!self.prepared) {
         self.visibilityEpoch += 1;
         [self beginActivationFailureForEpoch:self.visibilityEpoch];
         return;
     }
     self.visibilityEpoch += 1;
+    self.playbackDeferred = deferPlayback;
     NSUInteger epoch = self.visibilityEpoch;
     self.window.alphaValue = 0.0;
     [self.window orderFrontRegardless];
     [self prepareActivationForEpoch:epoch attempts:200];
+}
+
+- (void)commitActivation {
+    if (!self.playbackDeferred) return;
+    self.playbackDeferred = NO;
+    self.visibilityEpoch += 1;
+    [self confirmVisible:YES epoch:self.visibilityEpoch attempts:200];
 }
 
 - (void)prepareActivationForEpoch:(NSUInteger)epoch attempts:(NSInteger)attempts {
@@ -505,8 +516,9 @@ static BOOL MirageWindowServerState(NSWindow *window, CGRect *bounds,
     });
 }
 
-- (void)deactivateWindow {
+- (void)deactivateWindowKeepingVisible:(BOOL)keepVisible {
     self.visibilityEpoch += 1;
+    self.playbackDeferred = keepVisible;
     NSUInteger epoch = self.visibilityEpoch;
     [self.engine setMuted:YES];
     [self.engine setPaused:YES];
@@ -516,6 +528,10 @@ static BOOL MirageWindowServerState(NSWindow *window, CGRect *bounds,
     [self.engine setHostMediaPlaybackSuspended:YES completion:^{
         WebWallpaperAppDelegate *strongSelf = weakSelf;
         if (strongSelf == nil || epoch != strongSelf.visibilityEpoch) return;
+        if (keepVisible) {
+            MirageEmitEvent(@{ @"event": @"quiesced" });
+            return;
+        }
         strongSelf.window.alphaValue = 0.0;
         [strongSelf.window orderOut:nil];
         [strongSelf confirmVisible:NO epoch:epoch attempts:200];
@@ -678,9 +694,12 @@ int main(int argc, char *argv[]) {
                     NSString *name = cmd[@"cmd"];
                     id value = cmd[@"value"];
                     if ([name isEqualToString:@"activate"]) {
-                        [delegate activateWindow];
-                    } else if ([name isEqualToString:@"deactivate"]) {
-                        [delegate deactivateWindow];
+                        NSNumber *deferPlayback = [cmd[@"deferPlayback"] isKindOfClass:NSNumber.class] ? cmd[@"deferPlayback"] : nil;
+                        [delegate activateWindowDeferringPlayback:deferPlayback.boolValue];
+                    } else if ([name isEqualToString:@"commit-activation"]) {
+                        [delegate commitActivation];
+                    } else if ([name isEqualToString:@"deactivate"] || [name isEqualToString:@"quiesce"]) {
+                        [delegate deactivateWindowKeepingVisible:[name isEqualToString:@"quiesce"]];
                     } else if ([name isEqualToString:@"setProperty"]) {
                         NSString *key = cmd[@"key"];
                         if ([key isKindOfClass:[NSString class]] && value != nil) {

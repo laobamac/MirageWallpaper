@@ -53,17 +53,21 @@ public:
     // It runs on the reader thread and blocks it while waiting for a frame,
     // which is fine: commands are rare and ordering is preserved.
     SceneControlChannel(sr::SceneWallpaper& wallpaper, std::function<void()> on_quit,
-                        std::function<void()> on_activate = {},
-                        std::function<void()> on_deactivate = {},
+                        std::function<void(bool)> on_activate = {},
+                        std::function<void(bool)> on_deactivate = {},
                         std::function<void(const std::string&, const std::string&)>
                             on_snapshot = {},
-                        std::function<void(const std::string&)> on_storage = {})
+                        std::function<void(const std::string&)> on_storage = {},
+                        std::function<void()> on_commit_activation = {},
+                        std::function<void()> on_quiesced = {})
         : m_wallpaper(wallpaper),
           m_on_quit(std::move(on_quit)),
           m_on_activate(std::move(on_activate)),
           m_on_deactivate(std::move(on_deactivate)),
           m_on_snapshot(std::move(on_snapshot)),
-          m_on_storage(std::move(on_storage)) {}
+          m_on_storage(std::move(on_storage)),
+          m_on_commit_activation(std::move(on_commit_activation)),
+          m_on_quiesced(std::move(on_quiesced)) {}
 
     ~SceneControlChannel() { stop(); }
 
@@ -79,10 +83,13 @@ private:
 
     sr::SceneWallpaper&   m_wallpaper;
     std::function<void()> m_on_quit;
-    std::function<void()> m_on_activate;
-    std::function<void()> m_on_deactivate;
+    std::function<void(bool)> m_on_activate;
+    std::function<void(bool)> m_on_deactivate;
     std::function<void(const std::string&, const std::string&)> m_on_snapshot;
     std::function<void(const std::string&)> m_on_storage;
+    std::function<void()> m_on_commit_activation;
+    std::function<void()> m_on_quiesced;
+    bool                  m_playback_deferred { false };
     int                                                         m_wake_fds[2] { -1, -1 };
     std::atomic<bool>     m_running { false };
     std::thread           m_thread;

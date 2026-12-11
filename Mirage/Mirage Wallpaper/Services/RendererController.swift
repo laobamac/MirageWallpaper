@@ -71,6 +71,7 @@ final class RendererProcess {
     var desiredPosition: WallpaperPosition
     var desiredColorAdjustment: WallpaperColorAdjustment
     var positionAvailability = WallpaperPositionAvailability()
+    var windowID: CGWindowID?
     var desiredHDRVideo: Bool
     var desiredUserProperties: [String: WEProjectProperty]
     /// Scene renderers receive their initial properties through the launch-time
@@ -720,8 +721,11 @@ final class RendererController {
     private enum TransitionPhase: String {
         case preparing
         case waitingForVisibilityBlockers
-        case deactivatingActive
+        case presentingCandidate
+        case confirmingCandidateOrder
+        case suspendingActivePlayback
         case activatingCandidate
+        case retiringStandby
         case hidingCandidateForRollback
         case terminatingCandidate
         case restoringStandby
@@ -735,6 +739,7 @@ final class RendererController {
         var phase: TransitionPhase = .preparing
         var prepared = false
         var candidateKnownHidden = true
+        var keepsActiveWindow = false
         var standby: RendererProcess?
         var preparationEpoch: UInt64 = 0
 
@@ -787,10 +792,7 @@ final class RendererController {
         var attempts = 0
     }
     private var previewProcesses: [String: PreviewProcess] = [:] { didSet { updateQuerySnapshotLocked() } }
-    /// Processes removed by an explicit stop whose desktop window has not yet
-    /// been confirmed hidden. A replacement may prepare behind these handles,
-    /// but it cannot activate until each blocker emits a hidden lifecycle event
-    /// or its process exits.
+    /// Stopped renderers whose windows have not yet been confirmed hidden.
     private var visibilityBlockers: [ObjectIdentifier: RendererProcess] = [:] { didSet { updateQuerySnapshotLocked() } }
     private var launchingRequests: [CGDirectDisplayID: LaunchingRequest] = [:] { didSet { updateQuerySnapshotLocked() } }
     /// Active/standby processes can become non-running before Foundation queues
@@ -1380,8 +1382,11 @@ final class RendererController {
                    canReuseCandidateLocked(candidate, with: options),
                    transition.phase == .preparing ||
                     transition.phase == .waitingForVisibilityBlockers ||
-                    transition.phase == .deactivatingActive ||
-                    transition.phase == .activatingCandidate {
+                    transition.phase == .presentingCandidate ||
+                    transition.phase == .confirmingCandidateOrder ||
+                    transition.phase == .suspendingActivePlayback ||
+                    transition.phase == .activatingCandidate ||
+                    transition.phase == .retiringStandby {
                     updateDesiredStateLocked(candidate, from: options)
                     if let completion { candidate.transitionCompletions.append(completion) }
                     reusedCandidate = true
@@ -1401,8 +1406,6 @@ final class RendererController {
                     return
                 }
 
-                // A preparing or blocker-waiting candidate has never received
-                // activate and is therefore known hidden. Replace it immediately.
                 candidates[displayID] = nil
                 transitions[displayID] = nil
                 canceledCandidate = candidate
@@ -1923,9 +1926,15 @@ final class RendererController {
                 if let elapsed {
                     NSLog("[Mirage] 候选内容已准备: \(elapsed)ms 显示器=\(displayID)")
                 }
+                handle.windowID = message["window_id"] as? CGWindowID ?? handle.windowID
                 candidatePreparedLocked(transition)
+            case "presented":
+                guard transition.phase == .presentingCandidate else { return }
+                handle.windowID = message["window_id"] as? CGWindowID ?? handle.windowID
+                transition.phase = .confirmingCandidateOrder
+                confirmCandidateOrderLocked(transition)
             case "activated":
-                candidateActivatedLocked(transition)
+                candidateActivatedLocked(transition, windowID: message["window_id"] as? CGWindowID)
             case "activation-failed":
                 beginCandidateRollbackLocked(transition, reason: "activation-failed")
             case "deactivated":
@@ -1936,14 +1945,16 @@ final class RendererController {
             return
         }
 
-        if isActive, event == "deactivated", let transition {
-            activeDeactivatedLocked(handle, transition: transition)
+        if isActive, let transition, transition.phase == .suspendingActivePlayback,
+           event == (transition.keepsActiveWindow ? "quiesced" : "deactivated") {
+            activePlaybackSuspendedLocked(handle, transition: transition)
             return
         }
 
         if isStandby, let transition {
             switch event {
             case "activated":
+                handle.windowID = message["window_id"] as? CGWindowID ?? handle.windowID
                 standbyActivatedLocked(handle, transition: transition)
             case "activation-failed":
                 beginHideStandbyLocked(transition, reason: "activation-failed")
@@ -1969,30 +1980,28 @@ final class RendererController {
         }
 
         if let active = running[displayID] {
-            if active.isRunning {
-                transition.phase = .deactivatingActive
+            if !active.isRunning {
+                running[displayID] = nil
+                awaitVisibleExitLocked(active)
+            } else if active.windowID == nil || transition.candidate.windowID == nil {
+                transition.phase = .suspendingActivePlayback
                 active.send(["cmd": "deactivate"])
-                scheduleDeactivationTimeoutLocked(transition, active: active)
+                scheduleActivePlaybackSuspensionTimeoutLocked(transition, active: active)
                 return
             }
-            // `Process.isRunning` becomes false before Foundation necessarily
-            // delivers terminationHandler. Preserve the former active role so a
-            // failed candidate cannot make that exit disappear.
-            running[displayID] = nil
-            awaitVisibleExitLocked(active)
         }
         beginCandidateActivationLocked(transition)
     }
 
-    private func activeDeactivatedLocked(_ active: RendererProcess,
-                                         transition: ReplacementTransition) {
+    private func activePlaybackSuspendedLocked(_ active: RendererProcess,
+                                               transition: ReplacementTransition) {
         let displayID = active.displayID
         guard transitions[displayID] === transition,
               running[displayID] === active,
-              transition.phase == .deactivatingActive else { return }
+              transition.phase == .suspendingActivePlayback else { return }
         running[displayID] = nil
         transition.standby = active
-        beginCandidateActivationLocked(transition)
+        continueAfterActivePlaybackSuspendedLocked(transition)
     }
 
     private func beginCandidateActivationLocked(_ transition: ReplacementTransition) {
@@ -2008,7 +2017,8 @@ final class RendererController {
             candidateExitedLocked(transition)
             return
         }
-        transition.phase = .activatingCandidate
+        let replacing = running[displayID]?.isRunning == true
+        transition.phase = replacing ? .presentingCandidate : .activatingCandidate
         transition.candidateKnownHidden = false
         candidate.send(["cmd": "fps", "value": candidate.desiredFps])
         candidate.send(["cmd": "fillmode", "value": candidate.desiredFillMode.rawValue])
@@ -2022,7 +2032,84 @@ final class RendererController {
             candidate.send(Self.webPlaybackStateCommand(for: candidate))
         }
         replayLatestMediaStatusLocked(to: candidate)
-        candidate.send(["cmd": "activate"])
+        candidate.send(["cmd": "activate", "deferPlayback": replacing])
+        scheduleCandidateActivationTimeoutLocked(transition)
+    }
+
+    private func confirmCandidateOrderLocked(_ transition: ReplacementTransition) {
+        let candidate = transition.candidate
+        let displayID = candidate.displayID
+        guard transitions[displayID] === transition,
+              transition.phase == .confirmingCandidateOrder else { return }
+        guard candidate.isRunning else {
+            candidateExitedLocked(transition)
+            return
+        }
+        let active = running[displayID]
+        guard let windowID = candidate.windowID else {
+            beginCandidateRollbackLocked(transition, reason: "missing-window-id")
+            return
+        }
+        guard Self.windowCoversDisplay(windowID, displayID: displayID, above: active?.windowID) else {
+            queue.asyncAfter(deadline: .now() + .milliseconds(30)) { [weak self, weak transition] in
+                guard let transition else { return }
+                self?.confirmCandidateOrderLocked(transition)
+            }
+            return
+        }
+        guard let active, active.isRunning else {
+            if let active {
+                running[displayID] = nil
+                awaitVisibleExitLocked(active)
+            }
+            commitCandidatePresentationLocked(transition)
+            return
+        }
+        transition.phase = .suspendingActivePlayback
+        transition.keepsActiveWindow = true
+        active.send(["cmd": "quiesce"])
+        scheduleActivePlaybackSuspensionTimeoutLocked(transition, active: active)
+    }
+
+    private static func windowCoversDisplay(_ windowID: CGWindowID, displayID: CGDirectDisplayID,
+                                           above previousID: CGWindowID?) -> Bool {
+        guard let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else {
+            return false
+        }
+        let number = kCGWindowNumber as String
+        guard let index = windows.firstIndex(where: { $0[number] as? CGWindowID == windowID }),
+              let alpha = windows[index][kCGWindowAlpha as String] as? Double, alpha >= 0.999,
+              let bounds = windows[index][kCGWindowBounds as String] as? [String: Any],
+              let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return false }
+        let displayBounds = CGDisplayBounds(displayID)
+        guard !displayBounds.isEmpty, rect.insetBy(dx: -0.5, dy: -0.5).contains(displayBounds),
+              displayBounds.insetBy(dx: -0.5, dy: -0.5).contains(rect) else { return false }
+        guard let previousID,
+              let previousIndex = windows.firstIndex(where: { $0[number] as? CGWindowID == previousID }) else {
+            return true
+        }
+        return index < previousIndex
+    }
+
+    private func continueAfterActivePlaybackSuspendedLocked(_ transition: ReplacementTransition) {
+        if transition.keepsActiveWindow {
+            commitCandidatePresentationLocked(transition)
+        } else {
+            beginCandidateActivationLocked(transition)
+        }
+    }
+
+    private func commitCandidatePresentationLocked(_ transition: ReplacementTransition) {
+        let candidate = transition.candidate
+        transition.phase = .activatingCandidate
+        guard candidate.isRunning else {
+            candidateExitedLocked(transition)
+            return
+        }
+        if candidate.wallpaper.kind == .web {
+            candidate.send(Self.webPlaybackStateCommand(for: candidate))
+        }
+        candidate.send(["cmd": "commit-activation"])
         scheduleCandidateActivationTimeoutLocked(transition)
     }
 
@@ -2031,7 +2118,7 @@ final class RendererController {
         process.send(["cmd": "mediaStatus", "data": status])
     }
 
-    private func candidateActivatedLocked(_ transition: ReplacementTransition) {
+    private func candidateActivatedLocked(_ transition: ReplacementTransition, windowID: CGWindowID?) {
         let candidate = transition.candidate
         let displayID = candidate.displayID
         guard transitions[displayID] === transition,
@@ -2042,6 +2129,32 @@ final class RendererController {
             return
         }
 
+        candidate.windowID = windowID ?? candidate.windowID
+        let standby = transition.standby
+        if transition.keepsActiveWindow, let standby, standby.isRunning,
+           let windowID = candidate.windowID,
+           !Self.windowCoversDisplay(windowID, displayID: displayID, above: standby.windowID) {
+            beginCandidateRollbackLocked(transition, reason: "activation-order-changed")
+            return
+        }
+        if let standby, standby.isRunning,
+           transition.keepsActiveWindow || standby.sharedVideoHost != nil {
+            transition.phase = .retiringStandby
+            standby.stop(alreadyDeactivated: !transition.keepsActiveWindow)
+            return
+        }
+        finishCandidateActivationLocked(transition)
+    }
+
+    private func finishCandidateActivationLocked(_ transition: ReplacementTransition) {
+        let candidate = transition.candidate
+        let displayID = candidate.displayID
+        guard transitions[displayID] === transition,
+              candidates[displayID] === candidate else { return }
+        guard candidate.isRunning else {
+            candidateExitedLocked(transition)
+            return
+        }
         let standby = transition.standby
         transition.standby = nil
         transitions[displayID] = nil
@@ -2070,14 +2183,8 @@ final class RendererController {
             transition.candidateKnownHidden = true
             transition.candidate.stop(alreadyDeactivated: true)
             finishTransitionFailureLocked(transition, reason: reason)
-        case .deactivatingActive:
-            transition.candidateKnownHidden = true
-            transition.candidate.stop(alreadyDeactivated: true)
-            if let active = running.removeValue(forKey: displayID) {
-                transition.standby = active
-            }
-            beginStandbyRestoreLocked(transition, reason: reason)
-        case .activatingCandidate:
+        case .presentingCandidate, .confirmingCandidateOrder, .suspendingActivePlayback,
+             .activatingCandidate, .retiringStandby:
             beginCandidateRollbackLocked(transition, reason: reason)
         case .hidingCandidateForRollback, .terminatingCandidate,
              .restoringStandby, .hidingStandbyAfterRestoreFailure,
@@ -2090,8 +2197,20 @@ final class RendererController {
                                               reason: String) {
         let candidate = transition.candidate
         let displayID = candidate.displayID
-        guard transitions[displayID] === transition,
-              transition.phase == .activatingCandidate else { return }
+        guard transitions[displayID] === transition else { return }
+        switch transition.phase {
+        case .suspendingActivePlayback:
+            transition.standby = running.removeValue(forKey: displayID)
+        case .presentingCandidate, .confirmingCandidateOrder, .activatingCandidate, .retiringStandby:
+            break
+        default:
+            return
+        }
+        if transition.candidateKnownHidden {
+            candidate.stop(alreadyDeactivated: true)
+            beginStandbyRestoreLocked(transition, reason: reason)
+            return
+        }
         guard candidate.isRunning else {
             transition.candidateKnownHidden = true
             beginStandbyRestoreLocked(transition, reason: reason)
@@ -2119,12 +2238,17 @@ final class RendererController {
         guard transitions[displayID] === transition,
               transition.candidateKnownHidden ||
                 !transition.candidate.isRunning else { return }
-        // Blockers are created only by removeDisplayStateLocked(), which also
-        // removes the transition and its standby. A live transition restoring a
-        // standby must therefore never coexist with a stop blocker.
         assert(!hasVisibilityBlockersLocked(for: displayID))
         guard let standby = transition.standby else {
             transition.standby = nil
+            finishTransitionFailureLocked(transition, reason: reason)
+            return
+        }
+        if standby.isTerminated {
+            transition.standby = nil
+            if standby.isRunning {
+                visibilityBlockers[ObjectIdentifier(standby)] = standby
+            }
             finishTransitionFailureLocked(transition, reason: reason)
             return
         }
@@ -2138,8 +2262,8 @@ final class RendererController {
         if standby.wallpaper.kind == .web {
             standby.send(Self.webPlaybackStateCommand(for: standby))
         }
-        standby.send(["cmd": "activate"])
-        if standby.wallpaper.kind != .web {
+        standby.send(["cmd": transition.keepsActiveWindow ? "commit-activation" : "activate"])
+        if !transition.keepsActiveWindow, standby.wallpaper.kind != .web {
             standby.send(Self.powerCommand(state: .run, fps: standby.desiredPowerFps))
         }
         scheduleStandbyRestoreTimeoutLocked(transition, standby: standby)
@@ -2187,8 +2311,15 @@ final class RendererController {
                                           transition: ReplacementTransition) {
         let displayID = standby.displayID
         guard transitions[displayID] === transition,
-              transition.standby === standby,
-              transition.phase == .hidingStandbyAfterRestoreFailure ||
+              transition.standby === standby else { return }
+        if transition.phase == .retiringStandby {
+            guard standby.sharedVideoHost == nil else { return }
+            transition.standby = nil
+            if standby.isRunning { retiring[ObjectIdentifier(standby)] = standby }
+            finishCandidateActivationLocked(transition)
+            return
+        }
+        guard transition.phase == .hidingStandbyAfterRestoreFailure ||
                 transition.phase == .terminatingStandby else { return }
         transition.standby = nil
         if !retireLocked(standby, alreadyDeactivated: true) {
@@ -2303,29 +2434,30 @@ final class RendererController {
         }
     }
 
-    private func scheduleDeactivationTimeoutLocked(_ transition: ReplacementTransition,
-                                                   active: RendererProcess) {
+    private func scheduleActivePlaybackSuspensionTimeoutLocked(_ transition: ReplacementTransition,
+                                                               active: RendererProcess) {
         let displayID = active.displayID
         queue.asyncAfter(deadline: .now() + Self.deactivationTimeout) { [weak self, weak transition, weak active] in
             guard let self, let transition, let active,
                   self.transitions[displayID] === transition,
                   self.running[displayID] === active,
-                  transition.phase == .deactivatingActive else { return }
-            NSLog("[Mirage] 旧壁纸隐藏确认超时，恢复旧壁纸 (显示器=\(displayID))")
-            transition.candidateKnownHidden = true
-            transition.candidate.stop(alreadyDeactivated: true)
-            self.running[displayID] = nil
-            transition.standby = active
-            self.beginStandbyRestoreLocked(transition, reason: "deactivation-timeout")
+                  transition.phase == .suspendingActivePlayback else { return }
+            self.beginCandidateRollbackLocked(transition, reason: "suspension-timeout")
         }
     }
 
     private func scheduleCandidateActivationTimeoutLocked(_ transition: ReplacementTransition) {
         let displayID = transition.candidate.displayID
+        let awaitingPresentation = transition.phase == .presentingCandidate
         queue.asyncAfter(deadline: .now() + Self.activationTimeout) { [weak self, weak transition] in
             guard let self, let transition,
-                  self.transitions[displayID] === transition,
-                  transition.phase == .activatingCandidate else { return }
+                  self.transitions[displayID] === transition else { return }
+            if awaitingPresentation {
+                guard transition.phase == .presentingCandidate ||
+                      transition.phase == .confirmingCandidateOrder else { return }
+            } else {
+                guard transition.phase == .activatingCandidate else { return }
+            }
             self.beginCandidateRollbackLocked(transition, reason: "activation-timeout")
         }
     }
@@ -2389,8 +2521,6 @@ final class RendererController {
         visibilityBlockers.values.contains { $0.displayID == displayID }
     }
 
-    /// Releases an explicit-stop barrier only after the renderer protocol has
-    /// confirmed that WindowServer no longer composites the window.
     private func visibilityBlockerBecameHiddenLocked(_ handle: RendererProcess) {
         let identity = ObjectIdentifier(handle)
         guard visibilityBlockers.removeValue(forKey: identity) === handle else { return }
@@ -2473,8 +2603,8 @@ final class RendererController {
                 switch transition.phase {
                 case .preparing:
                     if transition.prepared { beginCandidateActivationLocked(transition) }
-                case .deactivatingActive:
-                    beginCandidateActivationLocked(transition)
+                case .suspendingActivePlayback:
+                    continueAfterActivePlaybackSuspendedLocked(transition)
                 default:
                     break
                 }
@@ -2492,6 +2622,11 @@ final class RendererController {
             return
         }
         if transition.standby === handle {
+            if transition.phase == .retiringStandby {
+                transition.standby = nil
+                finishCandidateActivationLocked(transition)
+                return
+            }
             deferredActiveExits[displayID] = DeferredActiveExit(
                 status: status, wasTerminated: handle.isTerminated)
             transition.standby = nil
@@ -2514,12 +2649,13 @@ final class RendererController {
         switch transition.phase {
         case .preparing, .waitingForVisibilityBlockers:
             finishTransitionFailureLocked(transition, reason: "candidate-exited")
-        case .deactivatingActive:
+        case .suspendingActivePlayback:
             if let active = running.removeValue(forKey: displayID) {
                 transition.standby = active
             }
             beginStandbyRestoreLocked(transition, reason: "candidate-exited")
-        case .activatingCandidate, .hidingCandidateForRollback, .terminatingCandidate:
+        case .presentingCandidate, .confirmingCandidateOrder, .activatingCandidate, .retiringStandby,
+             .hidingCandidateForRollback, .terminatingCandidate:
             beginStandbyRestoreLocked(transition, reason: "candidate-exited")
         case .restoringStandby, .hidingStandbyAfterRestoreFailure, .terminatingStandby:
             break
@@ -2938,7 +3074,7 @@ final class RendererController {
                 return false
             }
             guard let transition = transitions[handle.displayID] else { return true }
-            return transition.phase != .deactivatingActive
+            return transition.phase != .suspendingActivePlayback
         }
     }
 

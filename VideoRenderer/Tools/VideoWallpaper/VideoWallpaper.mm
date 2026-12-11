@@ -287,6 +287,7 @@ static BOOL ParseArgs(int argc, char **argv, WallpaperArgs &out) {
 @property (nonatomic, assign) CGDirectDisplayID displayID;
 @property (nonatomic, assign) BOOL deferredShow;
 @property (nonatomic, assign) BOOL prepared;
+@property (nonatomic, assign) BOOL playbackDeferred;
 @property (nonatomic, assign) NSUInteger visibilityEpoch;
 @property (nonatomic, assign) BOOL sharedPresentation;
 @property (nonatomic, copy) void (^eventHandler)(NSDictionary *);
@@ -294,8 +295,9 @@ static BOOL ParseArgs(int argc, char **argv, WallpaperArgs &out) {
 - (void)emitEvent:(NSDictionary *)event;
 - (void)observeScreenParameterChanges;
 - (void)contentDidBecomeReady;
-- (void)activateWindow;
-- (void)deactivateWindow;
+- (void)activateWindowDeferringPlayback:(BOOL)deferPlayback;
+- (void)commitActivation;
+- (void)deactivateWindowKeepingVisible:(BOOL)keepVisible;
 - (void)prepareActivationForEpoch:(NSUInteger)epoch attempts:(NSInteger)attempts;
 - (void)beginActivationFailureForEpoch:(NSUInteger)epoch;
 - (void)confirmActivationFailureForEpoch:(NSUInteger)epoch attempts:(NSInteger)attempts;
@@ -381,7 +383,7 @@ static BOOL MirageWindowServerState(NSWindow *window, CGRect *bounds,
 }
 
 - (BOOL)visibleStateMatches:(BOOL)visible {
-    if (visible && ![self normalizeGeometry]) return NO;
+    if (visible && (![self normalizeGeometry] || !self.engine.presentationReady)) return NO;
     if (!visible && (self.window.isVisible || self.window.alphaValue > 0.001)) return NO;
     CGRect bounds = CGRectZero;
     BOOL onscreen = NO;
@@ -396,7 +398,12 @@ static BOOL MirageWindowServerState(NSWindow *window, CGRect *bounds,
 - (void)confirmVisible:(BOOL)visible epoch:(NSUInteger)epoch attempts:(NSInteger)attempts {
     if (epoch != self.visibilityEpoch) return;
     if ([self visibleStateMatches:visible]) {
-        [self emitEvent:@{ @"event": visible ? @"activated" : @"deactivated" }];
+        if (visible) {
+            [self emitEvent:@{ @"event": self.playbackDeferred ? @"presented" : @"activated",
+                               @"window_id": @(self.window.windowNumber) }];
+        } else {
+            [self emitEvent:@{ @"event": @"deactivated" }];
+        }
         return;
     }
     if (attempts <= 0) {
@@ -413,6 +420,7 @@ static BOOL MirageWindowServerState(NSWindow *window, CGRect *bounds,
 
 - (void)beginActivationFailureForEpoch:(NSUInteger)epoch {
     if (epoch != self.visibilityEpoch) return;
+    self.playbackDeferred = NO;
     if (!self.sharedPresentation) {
         [self.engine setMuted:YES];
         [self.engine pause];
@@ -438,25 +446,33 @@ static BOOL MirageWindowServerState(NSWindow *window, CGRect *bounds,
 - (void)contentDidBecomeReady {
     if (self.prepared) return;
     self.prepared = YES;
-    [self emitEvent:@{ @"event": @"prepared" }];
+    [self emitEvent:@{ @"event": @"prepared", @"window_id": @(self.window.windowNumber) }];
 }
 
-- (void)activateWindow {
+- (void)activateWindowDeferringPlayback:(BOOL)deferPlayback {
     if (!self.prepared) {
         self.visibilityEpoch += 1;
         [self beginActivationFailureForEpoch:self.visibilityEpoch];
         return;
     }
     self.visibilityEpoch += 1;
+    self.playbackDeferred = deferPlayback;
     NSUInteger epoch = self.visibilityEpoch;
     self.window.alphaValue = 0.0;
     [self.window orderFrontRegardless];
     [self prepareActivationForEpoch:epoch attempts:200];
 }
 
+- (void)commitActivation {
+    if (!self.playbackDeferred) return;
+    self.playbackDeferred = NO;
+    self.visibilityEpoch += 1;
+    [self confirmVisible:YES epoch:self.visibilityEpoch attempts:200];
+}
+
 - (void)prepareActivationForEpoch:(NSUInteger)epoch attempts:(NSInteger)attempts {
     if (epoch != self.visibilityEpoch) return;
-    if ([self normalizeGeometry]) {
+    if ([self normalizeGeometry] && self.engine.presentationReady) {
         self.window.alphaValue = 1.0;
         [self.window displayIfNeeded];
         [self confirmVisible:YES epoch:epoch attempts:200];
@@ -472,12 +488,17 @@ static BOOL MirageWindowServerState(NSWindow *window, CGRect *bounds,
     });
 }
 
-- (void)deactivateWindow {
+- (void)deactivateWindowKeepingVisible:(BOOL)keepVisible {
     self.visibilityEpoch += 1;
+    self.playbackDeferred = keepVisible;
     NSUInteger epoch = self.visibilityEpoch;
     if (!self.sharedPresentation) {
         [self.engine setMuted:YES];
         [self.engine pause];
+    }
+    if (keepVisible) {
+        [self emitEvent:@{ @"event": @"quiesced" }];
+        return;
     }
     self.window.alphaValue = 0.0;
     [self.window orderOut:nil];
@@ -551,10 +572,17 @@ static BOOL MirageWindowServerState(NSWindow *window, CGRect *bounds,
 @property (nonatomic, assign) BOOL visible;
 @property (nonatomic, assign) BOOL detaching;
 @property (nonatomic, assign) BOOL waitingForActivation;
+@property (nonatomic, assign) BOOL deferPlayback;
 @property (nonatomic, assign) NSUInteger revision;
 @end
 @implementation MirageSharedVideoEndpoint
 @end
+
+static BOOL IsPlaybackPolicyCommand(NSString *command) {
+    return [command isEqual:@"power"] || [command isEqual:@"pause"] ||
+           [command isEqual:@"resume"] || [command isEqual:@"play"] ||
+           [command isEqual:@"volume"] || [command isEqual:@"muted"];
+}
 
 @interface MirageSharedVideoHost : NSObject <NSApplicationDelegate>
 @property (nonatomic, strong) NSMutableDictionary<NSString *, MirageSharedVideoEndpoint *> *endpoints;
@@ -639,7 +667,7 @@ static BOOL MirageWindowServerState(NSWindow *window, CGRect *bounds,
         if (endpoint.waitingForActivation) {
             endpoint.waitingForActivation = NO;
             endpoint.active = YES;
-            [endpoint.presentation activateWindow];
+            [endpoint.presentation activateWindowDeferringPlayback:endpoint.deferPlayback];
         }
         [self refreshSessions];
         return;
@@ -835,20 +863,36 @@ static BOOL MirageWindowServerState(NSWindow *window, CGRect *bounds,
     if ([name isEqual:@"detach"]) {
         endpoint.detaching = YES; endpoint.active = NO; endpoint.visible = NO; endpoint.waitingForActivation = NO;
         [self refreshSessions];
-        [endpoint.presentation deactivateWindow];
+        [endpoint.presentation deactivateWindowKeepingVisible:NO];
         return;
     }
     if (endpoint.detaching) return;
     if ([name isEqual:@"activate"]) {
+        endpoint.deferPlayback = [command[@"deferPlayback"] isKindOfClass:NSNumber.class] &&
+                                 [command[@"deferPlayback"] boolValue];
         [self reconcileEndpoint:endpoint];
         if (endpoint.pendingView || !endpoint.presentation.prepared) endpoint.waitingForActivation = YES;
-        else { endpoint.active = YES; [self refreshSessions]; [endpoint.presentation activateWindow]; }
+        else {
+            endpoint.active = YES;
+            [self refreshSessions];
+            [endpoint.presentation activateWindowDeferringPlayback:endpoint.deferPlayback];
+        }
         return;
     }
-    if ([name isEqual:@"deactivate"]) {
-        endpoint.active = NO; endpoint.visible = NO; endpoint.waitingForActivation = NO;
-        [self refreshSessions]; [endpoint.presentation deactivateWindow]; return;
+    if ([name isEqual:@"commit-activation"]) {
+        [endpoint.presentation commitActivation];
+        return;
     }
+    if ([name isEqual:@"deactivate"] || [name isEqual:@"quiesce"]) {
+        BOOL keepVisible = [name isEqual:@"quiesce"];
+        if (!keepVisible) endpoint.active = NO;
+        endpoint.visible = NO;
+        endpoint.waitingForActivation = NO;
+        [self refreshSessions];
+        [endpoint.presentation deactivateWindowKeepingVisible:keepVisible];
+        return;
+    }
+    if (endpoint.presentation.playbackDeferred && IsPlaybackPolicyCommand(name)) return;
     if ([name isEqual:@"power"]) endpoint.paused = [command[@"state"] isEqual:@"pause"];
     else if ([name isEqual:@"pause"]) endpoint.paused = YES;
     else if ([name isEqual:@"resume"] || [name isEqual:@"play"]) endpoint.paused = NO;
@@ -1039,9 +1083,14 @@ int main(int argc, char *argv[]) {
                     NSString *name = cmd[@"cmd"];
                     id value = cmd[@"value"];
                     if ([name isEqualToString:@"activate"]) {
-                        [delegate activateWindow];
-                    } else if ([name isEqualToString:@"deactivate"]) {
-                        [delegate deactivateWindow];
+                        NSNumber *deferPlayback = [cmd[@"deferPlayback"] isKindOfClass:NSNumber.class] ? cmd[@"deferPlayback"] : nil;
+                        [delegate activateWindowDeferringPlayback:deferPlayback.boolValue];
+                    } else if ([name isEqualToString:@"commit-activation"]) {
+                        [delegate commitActivation];
+                    } else if ([name isEqualToString:@"deactivate"] || [name isEqualToString:@"quiesce"]) {
+                        [delegate deactivateWindowKeepingVisible:[name isEqualToString:@"quiesce"]];
+                    } else if (delegate.playbackDeferred && IsPlaybackPolicyCommand(name)) {
+                        return;
                     } else if ([name isEqualToString:@"pause"]) {
                         [eng pause];
                     } else if ([name isEqualToString:@"resume"] || [name isEqualToString:@"play"]) {

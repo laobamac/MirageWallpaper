@@ -76,6 +76,9 @@ void SceneControlChannel::dispatchLine(const char* line) {
     if (command_text.is_none()) return;
 
     const std::string cmd = rstd::cppstd::to_string(*command_text);
+    if (m_playback_deferred &&
+        (cmd == "pause" || cmd == "resume" || cmd == "play" || cmd == "power" ||
+         cmd == "volume" || cmd == "muted")) return;
 
     if (cmd == "setProperty") {
         auto key_value = msg.get("key");
@@ -262,11 +265,22 @@ void SceneControlChannel::dispatchLine(const char* line) {
                 : std::string {};
         m_on_snapshot(path_text, token_text);
     } else if (cmd == "activate") {
-        if (m_on_activate) m_on_activate();
-    } else if (cmd == "deactivate") {
+        auto defer = msg.get("deferPlayback");
+        m_playback_deferred = defer.is_some() && (*defer)->as_bool().unwrap_or(false);
+        if (m_on_activate) m_on_activate(m_playback_deferred);
+    } else if (cmd == "commit-activation") {
+        m_playback_deferred = false;
+        if (m_on_commit_activation) m_on_commit_activation();
+    } else if (cmd == "deactivate" || cmd == "quiesce") {
+        m_playback_deferred = true;
         m_wallpaper.setMuted(true);
-        m_wallpaper.pause();
-        if (m_on_deactivate) m_on_deactivate();
+        if (cmd == "quiesce") {
+            if (m_on_deactivate) m_on_deactivate(true);
+            m_wallpaper.pause(m_on_quiesced);
+        } else {
+            m_wallpaper.pause();
+            if (m_on_deactivate) m_on_deactivate(false);
+        }
     } else if (cmd == "exportScriptStorage") {
         auto token = msg.get("token");
         if (m_on_storage && token.is_some() && (*token)->is_string())

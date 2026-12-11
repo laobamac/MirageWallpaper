@@ -92,6 +92,7 @@ public:
     void play();
     void play(uint32_t fade_ms);
     void pause();
+    void pause(std::function<void()> on_paused);
     void pause(uint32_t fade_ms);
     void requestFrame();
     void renderOfflineFrame(double time, double step, uint32_t audio_frames,

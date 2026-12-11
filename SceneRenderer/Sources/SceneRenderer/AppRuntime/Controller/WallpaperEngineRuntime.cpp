@@ -111,6 +111,7 @@ struct MainStop {
     bool     stop;
     uint32_t fade_ms { 0 };
     bool     scale_audio { false };
+    std::function<void()> on_paused {};
 };
 struct MainPauseAudio {
     uint64_t generation { 0 };
@@ -2119,6 +2120,7 @@ void SceneRuntimeController::on(MainStop&& m) {
         if (m.scale_audio) m_sound_manager->set_volume_scale(0.0f, m.fade_ms);
         if (m.fade_ms == 0 || ! m.scale_audio) {
             m_sound_manager->pause();
+            if (m.on_paused) m.on_paused();
         } else {
             auto     tx    = m_main_loop.sender();
             uint32_t delay = m.fade_ms;
@@ -2390,6 +2392,9 @@ void SceneWallpaper::play(uint32_t fade_ms) {
     (void)m_runtime->mainSender().send(MainMsg { MainStop { false, fade_ms, true } });
 }
 void SceneWallpaper::pause() { (void)m_runtime->mainSender().send(MainMsg { MainStop { true } }); }
+void SceneWallpaper::pause(std::function<void()> on_paused) {
+    (void)m_runtime->mainSender().send(MainMsg { MainStop { true, 0, false, std::move(on_paused) } });
+}
 void SceneWallpaper::pause(uint32_t fade_ms) {
     (void)m_runtime->mainSender().send(MainMsg { MainStop { true, fade_ms, true } });
 }
