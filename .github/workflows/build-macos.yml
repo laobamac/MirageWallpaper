@@ -146,7 +146,7 @@ jobs:
         arch: [x86_64, arm64]
         include:
           - arch: x86_64
-            runner: macos-15-intel
+            runner: macos-26-intel
           - arch: arm64
             runner: macos-26
     runs-on: ${{ matrix.runner }}
@@ -159,6 +159,16 @@ jobs:
         uses: actions/checkout@v6
         with:
           fetch-depth: 0
+
+      - name: Verify runner environment
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          sw_vers
+          uname -m
+          [[ "$(sw_vers -productVersion)" == 26.* ]]
+          [[ "$(uname -m)" == "$EXPECTED_ARCH" ]]
 
       - name: Select newest Xcode
         shell: bash
@@ -244,15 +254,26 @@ jobs:
 
       - name: Install build dependencies
         shell: bash
+        env:
+          HOMEBREW_NO_INSTALL_UPGRADE: ${{ matrix.arch == 'x86_64' && '1' || '' }}
         run: |
           brew install cmake ninja pkg-config llvm@22 vulkan-loader \
             vulkan-headers glslang glfw freetype fontconfig lz4 ffmpeg dav1d nasm
+          cmake_supported() {
+            cmake -E capabilities | python3 -c 'import json, sys; v = json.load(sys.stdin)["version"]; sys.exit((v["major"], v["minor"], v["patch"]) < (4, 3, 1))'
+          }
+          if ! cmake_supported; then
+            brew upgrade cmake
+          fi
+          cmake_supported
+          cmake --version
+          "$(brew --prefix llvm@22)/bin/clang++" --version
 
       - name: Compute codec cache fingerprint
         id: codecs
         shell: bash
         run: |
-          fingerprint="$( { xcodebuild -version; xcrun --sdk macosx --show-sdk-version; brew list --versions dav1d nasm; } | shasum -a 256 | cut -d' ' -f1)"
+          fingerprint="$( { sw_vers -productVersion; xcodebuild -version; xcrun --sdk macosx --show-sdk-version; brew list --versions dav1d nasm; } | shasum -a 256 | cut -d' ' -f1)"
           echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
       - name: Restore decoder-only FFmpeg cache
@@ -328,9 +349,14 @@ jobs:
           app="Mirage/dist/Mirage.app"
           expected_build="$(git rev-list --count "$GITHUB_SHA")"
           test -d "$app"
-          test -x "$app/Contents/Resources/Renderers/SceneWallpaper"
-          test -x "$app/Contents/Resources/Renderers/WebWallpaper"
-          test -x "$app/Contents/Resources/Renderers/VideoWallpaper"
+          executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
+          for binary in "$app/Contents/MacOS/$executable" \
+            "$app/Contents/Resources/Renderers/SceneWallpaper" \
+            "$app/Contents/Resources/Renderers/WebWallpaper" \
+            "$app/Contents/Resources/Renderers/VideoWallpaper"; do
+            test -x "$binary"
+            lipo "$binary" -verify_arch '${{ matrix.arch }}'
+          done
           test -d "$app/Contents/Frameworks/Sparkle.framework"
           test -f "$app/Contents/Resources/EditorSupport/catalog.json"
           test ! -d "$app/Contents/Resources/EditorSupport/runtime"

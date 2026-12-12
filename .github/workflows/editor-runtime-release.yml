@@ -37,7 +37,7 @@ jobs:
           - architecture: arm64
             runner: macos-26
           - architecture: x86_64
-            runner: macos-15-intel
+            runner: macos-26-intel
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     env:
@@ -49,6 +49,13 @@ jobs:
       RUNTIME_ARCHITECTURE: ${{ matrix.architecture }}
     steps:
       - uses: actions/checkout@v6
+      - name: Verify runner environment
+        shell: bash
+        run: |
+          sw_vers
+          uname -m
+          [[ "$(sw_vers -productVersion)" == 26.* ]]
+          [[ "$(uname -m)" == "$RUNTIME_ARCHITECTURE" ]]
       - name: Validate release inputs
         shell: bash
         run: |
