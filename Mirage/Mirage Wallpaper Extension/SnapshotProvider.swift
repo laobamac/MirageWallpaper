@@ -17,11 +17,12 @@ enum MirageSnapshotProvider {
                             showWallpaper: (showWallpaper ?? currentScreenLockState()) && configuration.enabled != false)
     }
 
-    static func makeSnapshot(for display: MirageLockDisplayConfiguration?, showWallpaper: Bool) -> AnyObject? {
+    static func makeSnapshot(for display: MirageLockDisplayConfiguration?, showWallpaper: Bool,
+                             cachedPreview: CGImage? = nil) -> AnyObject? {
         guard let display else { return nil }
         let image: CGImage?
         if showWallpaper {
-            image = previewImage(for: display)
+            image = cachedPreview ?? previewImage(for: display) ?? safeBackground
         } else {
             image = display.desktopFallbackPath.flatMap(loadImage)
                 ?? systemFallbackImage()
@@ -33,6 +34,15 @@ enum MirageSnapshotProvider {
     static func previewImage(for display: MirageLockDisplayConfiguration?) -> CGImage? {
         display?.renderedPreviewPath.flatMap(loadImage)
     }
+
+    static let safeBackground: CGImage? = {
+        guard let context = CGContext(data: nil, width: 32, height: 32, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        context.setFillColor(red: 0.13, green: 0.16, blue: 0.21, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
+        return context.makeImage()
+    }()
 
     private static func currentScreenLockState() -> Bool {
         guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
@@ -62,7 +72,7 @@ enum MirageSnapshotProvider {
     private static func loadImage(_ path: String) -> CGImage? {
         let url = URL(fileURLWithPath: path)
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+        return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     }
 
     static func makeSnapshot(from image: CGImage) -> AnyObject? {

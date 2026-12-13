@@ -43,6 +43,12 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
     private var sleepObservers: [NSObjectProtocol] = []
     private var wakeObservers: [NSObjectProtocol] = []
     private var displaysObserver: NSObjectProtocol?
+    private var sleeping = false
+    private var wakeCheck: DispatchWorkItem?
+    private var wakeGeneration = UUID()
+    private var lastWake: ContinuousClock.Instant?
+    private var needsSessionCheck = false
+    private static let wakeChecks: [TimeInterval] = [0, 0.15, 0.5, 1.2, 2.5, 5]
     private enum Presentation {
         case desktop, locked, unlocking
     }
@@ -98,11 +104,11 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
         }, MirageLockBridge.desktopReadyNotification as CFString, nil, .deliverImmediately)
         CFNotificationCenterAddObserver(center, retained, { _, object, _, _, _ in
             guard let object else { return }
-            Unmanaged<MirageWallpaperXPCHandler>.fromOpaque(object).takeUnretainedValue().recoverAfterWake()
+            Unmanaged<MirageWallpaperXPCHandler>.fromOpaque(object).takeUnretainedValue().beginWake("host")
         }, MirageLockBridge.wakeNotification as CFString, nil, .deliverImmediately)
         CFNotificationCenterAddObserver(center, retained, { _, object, _, _, _ in
             guard let object else { return }
-            Unmanaged<MirageWallpaperXPCHandler>.fromOpaque(object).takeUnretainedValue().pauseForSleep()
+            Unmanaged<MirageWallpaperXPCHandler>.fromOpaque(object).takeUnretainedValue().pauseForSleep(forwarded: true)
         }, MirageLockBridge.sleepNotification as CFString, nil, .deliverImmediately)
         CFNotificationCenterAddObserver(center, retained, { _, object, _, _, _ in
             guard let object else { return }
@@ -119,21 +125,24 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
         ]
         let workspace = NSWorkspace.shared.notificationCenter
         sleepObservers = [
+            workspace.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.pauseForSleep()
+            },
             workspace.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
                 self?.pauseForSleep()
             }
         ]
         wakeObservers = [
             workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-                self?.recoverAfterWake()
+                self?.beginWake("system")
             },
             workspace.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
-                self?.recoverAfterWake()
+                self?.beginWake("screens")
             }
         ]
         displaysObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
-        ) { [weak self] _ in self?.recoverAfterWake() }
+        ) { [weak self] _ in self?.resumePendingDisplays() }
     }
 
     deinit {
@@ -149,6 +158,8 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
         let stop = { [self] in
             guard !invalidated else { return }
             invalidated = true
+            cancelWakeChecks()
+            unlockTimeout?.cancel()
             settingsRequestID = UUID()
             snapshotRequestID = nil
             agentProxy = nil
@@ -256,6 +267,7 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
             CATransaction.flush()
             reply(remote, nil)
             self.reloadSettings()
+            if !isPreview { self.resumePendingDisplays() }
         }
         if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
     }
@@ -268,14 +280,14 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
                 self.updateAgentPresentation(mode)
                 let size = geometry.size ?? context.rootLayer.bounds.size
                 let scale = geometry.scale ?? context.rootLayer.contentsScale
-                if context.renderer?.isWeb == true,
-                   size.width.isFinite, size.height.isFinite, size.width >= 1, size.height >= 1,
+                if size.width.isFinite, size.height.isFinite, size.width >= 1, size.height >= 1,
                    scale.isFinite, scale > 0,
                    size != context.rootLayer.bounds.size || scale != context.rootLayer.contentsScale,
                    let configuration = Self.loadConfiguration(), let entry = self.display(for: context, configuration: configuration) {
                     self.replaceRenderer(in: context, entry: entry, size: size, scale: scale, enabled: configuration.enabled != false)
                     self.publishHealth()
                 }
+                self.resumePendingDisplays()
             }
             reply(nil)
         }
@@ -312,8 +324,10 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
                     selectedKey: active?.configurationKey, isPreview: active?.isPreview == true)
                 let showWallpaper = configuration.enabled != false &&
                     (active?.isPreview == true || self.presentation != .desktop)
+                let cached = showWallpaper ? display.flatMap { active?.renderer?.cachedPreview(for: $0) } : nil
+                NSLog("[MirageLock] snapshot display %u lockPreview=%d cached=%d", displayID ?? 0, showWallpaper, cached != nil)
                 guard let snapshot = MirageSnapshotProvider.makeSnapshot(
-                    for: display, showWallpaper: showWallpaper) else {
+                    for: display, showWallpaper: showWallpaper, cachedPreview: cached) else {
                     throw MirageLockBridge.failure("Unable to create wallpaper snapshot")
                 }
                 reply(snapshot, nil)
@@ -387,6 +401,7 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
             replaceRenderer(in: context, entry: entry, size: context.rootLayer.bounds.size,
                             scale: context.rootLayer.contentsScale, enabled: configuration.enabled != false)
         }
+        resumePendingDisplays()
         publishHealth()
     }
 
@@ -452,7 +467,8 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
     @discardableResult
     private func updatePreview(_ context: MirageLockContext, configuration: MirageLockConfiguration?) -> Bool {
         let entry = configuration?.enabled == false ? nil : display(for: context, configuration: configuration)
-        guard let image = MirageSnapshotProvider.previewImage(for: entry) else { return false }
+        guard let entry, let image = MirageSnapshotProvider.previewImage(for: entry)
+                ?? MirageSnapshotProvider.safeBackground else { return false }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         context.rootLayer.contents = image
@@ -463,41 +479,113 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
         return true
     }
 
-    private func pauseForSleep() {
+    private static func canDraw(on id: CGDirectDisplayID) -> Bool {
+        CGDisplayIsOnline(id) != 0 && CGDisplayIsActive(id) != 0 && CGDisplayIsAsleep(id) == 0
+    }
+
+    private func pauseForSleep(forwarded: Bool = false) {
         guard Thread.isMainThread else {
-            DispatchQueue.main.async { [weak self] in self?.pauseForSleep() }
+            DispatchQueue.main.async { [weak self] in self?.pauseForSleep(forwarded: forwarded) }
             return
         }
-        guard !invalidated else { return }
-        lock.lock()
-        let values = Array(contexts.values)
-        lock.unlock()
-        NSLog("[MirageLock] display sleep: pausing %lu contexts", values.count)
+        guard !invalidated, !sleeping else { return }
+        if forwarded, let lastWake, ContinuousClock.now - lastWake < .seconds(5),
+           contexts.values.allSatisfy({ $0.isPreview || Self.canDraw(on: $0.displayID) }) { return }
+        sleeping = true
+        lastWake = nil
+        cancelWakeChecks()
+        suspendRenderers()
+    }
+
+    private func suspendRenderers() {
+        NSLog("[MirageLock] %@ suspending %ld contexts", instanceID.uuidString, contexts.count)
         readyContexts.removeAll()
-        values.forEach { $0.renderer?.prepareForSleep() }
+        rendererErrors.removeAll()
+        for context in contexts.values { context.renderer?.prepareForSleep() }
         publishHealth()
     }
 
-    private func recoverAfterWake() {
+    private func cancelWakeChecks() {
+        wakeGeneration = UUID()
+        wakeCheck?.cancel()
+        wakeCheck = nil
+    }
+
+    private func beginWake(_ source: String) {
         guard Thread.isMainThread else {
-            DispatchQueue.main.async { [weak self] in self?.recoverAfterWake() }
+            DispatchQueue.main.async { [weak self] in self?.beginWake(source) }
             return
         }
         guard !invalidated else { return }
-        lock.lock()
-        let values = Array(contexts.values)
-        lock.unlock()
-        var recovered = 0
-        for context in values {
-            guard CGDisplayIsActive(context.displayID) != 0,
-                  context.displayKey == nil || wallpaperDisplayKey(context.displayID) == context.displayKey,
-                  context.renderer?.recoverAfterWake() == true else { continue }
+        let now = ContinuousClock.now
+        if let lastWake, now - lastWake < .seconds(5) {
+            resumePendingDisplays()
+            return
+        }
+        lastWake = now
+        cancelWakeChecks()
+        if !sleeping { suspendRenderers() }
+        sleeping = false
+        needsSessionCheck = true
+        NSLog("[MirageLock] %@ wake via %@, presentation %@", instanceID.uuidString, source, String(describing: presentation))
+        checkWake(step: 0)
+    }
+
+    private func resumePendingDisplays() {
+        guard !invalidated, !sleeping, wakeCheck == nil,
+              contexts.values.contains(where: { $0.renderer?.waitingForDisplay == true }) else { return }
+        checkWake(step: 0)
+    }
+
+    private func checkWake(step: Int) {
+        guard !invalidated, !sleeping else { return }
+        let previous = presentation
+        if needsSessionCheck, let session = Self.currentScreenLockState() {
+            needsSessionCheck = false
+            if session, presentation == .desktop, Self.desktopHandoffRemaining() == nil {
+                setPresentation(.locked)
+            } else if !session, presentation == .locked {
+                setPresentation(.unlocking)
+            }
+        }
+        var pending = false
+        var resumed = false
+        for context in contexts.values {
+            guard let renderer = context.renderer, renderer.waitingForDisplay else { continue }
+            let id = context.displayID
+            let active = Self.canDraw(on: id)
+            let matches = context.displayKey == nil || wallpaperDisplayKey(id) == context.displayKey
+            guard active, matches, context.context.contextId != 0 else {
+                pending = true
+                if step == 0 || step == Self.wakeChecks.count - 1 {
+                    NSLog("[MirageLock] wake pending context %u display %u active=%d matched=%d remote=%u",
+                          context.id, id, active, matches, context.context.contextId)
+                }
+                continue
+            }
+            guard renderer.recoverAfterWake() else { continue }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             context.context.layer = context.rootLayer
-            recovered += 1
+            CATransaction.commit()
+            CATransaction.flush()
+            resumed = true
+            NSLog("[MirageLock] wake resumed context %u display %u, presentation=%@ sessionPending=%d",
+                  context.id, id, String(describing: presentation), needsSessionCheck)
         }
-        if recovered > 0 {
-            NSLog("[MirageLock] display wake: recovered %ld contexts", recovered)
+        if resumed, previous == presentation, presentation == .locked {
+            snapshotRevision = UUID()
+            refreshSnapshotState()
         }
+        let next = step + 1
+        guard next < Self.wakeChecks.count, pending || (needsSessionCheck && !contexts.isEmpty) else { return }
+        let work = DispatchWorkItem { [weak self, wakeGeneration] in
+            guard let self, self.wakeGeneration == wakeGeneration else { return }
+            self.wakeCheck = nil
+            self.checkWake(step: next)
+        }
+        wakeCheck = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.wakeChecks[next] - Self.wakeChecks[step], execute: work)
     }
 
     private func reloadSettings(invalidateSnapshots: Bool = false) {
@@ -584,8 +672,10 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
             DispatchQueue.main.async { [weak self] in self?.setLocked(locked) }
             return
         }
+        needsSessionCheck = false
         if locked {
             setPresentation(.locked)
+            resumePendingDisplays()
         } else if presentation == .locked {
             setPresentation(.unlocking)
         } else if presentation == .desktop, let remaining = Self.desktopHandoffRemaining() {
@@ -608,6 +698,7 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
             return
         }
         if presentation == .unlocking || (presentation == .locked && Self.currentScreenLockState() == false) {
+            needsSessionCheck = false
             setPresentation(.desktop)
         }
     }
@@ -632,8 +723,8 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
         lock.unlock()
         values.forEach {
             $0.renderer?.setLocked(newValue == .locked, holdsLockPreview: newValue == .unlocking)
-            if $0.renderer?.isWeb == true && newValue != .locked {
-                readyContexts.remove($0.id)
+            if newValue != .locked {
+                if $0.renderer?.isWeb == true { readyContexts.remove($0.id) }
                 rendererErrors.removeValue(forKey: $0.id)
             }
         }
@@ -650,13 +741,14 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
                           replacing previous: MirageLockRenderer? = nil) -> MirageLockRenderer? {
         guard let entry else { return nil }
         let instanceID = UUID()
+        let deferRendering = sleeping || previous?.waitingForDisplay == true || !Self.canDraw(on: displayID)
         return MirageLockRenderer(
             rootLayer: rootLayer, size: size, scale: scale,
             configuration: entry, displayID: displayID,
             locked: presentation == .locked,
             dynamicEnabled: enabled,
             holdsLockPreview: presentation == .unlocking,
-            prepareImmediately: prepareImmediately, replacing: previous, instanceID: instanceID,
+            prepareImmediately: prepareImmediately, sleeping: deferRendering, replacing: previous, instanceID: instanceID,
             onStateChange: { [weak self] error in
                 guard let self, !self.invalidated,
                       self.contexts[contextID]?.renderer?.instanceID == instanceID else { return }
