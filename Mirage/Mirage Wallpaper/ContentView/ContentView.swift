@@ -82,7 +82,7 @@ struct ContentView: View {
     @StateObject private var steamSetupViewModel = SteamSetupViewModel()
     @State private var loadedSections: Set<MainSection>
     @State private var hasPresentedUI = false
-    @State private var pendingSceneFileExport: (wallpaper: WEWallpaper, options: SceneMobileExportOptions)?
+    @State private var pendingSceneFileExport: (wallpapers: [WEWallpaper], options: SceneMobileExportOptions)?
 
     init(
         viewModel: ContentViewModel,
@@ -312,23 +312,56 @@ struct ContentView: View {
         .sheet(isPresented: $navigationModel.isMobileDevicesPresented) {
             MobileDevicesView(viewModel: AppDelegate.shared.mobileDevicesViewModel)
         }
+        .sheet(item: $viewModel.pendingBatchSend) { request in
+            BatchSendTargetSheet(
+                wallpapers: request.wallpapers,
+                peerSyncService: AppDelegate.shared.peerSyncService,
+                mobileDevicesViewModel: AppDelegate.shared.mobileDevicesViewModel,
+                onSendViaPeerSync: { items, peer in
+                    for item in items {
+                        AppDelegate.shared.peerSyncService.send(wallpaper: item, to: peer)
+                    }
+                },
+                onSendViaOfficialApp: { items, device in
+                    if items.contains(where: { $0.kind == .scene }) {
+                        DispatchQueue.main.async {
+                            viewModel.pendingSceneMobileExport = SceneMobileExportRequest(
+                                wallpapers: items,
+                                destination: .device(device)
+                            )
+                        }
+                    } else {
+                        for item in items {
+                            AppDelegate.shared.mobileDevicesViewModel.send(wallpaper: item, to: device) { _ in }
+                        }
+                    }
+                },
+                onManageDevices: {
+                    DispatchQueue.main.async {
+                        navigationModel.isMobileDevicesPresented = true
+                    }
+                }
+            )
+        }
         .sheet(item: $viewModel.pendingSceneMobileExport, onDismiss: {
             guard let export = pendingSceneFileExport else { return }
             pendingSceneFileExport = nil
             DispatchQueue.main.async {
-                viewModel.presentMobileMPKGSavePanel(for: export.wallpaper, sceneOptions: export.options)
+                viewModel.presentBatchMobileMPKGSavePanel(for: export.wallpapers, sceneOptions: export.options)
             }
         }) { request in
             SceneMobileExportOptionsView(request: request) { options in
                 switch request.destination {
                 case .device(let device):
-                    AppDelegate.shared.mobileDevicesViewModel.send(
-                        wallpaper: request.wallpaper,
-                        to: device,
-                        sceneOptions: options
-                    ) { _ in }
+                    for wallpaper in request.wallpapers {
+                        AppDelegate.shared.mobileDevicesViewModel.send(
+                            wallpaper: wallpaper,
+                            to: device,
+                            sceneOptions: options
+                        ) { _ in }
+                    }
                 case .file:
-                    pendingSceneFileExport = (request.wallpaper, options)
+                    pendingSceneFileExport = (request.wallpapers, options)
                 }
             }
         }
@@ -345,8 +378,14 @@ struct ContentView: View {
         }) { wallpaper in
             WallpaperBakeView(wallpaper: wallpaper)
         }
-        .sheet(isPresented: Binding(get: { bakeService.showsTasks && bakeService.presentedWallpaper == nil },
-                                    set: { bakeService.showsTasks = $0 })) {
+        .sheet(item: $bakeService.presentedBatch, onDismiss: {
+            if !bakeService.jobs.isEmpty { bakeService.showsTasks = true }
+        }) { request in
+            WallpaperBakeView(wallpapers: request.wallpapers)
+        }
+        .sheet(isPresented: Binding(get: {
+            bakeService.showsTasks && bakeService.presentedWallpaper == nil && bakeService.presentedBatch == nil
+        }, set: { bakeService.showsTasks = $0 })) {
             WallpaperBakeTasksView()
         }
         .sheet(item: $viewModel.pendingTrustRequest) { request in

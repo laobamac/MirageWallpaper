@@ -37,7 +37,7 @@ struct WallpaperBakeView: View {
         Resolution(width: 2160, height: 3840)
     ]
 
-    let wallpaper: WEWallpaper
+    let wallpapers: [WEWallpaper]
     @ObservedObject private var service = WallpaperBakeService.shared
     @Environment(\.dismiss) private var dismiss
     @State private var settings = WallpaperBakeSettings()
@@ -46,10 +46,33 @@ struct WallpaperBakeView: View {
     @State private var permission = CGPreflightScreenCaptureAccess()
     @State private var trusted = false
 
+    init(wallpaper: WEWallpaper) {
+        self.wallpapers = [wallpaper]
+    }
+
+    init(wallpapers: [WEWallpaper]) {
+        self.wallpapers = wallpapers
+    }
+
+    private var isBatch: Bool { wallpapers.count > 1 }
+    private var hasScene: Bool { wallpapers.contains { $0.kind == .scene } }
+    private var hasWeb: Bool { wallpapers.contains { $0.kind == .web } }
+    private var hasNonWeb: Bool { wallpapers.contains { $0.kind != .web } }
+    private var hasNonVideo: Bool { wallpapers.contains { $0.kind != .video } }
+    private var untrustedWebWallpapers: [WEWallpaper] {
+        wallpapers.filter { $0.kind == .web && !WallpaperViewModel.isWallpaperTrusted($0) }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Label("烘焙为视频", systemImage: "flame.fill").font(.title2.bold())
-            Text(wallpaper.project.title).font(.headline).lineLimit(2)
+            Label(isBatch ? L("批量烘焙为视频") : L("烘焙为视频"), systemImage: "flame.fill").font(.title2.bold())
+            if isBatch {
+                Text(L("将使用统一参数依次烘焙 %d 张壁纸", wallpapers.count))
+                    .font(.headline)
+                    .lineLimit(2)
+            } else if let first = wallpapers.first {
+                Text(first.project.title).font(.headline).lineLimit(2)
+            }
             Form {
                 Picker("输出尺寸", selection: $selectedResolution) {
                     Text("自定义").tag(Resolution?.none)
@@ -82,23 +105,26 @@ struct WallpaperBakeView: View {
                 Stepper(value: $settings.duration, in: 1...600) {
                     HStack { Text("烘焙时长（秒）"); TextField("时长", value: $settings.duration, format: .number).frame(width: 80) }
                 }
-                if wallpaper.kind == .scene {
+                if hasScene {
                     Stepper(value: $settings.warmup, in: 0...10) { Text(L("预热：%d 秒", settings.warmup)) }
                 }
-                if wallpaper.kind != .web {
+                if hasNonWeb {
                     Toggle("包含壁纸自身音频", isOn: $settings.audio)
                 }
-                if wallpaper.kind != .video { Toggle("高画质（文件更大）", isOn: $settings.highQuality) }
+                if hasNonVideo { Toggle("高画质（文件更大）", isOn: $settings.highQuality) }
             }
             .formStyle(.grouped)
-            .frame(height: wallpaper.kind == .scene ? 310 : 255)
+            .frame(height: hasScene ? 310 : 255)
             Text("烘焙会固定当前属性，生成新的 SDR 视频壁纸。鼠标交互、时钟和实时媒体信息不会继续更新；首尾不保证无缝。")
                 .font(.callout).foregroundStyle(.secondary)
-            if wallpaper.kind == .web {
+            if hasWeb {
                 Text("网页将以原速在后台实时录制，输出静音，不改变当前桌面壁纸。")
                     .font(.callout).foregroundStyle(.secondary)
-                if !WallpaperViewModel.isWallpaperTrusted(wallpaper) {
-                    Toggle("我信任此网页壁纸并允许运行其脚本", isOn: $trusted)
+                if !untrustedWebWallpapers.isEmpty {
+                    Toggle(
+                        isBatch ? L("我信任所选的网页壁纸并允许运行其脚本") : L("我信任此网页壁纸并允许运行其脚本"),
+                        isOn: $trusted
+                    )
                 }
                 if !permission {
                     Button("允许屏幕录制") {
@@ -118,14 +144,23 @@ struct WallpaperBakeView: View {
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("开始烘焙") {
+                Button(isBatch ? L("开始批量烘焙") : L("开始烘焙")) {
                     starting = true
-                    if wallpaper.kind == .web && trusted { WallpaperViewModel.trustForSession(wallpaper) }
-                    Task { await service.enqueue(wallpaper, settings: settings); starting = false }
+                    if trusted {
+                        for webWallpaper in untrustedWebWallpapers {
+                            WallpaperViewModel.trustForSession(webWallpaper)
+                        }
+                    }
+                    Task {
+                        await service.enqueueBatch(wallpapers, settings: settings)
+                        starting = false
+                    }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(starting || !settings.isValid || (wallpaper.kind == .web &&
-                    (!permission || (!trusted && !WallpaperViewModel.isWallpaperTrusted(wallpaper)))))
+                .disabled(
+                    starting || wallpapers.isEmpty || !settings.isValid
+                        || (hasWeb && (!permission || (!trusted && !untrustedWebWallpapers.isEmpty)))
+                )
             }
         }
         .padding(24)

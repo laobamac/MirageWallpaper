@@ -198,6 +198,22 @@ final class MobilePairingService: @unchecked Sendable {
         }
     }
 
+    func cancelTransfer(for identifier: String) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            if let pending = self.pendingTransfers.removeValue(forKey: identifier) {
+                DispatchQueue.main.async {
+                    pending.completion(.failure(CancellationError()))
+                }
+                return
+            }
+            if self.transferringDevices.contains(identifier),
+               let socket = self.activeDeviceSockets[identifier] {
+                Darwin.shutdown(socket, SHUT_RDWR)
+            }
+        }
+    }
+
     /// Supplies the device UUIDs restored by the UI. Older Mirage builds only
     /// persisted one shared PIN, so these identifiers let the service migrate
     /// that PIN into the per-device store before Android attempts to reconnect.

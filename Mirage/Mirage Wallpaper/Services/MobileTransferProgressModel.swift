@@ -39,6 +39,7 @@ final class MobileTransferProgressModel: ObservableObject {
 
     @Published private(set) var jobs: [Job] = []
     @Published private(set) var cancellableJobIDs: Set<UUID> = []
+    @Published private(set) var queuedOutboundCount: Int = 0
 
     private var removalTasks: [UUID: DispatchWorkItem] = [:]
     private var cancelHandlers: [UUID: @Sendable () -> Void] = [:]
@@ -179,6 +180,14 @@ final class MobileTransferProgressModel: ObservableObject {
             self.cancelHandlers.removeValue(forKey: id)
             self.cancellableJobIDs.remove(id)
             self.jobs[index].phase = .failed(message)
+        }
+    }
+
+    func setQueuedOutboundCount(_ count: Int) {
+        let clamped = max(0, count)
+        updateOnMain { [weak self] in
+            guard let self, self.queuedOutboundCount != clamped else { return }
+            self.queuedOutboundCount = clamped
         }
     }
 

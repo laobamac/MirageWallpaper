@@ -714,6 +714,18 @@ struct WEWallpaper: Codable, RawRepresentable, Identifiable, Equatable, Hashable
             && (!isPreset || presetStatus == .resolved)
     }
 
+    var supportsMobileMPKGExport: Bool {
+        isValid && [.video, .scene].contains(kind)
+    }
+
+    var supportsMiragePeerSync: Bool {
+        isValid && [.video, .scene, .web].contains(kind)
+    }
+
+    var supportsBake: Bool {
+        presentationIsValid && kind != .unsupported
+    }
+
     var rawValue: String {
         guard let data = try? JSONEncoder().encode(self),
               let str = String(data: data, encoding: .utf8) else { return "" }

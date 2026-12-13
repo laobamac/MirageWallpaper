@@ -128,13 +128,41 @@ final class MobileDevicesViewModel: ObservableObject, MobilePairingServiceDelega
         sceneOptions: SceneMobileExportOptions = .init(),
         completion: @escaping (Result<Void, Error>) -> Void
     ) {
+        let enqueueOnMain: @MainActor () -> Void = { [weak self] in
+            guard let self else { return }
+            let status = MobileTransferQueue.shared.enqueueOfficialDevice(
+                wallpaper: wallpaper,
+                to: device,
+                sceneOptions: sceneOptions,
+                viewModel: self,
+                completion: completion
+            )
+            if status == .duplicate {
+                completion(.success(()))
+            }
+        }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated(enqueueOnMain)
+        } else {
+            Task { @MainActor in enqueueOnMain() }
+        }
+    }
+
+    @MainActor
+    func performQueuedSend(
+        wallpaper: WEWallpaper,
+        to device: MobileDevice,
+        sceneOptions: SceneMobileExportOptions = .init(),
+        completion: @escaping @MainActor (Result<Void, Error>) -> Void
+    ) {
         let progressModel = MobileTransferProgressModel.shared
+        let liveDevice = devices.first(where: { $0.id == device.id }) ?? device
         let progressID = progressModel.start(
             wallpaperTitle: wallpaper.project.title,
-            deviceName: device.name,
+            deviceName: liveDevice.name,
             initialPhase: wallpaper.kind == .scene ? .converting : .preparing
         )
-        guard device.isConnected else {
+        guard liveDevice.isConnected else {
             progressModel.fail(
                 id: progressID,
                 message: MobilePairingError.deviceNotConnected.localizedDescription
@@ -146,31 +174,59 @@ final class MobileDevicesViewModel: ObservableObject, MobilePairingServiceDelega
             .appending(path: "Mirage-Mobile-Transfer", directoryHint: .isDirectory)
             .appending(path: UUID().uuidString, directoryHint: .isDirectory)
         let output = directory.appending(path: MobileMPKGExporter.suggestedFilename(for: wallpaper))
+        let cancelFlag = MobileTransferQueue.CancellationFlag()
+        let deviceID = liveDevice.id
+        progressModel.setCancelHandler(id: progressID) { [pairingService] in
+            cancelFlag.cancel()
+            pairingService.cancelTransfer(for: deviceID)
+        }
 
         Task { @MainActor [pairingService] in
             do {
+                if cancelFlag.isCancelled { throw CancellationError() }
                 try await MobileWallpaperExportService.export(wallpaper, to: output,
                     options: sceneOptions, progressID: progressID)
+                if cancelFlag.isCancelled { throw CancellationError() }
                 progressModel.waitForDevice(id: progressID)
                 pairingService.sendMPKG(
                     at: output,
                     title: wallpaper.project.title,
-                    to: device.id,
+                    to: deviceID,
                     progress: { completed, total in
                         progressModel.updateUpload(id: progressID, completedBytes: completed, totalBytes: total)
                     }
                 ) { result in
                     try? FileManager.default.removeItem(at: directory)
-                    switch result {
-                    case .success: progressModel.complete(id: progressID)
-                    case .failure(let error): progressModel.fail(id: progressID, message: error.localizedDescription)
+                    Task { @MainActor in
+                        progressModel.setCancelHandler(id: progressID, handler: nil)
+                        if cancelFlag.isCancelled {
+                            progressModel.dismiss(id: progressID)
+                            completion(.failure(CancellationError()))
+                            return
+                        }
+                        switch result {
+                        case .success:
+                            progressModel.complete(id: progressID)
+                        case .failure(let error):
+                            if error is CancellationError {
+                                progressModel.dismiss(id: progressID)
+                            } else {
+                                progressModel.fail(id: progressID, message: error.localizedDescription)
+                            }
+                        }
+                        completion(result)
                     }
-                    completion(result)
                 }
             } catch {
                 try? FileManager.default.removeItem(at: directory)
-                progressModel.fail(id: progressID, message: error.localizedDescription)
-                completion(.failure(error))
+                progressModel.setCancelHandler(id: progressID, handler: nil)
+                if cancelFlag.isCancelled || error is CancellationError {
+                    progressModel.dismiss(id: progressID)
+                    completion(.failure(CancellationError()))
+                } else {
+                    progressModel.fail(id: progressID, message: error.localizedDescription)
+                    completion(.failure(error))
+                }
             }
         }
     }
@@ -178,6 +234,15 @@ final class MobileDevicesViewModel: ObservableObject, MobilePairingServiceDelega
     func removeDevice(id: MobileDevice.ID) {
         devices.removeAll { $0.id == id }
         pairingService.removePairing(identifier: id)
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                MobileTransferQueue.shared.pruneOfficialDevice(deviceID: id)
+            }
+        } else {
+            Task { @MainActor in
+                MobileTransferQueue.shared.pruneOfficialDevice(deviceID: id)
+            }
+        }
         saveDevices()
         if devices.isEmpty {
             pairingService.stop()

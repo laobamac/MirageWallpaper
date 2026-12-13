@@ -249,11 +249,11 @@ struct ExplorerItemMenu: SubviewOfContentView {
     }
 
     private var canExportToMobile: Bool {
-        hoveredWallpaper.isValid && [.video, .scene].contains(hoveredWallpaper.kind)
+        hoveredWallpaper.supportsMobileMPKGExport
     }
 
     private var canSendOriginalToPeer: Bool {
-        hoveredWallpaper.isValid && [.video, .scene, .web].contains(hoveredWallpaper.kind)
+        hoveredWallpaper.supportsMiragePeerSync
     }
 
     private func sendToMobileDevice(_ device: MobileDevice) {

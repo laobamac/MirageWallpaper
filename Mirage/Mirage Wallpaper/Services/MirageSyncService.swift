@@ -291,6 +291,7 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
         MirageSyncLibraryIngestor.synchronizeRevocationBoundary()
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            MobileTransferQueue.shared.prunePeer(deviceID: id)
             self.verifiedOnlinePeers.removeValue(forKey: id)
             self.lastInboundProbeAt.removeValue(forKey: id)
             let activeEpoch = self.currentProbeEpoch()
@@ -338,6 +339,30 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
     // MARK: - Transfers
 
     func send(
+        wallpaper: WEWallpaper,
+        to peer: MirageSyncDiscoveredPeer,
+        completion: (@MainActor @Sendable (Result<Void, Error>) -> Void)? = nil
+    ) {
+        let enqueueOnMain: @MainActor () -> Void = { [weak self] in
+            guard let self else { return }
+            let status = MobileTransferQueue.shared.enqueuePeerSync(
+                wallpaper: wallpaper,
+                to: peer,
+                service: self,
+                completion: completion
+            )
+            if status == .duplicate {
+                completion?(.success(()))
+            }
+        }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated(enqueueOnMain)
+        } else {
+            Task { @MainActor in enqueueOnMain() }
+        }
+    }
+
+    func performQueuedSend(
         wallpaper: WEWallpaper,
         to peer: MirageSyncDiscoveredPeer,
         completion: (@MainActor @Sendable (Result<Void, Error>) -> Void)? = nil
@@ -553,7 +578,11 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
                         releaseOutcome = .aborted
                     }
                 }
-                MobileTransferProgressModel.shared.fail(id: progressID, message: error.localizedDescription)
+                if case MirageSyncError.cancelled = error {
+                    MobileTransferProgressModel.shared.dismiss(id: progressID)
+                } else {
+                    MobileTransferProgressModel.shared.fail(id: progressID, message: error.localizedDescription)
+                }
                 if let completion {
                     Task { @MainActor in completion(.failure(error)) }
                 }

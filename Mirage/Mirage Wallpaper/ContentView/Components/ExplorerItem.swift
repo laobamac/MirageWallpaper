@@ -14,6 +14,8 @@ struct ExplorerItem: View {
     let isSelected: Bool
     let isActive: Bool
     let animatedPreviewMode: GSAnimatedPreviewPlayback
+    var isMultiSelectMode: Bool = false
+    var isMultiSelected: Bool = false
 
     @State private var hovering = false
 
@@ -69,16 +71,29 @@ struct ExplorerItem: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(alignment: .topTrailing) {
-            if wallpaper.project.mirageBake != nil { WallpaperBakeBadge().padding(6).allowsHitTesting(false) }
+            if isMultiSelectMode {
+                MultiSelectCheckBadge(isChecked: isMultiSelected)
+                    .padding(7)
+                    .allowsHitTesting(false)
+            } else if wallpaper.project.mirageBake != nil {
+                WallpaperBakeBadge().padding(6).allowsHitTesting(false)
+            }
         }
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.accentColor,
-                              lineWidth: isSelected ? 3 : (hovering ? 1 : 0))
+                .strokeBorder(
+                    Color.accentColor,
+                    lineWidth: isMultiSelectMode
+                        ? (isMultiSelected ? 3 : (hovering ? 1 : 0))
+                        : (isSelected ? 3 : (hovering ? 1 : 0))
+                )
         )
+        .scaleEffect(isMultiSelectMode && isMultiSelected ? 0.97 : 1.0)
         .shadow(color: .black.opacity(hovering ? 0.25 : 0), radius: hovering ? 8 : 0, y: 2)
         .animation(.easeOut(duration: 0.15), value: hovering)
+        .animation(.spring(response: 0.22, dampingFraction: 0.8), value: isMultiSelected)
         .onTapGesture {
+            guard !isMultiSelectMode else { return }
             AppDelegate.shared.workshopViewModel.openInstalledWallpaper(wallpaper)
         }
         .onHover { hovering = $0 }

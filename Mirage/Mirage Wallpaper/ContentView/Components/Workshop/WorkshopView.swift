@@ -7,6 +7,8 @@
 import SwiftUI
 
 struct WorkshopView: View {
+    private static let gridCoordinateSpace = "workshopGrid"
+
     @Environment(GlobalSettingsViewModel.self) private var globalSettingsViewModel
     @Bindable var workshopViewModel: WorkshopViewModel
     @Bindable var viewModel: ContentViewModel
@@ -15,6 +17,8 @@ struct WorkshopView: View {
 
     @State private var isDownloadPopoverPresented = false
     @State private var showAPIKeyReminder = false
+    @State private var multiSelect = GridMultiSelectController()
+    @State private var frameTracker = GridFrameTracker()
 
     var body: some View {
         @Bindable var globalSettingsViewModel = globalSettingsViewModel
@@ -165,6 +169,11 @@ struct WorkshopView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
+                let orderedIDs = workshopViewModel.items.map(\.id)
+                let isMultiSelectActive = multiSelect.isActive
+                let selectedItems = isMultiSelectActive
+                    ? workshopViewModel.items.filter { multiSelect.selectedIDs.contains($0.id) }
+                    : []
                 ScrollViewReader { proxy in
                     ZStack(alignment: .bottom) {
                         ScrollView {
@@ -183,16 +192,25 @@ struct WorkshopView: View {
                                 ForEach(workshopViewModel.items) { item in
                                     WorkshopItemCard(
                                         item: item,
-
                                         isSelected: workshopViewModel.selectedItem?.id == item.id,
                                         isDownloaded: workshopViewModel.isInstalled(item.publishedFileId),
                                         presetNeedsDependency: workshopViewModel.presetNeedsDependency(item.publishedFileId),
                                         downloadTask: workshopViewModel.downloadTask(for: item.publishedFileId),
                                         isFavorite: workshopViewModel.isWorkshopFavorite(item.publishedFileId),
                                         isActive: isActive,
-                                        animatedPreviewMode: globalSettingsViewModel.animatedPreviewPlaybackMode
+                                        animatedPreviewMode: globalSettingsViewModel.animatedPreviewPlaybackMode,
+                                        isMultiSelectMode: isMultiSelectActive,
+                                        isMultiSelected: multiSelect.isSelected(item.id)
+                                    )
+                                    .background(
+                                        GridCellFrameReporter(
+                                            id: item.id,
+                                            coordinateSpace: Self.gridCoordinateSpace,
+                                            tracker: frameTracker
+                                        )
                                     )
                                     .onTapGesture {
+                                        guard !isMultiSelectActive else { return }
                                         workshopViewModel.selectWorkshopItem(item)
                                     }
                                     .contextMenu {
@@ -217,7 +235,16 @@ struct WorkshopView: View {
                                     }
                                 }
                             }
-                            .id(workshopViewModel.items.map(\.id))
+                            .coordinateSpace(name: Self.gridCoordinateSpace)
+                            .background(
+                                GridDragSelectAnchor(
+                                    controller: multiSelect,
+                                    tracker: frameTracker,
+                                    orderedIDs: orderedIDs,
+                                    isEnabled: isActive && !workshopViewModel.items.isEmpty
+                                )
+                            )
+                            .id(orderedIDs)
                             #if arch(arm64)
                             .padding(.trailing)
                             #endif
@@ -227,7 +254,9 @@ struct WorkshopView: View {
                                     .padding()
                             }
 
-                            if workshopViewModel.totalPages > 1 {
+                            if isMultiSelectActive {
+                                Color.clear.frame(height: 118)
+                            } else if workshopViewModel.totalPages > 1 {
                                 Color.clear.frame(height: 58)
                             }
                         }
@@ -235,7 +264,17 @@ struct WorkshopView: View {
                             WallpaperGridViewMenu(viewModel: viewModel)
                         }
 
-                        if workshopViewModel.totalPages > 1 {
+                        if isMultiSelectActive {
+                            WorkshopBatchDownloadBar(
+                                selectedItems: selectedItems,
+                                orderedIDs: orderedIDs,
+                                multiSelect: multiSelect,
+                                workshopViewModel: workshopViewModel
+                            )
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, 12)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                        } else if workshopViewModel.totalPages > 1 {
                             PageNavigator(
                                 currentPage: workshopViewModel.currentPage,
                                 pageCount: workshopViewModel.totalPages,
@@ -244,9 +283,19 @@ struct WorkshopView: View {
                             .padding(.bottom, 12)
                         }
                     }
+                    .animation(.spring(response: 0.28, dampingFraction: 0.85), value: isMultiSelectActive)
                     .onChange(of: workshopViewModel.currentPage) { _, _ in
+                        multiSelect.exit()
                         withAnimation(.easeOut(duration: 0.2)) {
                             proxy.scrollTo("workshopTop", anchor: .top)
+                        }
+                    }
+                    .onChange(of: orderedIDs) { _, newIDs in
+                        multiSelect.reconcile(validIDs: newIDs)
+                    }
+                    .onChange(of: isActive) { _, active in
+                        if !active {
+                            multiSelect.exit()
                         }
                     }
                 }

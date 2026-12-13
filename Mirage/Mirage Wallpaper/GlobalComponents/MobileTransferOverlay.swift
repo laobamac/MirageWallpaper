@@ -115,28 +115,42 @@ struct MobileTransferOverlay: View {
     }
 
     private func statusText(for job: MobileTransferProgressModel.Job) -> String {
+        let base: String
         switch job.phase {
         case .preparing:
-            return L("正在打包壁纸")
+            base = L("正在打包壁纸")
         case .converting:
-            return L("正在转换场景壁纸")
+            base = L("正在转换场景壁纸")
         case .waitingForDevice:
-            return L("正在连接移动设备")
+            base = L("正在连接移动设备")
         case .uploading:
-            return L("正在上传至移动设备")
+            base = L("正在上传至移动设备")
         case .receiving:
-            return L("正在接收原版壁纸")
+            base = L("正在接收原版壁纸")
         case .completed:
-            return L("已完成")
+            base = L("已完成")
         case .failed(let message):
             switch job.destination {
             case .device:
-                return L("传输失败：%@", message)
+                base = L("传输失败：%@", message)
             case .incoming:
-                return L("接收失败：%@", message)
+                base = L("接收失败：%@", message)
             case .file:
-                return L("导出失败：%@", message)
+                base = L("导出失败：%@", message)
             }
+        }
+        if isActive(job.phase), isOutbound(job.destination), model.queuedOutboundCount > 0 {
+            return base + L(" · 排队 +%d", model.queuedOutboundCount)
+        }
+        return base
+    }
+
+    private func isOutbound(_ destination: MobileTransferProgressModel.Destination) -> Bool {
+        switch destination {
+        case .device, .file:
+            return true
+        case .incoming:
+            return false
         }
     }
 

@@ -117,7 +117,13 @@ final class WallpaperBakeService: ObservableObject {
         var renderDuration: Double? = nil
     }
 
+    struct BatchRequest: Identifiable {
+        let id = UUID()
+        let wallpapers: [WEWallpaper]
+    }
+
     @Published var presentedWallpaper: WEWallpaper?
+    @Published var presentedBatch: BatchRequest?
     @Published var showsTasks = false
     @Published private(set) var jobs: [Job] = []
     private var pending: [Request] = []
@@ -164,20 +170,29 @@ final class WallpaperBakeService: ObservableObject {
     }
 
     func enqueue(_ wallpaper: WEWallpaper, settings: WallpaperBakeSettings) async {
-        guard settings.isValid, wallpaper.presentationIsValid else { return }
+        await enqueueBatch([wallpaper], settings: settings)
+    }
+
+    func enqueueBatch(_ wallpapers: [WEWallpaper], settings: WallpaperBakeSettings) async {
+        guard settings.isValid else { return }
+        let eligible = wallpapers.filter(\.supportsBake)
+        guard !eligible.isEmpty else { return }
         let model = AppDelegate.shared.wallpaperViewModel
-        await model.refreshScriptStorage(for: wallpaper)
-        let runtime = model.loadRuntime(for: wallpaper)
-        let properties = model.effectiveProperties(for: wallpaper, runtime: runtime)
-        let snapshot = model.renderSnapshots(for: wallpaper.id)[model.selectedDisplayKey.rawValue] ??
-            WallpaperRenderSnapshot(runtime: runtime, properties: properties,
-                scriptStorage: WallpaperRenderSnapshot.storedScriptStorage(for: wallpaper))
-        let id = UUID(), cancellation = WallpaperBakeCancellation()
-        jobs.append(Job(id: id, wallpaper: wallpaper, settings: settings, cancellation: cancellation))
-        pending.append(Request(id: id, title: L("%@ · 已烘焙", wallpaper.project.title), wallpaper: wallpaper, settings: settings, snapshot: snapshot,
-            volume: runtime.muted ? 0 : runtime.volume, destination: WallpaperLibrary.shared.importedDirectory,
-            cancellation: cancellation))
+        for wallpaper in eligible {
+            await model.refreshScriptStorage(for: wallpaper)
+            let runtime = model.loadRuntime(for: wallpaper)
+            let properties = model.effectiveProperties(for: wallpaper, runtime: runtime)
+            let snapshot = model.renderSnapshots(for: wallpaper.id)[model.selectedDisplayKey.rawValue] ??
+                WallpaperRenderSnapshot(runtime: runtime, properties: properties,
+                    scriptStorage: WallpaperRenderSnapshot.storedScriptStorage(for: wallpaper))
+            let id = UUID(), cancellation = WallpaperBakeCancellation()
+            jobs.append(Job(id: id, wallpaper: wallpaper, settings: settings, cancellation: cancellation))
+            pending.append(Request(id: id, title: L("%@ · 已烘焙", wallpaper.project.title), wallpaper: wallpaper, settings: settings, snapshot: snapshot,
+                volume: runtime.muted ? 0 : runtime.volume, destination: WallpaperLibrary.shared.importedDirectory,
+                cancellation: cancellation))
+        }
         presentedWallpaper = nil
+        presentedBatch = nil
         showsTasks = true
         startNext()
     }

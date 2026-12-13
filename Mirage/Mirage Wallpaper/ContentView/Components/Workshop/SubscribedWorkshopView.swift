@@ -7,6 +7,8 @@
 import SwiftUI
 
 struct SubscribedWorkshopView: View {
+    private static let gridCoordinateSpace = "subscribedWorkshopGrid"
+
     @Environment(GlobalSettingsViewModel.self) private var globalSettingsViewModel
     @Bindable var workshopViewModel: WorkshopViewModel
     @Bindable var viewModel: ContentViewModel
@@ -14,6 +16,8 @@ struct SubscribedWorkshopView: View {
     @ObservedObject private var steamService = SteamServiceManager.shared
     let isActive: Bool
 
+    @State private var multiSelect = GridMultiSelectController()
+    @State private var frameTracker = GridFrameTracker()
 
     var body: some View {
         @Bindable var globalSettingsViewModel = globalSettingsViewModel
@@ -320,7 +324,13 @@ struct SubscribedWorkshopView: View {
     }
 
     private var subscriptionGrid: some View {
-        ScrollViewReader { proxy in
+        let orderedIDs = workshopViewModel.subscriptionItems.map(\.id)
+        let isMultiSelectActive = multiSelect.isActive
+        let selectedItems = isMultiSelectActive
+            ? workshopViewModel.subscriptionItems.filter { multiSelect.selectedIDs.contains($0.id) }
+            : []
+
+        return ScrollViewReader { proxy in
             ZStack(alignment: .bottom) {
                 ScrollView {
                     Color.clear
@@ -338,16 +348,25 @@ struct SubscribedWorkshopView: View {
                         ForEach(workshopViewModel.subscriptionItems) { item in
                             WorkshopItemCard(
                                 item: item,
-
                                 isSelected: workshopViewModel.selectedItem?.id == item.id,
                                 isDownloaded: workshopViewModel.isInstalled(item.publishedFileId),
                                 presetNeedsDependency: workshopViewModel.presetNeedsDependency(item.publishedFileId),
                                 downloadTask: workshopViewModel.downloadTask(for: item.publishedFileId),
                                 isFavorite: workshopViewModel.isWorkshopFavorite(item.publishedFileId),
                                 isActive: isActive,
-                                animatedPreviewMode: globalSettingsViewModel.animatedPreviewPlaybackMode
+                                animatedPreviewMode: globalSettingsViewModel.animatedPreviewPlaybackMode,
+                                isMultiSelectMode: isMultiSelectActive,
+                                isMultiSelected: multiSelect.isSelected(item.id)
+                            )
+                            .background(
+                                GridCellFrameReporter(
+                                    id: item.id,
+                                    coordinateSpace: Self.gridCoordinateSpace,
+                                    tracker: frameTracker
+                                )
                             )
                             .onTapGesture {
+                                guard !isMultiSelectActive else { return }
                                 workshopViewModel.selectWorkshopItem(item)
                             }
                             .contextMenu {
@@ -359,18 +378,39 @@ struct SubscribedWorkshopView: View {
                             }
                         }
                     }
-                    .id(workshopViewModel.subscriptionItems.map(\.id))
+                    .coordinateSpace(name: Self.gridCoordinateSpace)
+                    .background(
+                        GridDragSelectAnchor(
+                            controller: multiSelect,
+                            tracker: frameTracker,
+                            orderedIDs: orderedIDs,
+                            isEnabled: isActive && !workshopViewModel.subscriptionItems.isEmpty
+                        )
+                    )
+                    .id(orderedIDs)
                     .padding(.vertical, 2)
                     #if arch(arm64)
                     .padding(.trailing)
                     #endif
 
-                    if workshopViewModel.subscriptionPageCount > 1 {
+                    if isMultiSelectActive {
+                        Color.clear.frame(height: 118)
+                    } else if workshopViewModel.subscriptionPageCount > 1 {
                         Color.clear.frame(height: 58)
                     }
                 }
 
-                if workshopViewModel.subscriptionPageCount > 1 {
+                if isMultiSelectActive {
+                    WorkshopBatchDownloadBar(
+                        selectedItems: selectedItems,
+                        orderedIDs: orderedIDs,
+                        multiSelect: multiSelect,
+                        workshopViewModel: workshopViewModel
+                    )
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 12)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                } else if workshopViewModel.subscriptionPageCount > 1 {
                     PageNavigator(
                         currentPage: workshopViewModel.subscriptionCurrentPage,
                         pageCount: workshopViewModel.subscriptionPageCount,
@@ -380,9 +420,19 @@ struct SubscribedWorkshopView: View {
                     .padding(.bottom, 12)
                 }
             }
+            .animation(.spring(response: 0.28, dampingFraction: 0.85), value: isMultiSelectActive)
             .onChange(of: workshopViewModel.subscriptionStartIndex) { _, _ in
+                multiSelect.exit()
                 withAnimation(.easeOut(duration: 0.2)) {
                     proxy.scrollTo("subscriptionsTop", anchor: .top)
+                }
+            }
+            .onChange(of: orderedIDs) { _, newIDs in
+                multiSelect.reconcile(validIDs: newIDs)
+            }
+            .onChange(of: isActive) { _, active in
+                if !active {
+                    multiSelect.exit()
                 }
             }
         }

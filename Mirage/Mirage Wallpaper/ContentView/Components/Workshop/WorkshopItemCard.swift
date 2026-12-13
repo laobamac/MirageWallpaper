@@ -18,6 +18,8 @@ struct WorkshopItemCard: View {
     var isFavorite: Bool = false
     var isActive: Bool = true
     var animatedPreviewMode: GSAnimatedPreviewPlayback = .hover
+    var isMultiSelectMode: Bool = false
+    var isMultiSelected: Bool = false
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -43,18 +45,31 @@ struct WorkshopItemCard: View {
             .allowsHitTesting(false)
         }
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(alignment: .topTrailing) {
+            if isMultiSelectMode {
+                MultiSelectCheckBadge(isChecked: isMultiSelected)
+                    .padding(8)
+                    .allowsHitTesting(false)
+            }
+        }
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(
-                    isSelected ? Color.accentColor : Color.white.opacity(isHovered ? 0.32 : 0.06),
-                    lineWidth: isSelected ? 2 : 1
+                    isMultiSelectMode
+                        ? (isMultiSelected ? Color.accentColor : Color.white.opacity(isHovered ? 0.32 : 0.06))
+                        : (isSelected ? Color.accentColor : Color.white.opacity(isHovered ? 0.32 : 0.06)),
+                    lineWidth: isMultiSelectMode
+                        ? (isMultiSelected ? 3 : 1)
+                        : (isSelected ? 2 : 1)
                 )
                 .allowsHitTesting(false)
         )
+        .scaleEffect(isMultiSelectMode && isMultiSelected ? 0.97 : 1.0)
         .shadow(color: .black.opacity(isHovered ? 0.30 : 0.12),
                 radius: isHovered ? 12 : 4, y: isHovered ? 6 : 2)
         .onHover { isHovered = $0 }
         .animation(.spring(response: 0.3, dampingFraction: 0.8), value: isHovered)
+        .animation(.spring(response: 0.22, dampingFraction: 0.8), value: isMultiSelected)
     }
 
     private var captionStrip: some View {
@@ -109,13 +124,17 @@ struct WorkshopItemCard: View {
                 HStack(alignment: .top, spacing: 6) {
                     leadingBadges
                     Spacer(minLength: 6)
-                    statusBadge
-                        .fixedSize(horizontal: true, vertical: false)
+                    if !isMultiSelectMode {
+                        statusBadge
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
                 }
                 VStack(alignment: .leading, spacing: 5) {
                     leadingBadges
-                    statusBadge
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if !isMultiSelectMode {
+                        statusBadge
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
             }
             Spacer(minLength: 0)

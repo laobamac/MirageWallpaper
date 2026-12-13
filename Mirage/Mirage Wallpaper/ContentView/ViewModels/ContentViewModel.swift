@@ -36,8 +36,27 @@ enum SceneMobileExportDestination {
 
 struct SceneMobileExportRequest: Identifiable {
     let id = UUID()
-    let wallpaper: WEWallpaper
+    let wallpapers: [WEWallpaper]
     let destination: SceneMobileExportDestination
+
+    var wallpaper: WEWallpaper {
+        wallpapers.first(where: { $0.kind == .scene }) ?? wallpapers[0]
+    }
+
+    var isBatch: Bool {
+        wallpapers.count > 1
+    }
+
+    init(wallpaper: WEWallpaper, destination: SceneMobileExportDestination) {
+        self.wallpapers = [wallpaper]
+        self.destination = destination
+    }
+
+    init?(wallpapers: [WEWallpaper], destination: SceneMobileExportDestination) {
+        guard !wallpapers.isEmpty else { return nil }
+        self.wallpapers = wallpapers
+        self.destination = destination
+    }
 }
 
 @Observable
@@ -199,25 +218,94 @@ class ContentViewModel: DropDelegate {
     var screenSaverFeedback: ScreenSaverFeedback?
 
     var pendingSceneMobileExport: SceneMobileExportRequest?
+    var pendingBatchSend: BatchSendRequest?
 
     func exportMobileMPKG(_ wallpaper: WEWallpaper, to outputURL: URL,
                           sceneOptions: SceneMobileExportOptions = .init()) {
-        let progressModel = MobileTransferProgressModel.shared
-        let progressID = progressModel.startExport(
-            wallpaperTitle: wallpaper.project.title,
-            initialPhase: wallpaper.kind == .scene ? .converting : .preparing
-        )
-        Task { @MainActor [weak self] in
-            do {
-                try await MobileWallpaperExportService.export(wallpaper, to: outputURL,
-                    options: sceneOptions, progressID: progressID)
-                progressModel.complete(id: progressID)
-            } catch {
-                progressModel.fail(id: progressID, message: error.localizedDescription)
-                self?.screenSaverFeedback = ScreenSaverFeedback(
-                    title: L("导出 .mpkg 失败"), message: error.localizedDescription)
+        let enqueueOnMain: @MainActor () -> Void = { [weak self] in
+            MobileTransferQueue.shared.enqueueFileExport(
+                wallpaper: wallpaper,
+                to: outputURL,
+                sceneOptions: sceneOptions,
+                contentViewModel: self
+            )
+        }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated(enqueueOnMain)
+        } else {
+            Task { @MainActor in enqueueOnMain() }
+        }
+    }
+
+    func exportMobileMPKGBatch(_ wallpapers: [WEWallpaper], toDirectory directory: URL,
+                               sceneOptions: SceneMobileExportOptions = .init()) {
+        let eligible = wallpapers.filter(\.supportsMobileMPKGExport)
+        guard !eligible.isEmpty else { return }
+        let enqueueOnMain: @MainActor () -> Void = { [weak self] in
+            var reservedNames = Set<String>()
+            let fm = FileManager.default
+            for wallpaper in eligible {
+                let outputURL = Self.uniqueExportURL(
+                    for: wallpaper,
+                    in: directory,
+                    reservedNames: &reservedNames,
+                    fileManager: fm
+                )
+                MobileTransferQueue.shared.enqueueFileExport(
+                    wallpaper: wallpaper,
+                    to: outputURL,
+                    sceneOptions: sceneOptions,
+                    contentViewModel: self
+                )
             }
         }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated(enqueueOnMain)
+        } else {
+            Task { @MainActor in enqueueOnMain() }
+        }
+    }
+
+    func presentBatchMobileMPKGSavePanel(for wallpapers: [WEWallpaper],
+                                         sceneOptions: SceneMobileExportOptions = .init()) {
+        let eligible = wallpapers.filter(\.supportsMobileMPKGExport)
+        guard !eligible.isEmpty else { return }
+        if eligible.count == 1, let single = eligible.first {
+            presentMobileMPKGSavePanel(for: single, sceneOptions: sceneOptions)
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = L("导出到此处")
+        panel.message = L("选择文件夹以批量导出 %d 个 .mpkg 文件", eligible.count)
+        panel.begin { [weak self] response in
+            guard response == .OK, let directory = panel.url else { return }
+            self?.exportMobileMPKGBatch(eligible, toDirectory: directory, sceneOptions: sceneOptions)
+        }
+    }
+
+    private static func uniqueExportURL(
+        for wallpaper: WEWallpaper,
+        in directory: URL,
+        reservedNames: inout Set<String>,
+        fileManager: FileManager
+    ) -> URL {
+        let suggested = MobileMPKGExporter.suggestedFilename(for: wallpaper)
+        let baseURL = URL(fileURLWithPath: suggested)
+        let ext = baseURL.pathExtension.isEmpty ? "mpkg" : baseURL.pathExtension
+        let stem = baseURL.deletingPathExtension().lastPathComponent
+        var candidate = "\(stem).\(ext)"
+        var suffix = 2
+        while reservedNames.contains(candidate.lowercased())
+            || fileManager.fileExists(atPath: directory.appending(path: candidate).path) {
+            candidate = "\(stem) (\(suffix)).\(ext)"
+            suffix += 1
+        }
+        reservedNames.insert(candidate.lowercased())
+        return directory.appending(path: candidate, directoryHint: .notDirectory)
     }
 
     func presentMobileMPKGSavePanel(for wallpaper: WEWallpaper,

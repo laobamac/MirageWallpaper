@@ -416,8 +416,16 @@ struct SceneMobileExportOptionsView: View {
 
     private var heading: String {
         switch request.destination {
-        case .device: return L("将“%@”发送至 Android", request.wallpaper.project.title)
-        case .file: return L("导出“%@”以在 Android 上使用", request.wallpaper.project.title)
+        case .device:
+            if request.isBatch {
+                return L("批量将 %d 张壁纸发送至 Android", request.wallpapers.count)
+            }
+            return L("将“%@”发送至 Android", request.wallpaper.project.title)
+        case .file:
+            if request.isBatch {
+                return L("批量导出 %d 张壁纸以在 Android 上使用", request.wallpapers.count)
+            }
+            return L("导出“%@”以在 Android 上使用", request.wallpaper.project.title)
         }
     }
 
