@@ -7,6 +7,24 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         <title>Mirage</title>
         <item>
             <title>1.1.6</title>
+            <pubDate>Sun, 13 Dec 2026 04:56:22 +0000</pubDate>
+            <link>https://github.com/laobamac/MirageWallpaper</link>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>601</sparkle:version>
+            <sparkle:shortVersionString>1.1.6</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.2</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="plain-text"><![CDATA[Commit: 7740e587b84fe4fea6e6ff79b4c9b7217db9fd50
+Channel: beta
+
+fix(lock-screen): restore dynamic wallpapers after sleep and preserve preview fallback
+
+
+]]></description>
+            <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-601-7740e587b84f-macOS-arm64.zip" length="110210099" type="application/octet-stream" sparkle:edSignature="2PjZa7MJrgXWVEV1/bvgJoE7tI9ZVAjGYGdg2UYL+THEe45vLme0AYEwTtoUy+QPci8YBroFA+t6tHhFzNYSAw=="/>
+        </item>
+        <item>
+            <title>1.1.6</title>
             <pubDate>Sun, 13 Dec 2026 04:18:05 +0000</pubDate>
             <link>https://github.com/laobamac/MirageWallpaper</link>
             <sparkle:channel>beta</sparkle:channel>
@@ -96,35 +114,6 @@ fix(scene): restore cursor-driven X-Ray effects
 
 ]]></description>
             <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-590-104b4857a8c1-macOS-arm64.zip" length="109716519" type="application/octet-stream" sparkle:edSignature="onmx3W84XniMU0N2L84oQ2RmC+zVUYN4da12E0qSddufqO1oEqRzHm/Rvz9bjwztfmAyGrRwJtJ3xiThuubnAg=="/>
-        </item>
-        <item>
-            <title>1.1.6</title>
-            <pubDate>Sat, 05 Dec 2026 10:46:09 +0000</pubDate>
-            <link>https://github.com/laobamac/MirageWallpaper</link>
-            <sparkle:channel>beta</sparkle:channel>
-            <sparkle:version>589</sparkle:version>
-            <sparkle:shortVersionString>1.1.6</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.2</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="plain-text"><![CDATA[Commit: fff38325c9f64709c6d54bbe20b81e25e8b4aced
-Channel: beta
-
-fix(renderer): compute effect texture projection matrices (#104)
-
-* fix(renderer): compute effect texture projection matrices
-
-- Compute g_EffectTextureProjectionMatrix and its 3x3 planar homography inverse in SceneUniformUpdater::UpdateUniforms while keeping identity for fullscreen effects
-- Track image effect fullscreen projection flag in SceneCompiler
-- Add RuntimeCompatibilityRegression tests for crop, fit, HitCenter, and tilted perspective unprojection
-
-* fix(renderer): derive effect projection from final mesh and logical size
-
-- Extract planar UV-to-local mapping from final composite meshes for cropped/dynamic text and aligned layers
-- Use unrounded logical geometry sizes for image effect projections while keeping RT pixel extents separate
-- Sync text effect projection metadata during reflow and harden homography inversion
-- Add adversarial unit edge cases and real-scene integration regression tests
-]]></description>
-            <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-589-fff38325c9f6-macOS-arm64.zip" length="109716666" type="application/octet-stream" sparkle:edSignature="95ey9uxsAPlWwPRRa7Vfy45m7eaqHo0OE3yCt90Ie4vICYXGCCjMLGMPwtaWHz3QJNDbU2q1mEF+ToUSLUgQBQ=="/>
         </item>
         <item>
             <title>1.1.6</title>
@@ -639,6 +628,6 @@ Builds use ad-hoc signing; macOS may require “Open Anyway” under System Sett
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: gHvG8Ntm7h+z1VYV5tzm/lltOF8lrAsyQ5lXwkB3JkHNkFaTZAsVNrUXDiXFNH9Na6nXPFEO0whOOaMIfoOyDA==
-length: 50787
+edSignature: Btqm1ofcOTB8+DL6Fdif7wgCtrjbe8c5JLbTvwQQBtiDgSbBzSJBpbi+N1/320l3kUHELRp6TTwjsBD7LnxvAA==
+length: 49957
 -->
