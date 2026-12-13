@@ -7,6 +7,24 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         <title>Mirage</title>
         <item>
             <title>1.1.6</title>
+            <pubDate>Sun, 13 Dec 2026 04:18:05 +0000</pubDate>
+            <link>https://github.com/laobamac/MirageWallpaper</link>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>600</sparkle:version>
+            <sparkle:shortVersionString>1.1.6</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.2</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="plain-text"><![CDATA[Commit: 69f640f1261bd546f1e4c3c44feb522691f9ee27
+Channel: beta
+
+fix(wallpaper): support Files records and migrate legacy backups
+
+
+]]></description>
+            <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-600-69f640f1261b-macOS-arm64.zip" length="110201248" type="application/octet-stream" sparkle:edSignature="lyVz+vGew0/COXq8qb7cyQb8pvhX6IeT3yzbSDHB3ezp7tW7lpM0aw5kXJDK3jcJPxcSXHlPHnCNiiTLEYb8Cw=="/>
+        </item>
+        <item>
+            <title>1.1.6</title>
             <pubDate>Sat, 12 Dec 2026 15:03:13 +0000</pubDate>
             <link>https://github.com/laobamac/MirageWallpaper</link>
             <sparkle:channel>beta</sparkle:channel>
@@ -107,24 +125,6 @@ fix(renderer): compute effect texture projection matrices (#104)
 - Add adversarial unit edge cases and real-scene integration regression tests
 ]]></description>
             <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-589-fff38325c9f6-macOS-arm64.zip" length="109716666" type="application/octet-stream" sparkle:edSignature="95ey9uxsAPlWwPRRa7Vfy45m7eaqHo0OE3yCt90Ie4vICYXGCCjMLGMPwtaWHz3QJNDbU2q1mEF+ToUSLUgQBQ=="/>
-        </item>
-        <item>
-            <title>1.1.6</title>
-            <pubDate>Sat, 05 Dec 2026 08:55:02 +0000</pubDate>
-            <link>https://github.com/laobamac/MirageWallpaper</link>
-            <sparkle:channel>beta</sparkle:channel>
-            <sparkle:version>588</sparkle:version>
-            <sparkle:shortVersionString>1.1.6</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.2</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="plain-text"><![CDATA[Commit: ee0edff27dc732f37e4734483c45c3e8783ec089
-Channel: beta
-
-fix(scene): restore default background copying for composite layers
-
-
-]]></description>
-            <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-588-ee0edff27dc7-macOS-arm64.zip" length="109697551" type="application/octet-stream" sparkle:edSignature="k3m/UQvNyyX+1szecoJLO/73R10uf04vHYLoNyYNN5r68+ssjhvZoPU/9yEwW92pI68tiNU1jqcwQK8x/VXhCg=="/>
         </item>
         <item>
             <title>1.1.6</title>
@@ -639,6 +639,6 @@ Builds use ad-hoc signing; macOS may require “Open Anyway” under System Sett
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: FTl/gggXkHfDcn/p86l3HpFx6Gd/BjQiDWfHRNoGLZkH36agIcZD5edvyG2h1qptJDEEShJ5cFNTb1snK+EECg==
-length: 50790
+edSignature: gHvG8Ntm7h+z1VYV5tzm/lltOF8lrAsyQ5lXwkB3JkHNkFaTZAsVNrUXDiXFNH9Na6nXPFEO0whOOaMIfoOyDA==
+length: 50787
 -->
