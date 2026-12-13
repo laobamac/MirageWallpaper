@@ -1550,3 +1550,10 @@
 "Steam 暂时无法提供编辑器所需的内容版本，请稍后重试或更新 Mirage。" = "Steam cannot provide the content version required by the editor right now. Try again later or update Mirage.";
 "请先在 Mirage 中信任此网页壁纸，再将它设为动态锁屏" = "Trust this web wallpaper in Mirage before using it as your dynamic lock screen.";
 "设为动态锁屏后，此网页壁纸将在以后锁屏时继续运行。" = "This web wallpaper will keep running on future lock screens once you set it.";
+"无法读取系统壁纸配置，已暂停壁纸覆盖" = "Cannot read the system wallpaper configuration; wallpaper override paused";
+"找不到可用的原壁纸备份，已暂停壁纸覆盖" = "No usable original wallpaper backup found; wallpaper override paused";
+"无法读取原壁纸的显示选项，已暂停壁纸覆盖" = "Cannot read the original wallpaper display options; wallpaper override paused";
+"系统壁纸格式不受支持或当前空间无法确定，已暂停壁纸覆盖" = "Unsupported system wallpaper format or current Space unavailable; wallpaper override paused";
+"系统壁纸读取结果不一致或图片不可用，已暂停壁纸覆盖" = "System wallpaper readings disagree or the image is unavailable; wallpaper override paused";
+"系统未确认原壁纸恢复结果" = "The system did not confirm restoration of the original wallpaper";
+"系统未确认壁纸覆盖结果" = "The system did not confirm the wallpaper override";

@@ -208,8 +208,9 @@ final class DesktopOverrideService {
                   isMirageGenerated(current),
                   !FileManager.default.fileExists(atPath: current.path) else { continue }
             let key = backupKey(for: displayID)
+            adoptLegacyOverride(for: displayID, key: key, current: current)
             if let backup = storedBackupRecords()[key], isUsablePicture(backup.url) {
-                setDesktopImage(backup.url, for: screen, options: backup.options.workspaceOptions)
+                setDesktopImage(backup.url, for: screen, options: backup.options?.workspaceOptions ?? [:])
             } else if let installed = storedInstalledOverrides()[key], isUsablePicture(installed) {
                 var pending = storedPendingOverrides()
                 pending[key] = installed
@@ -637,32 +638,46 @@ final class DesktopOverrideService {
     private func backUpUserPictureIfNeeded(on screen: NSScreen,
                                            displayID: CGDirectDisplayID, space: String?) -> Bool {
         guard let uuid = displayUUID(for: displayID),
-              let store = DesktopWallpaperStore.read() else { return false }
+              let store = DesktopWallpaperStore.read() else {
+            return failBackup(NSLocalizedString("无法读取系统壁纸配置，已暂停壁纸覆盖", comment: ""), forDisplay: displayID)
+        }
         let key = backupKey(for: displayID, space: space)
         let picture = store.picture(for: uuid, in: space)
         let currentURL = NSWorkspace.shared.desktopImageURL(for: screen)?.resolvingSymlinksInPath()
         if let picture, isMirageGenerated(picture.url) {
             adoptLegacyOverride(for: displayID, key: key, current: picture.url)
-            return storedOverrideDisplayKeys().contains(key)
-                && storedBackupRecords()[key].map { isUsablePicture($0.url) } == true
+            guard storedOverrideDisplayKeys().contains(key),
+                  storedBackupRecords()[key].map({ isUsablePicture($0.url) }) == true else {
+                return failBackup(NSLocalizedString("找不到可用的原壁纸备份，已暂停壁纸覆盖", comment: ""), forDisplay: displayID)
+            }
+            return true
         }
         let backup: DesktopWallpaperBackup
         if let picture, (currentURL == nil || currentURL == picture.url), isUsablePicture(picture.url) {
             guard let options = picture.options ?? (currentURL == picture.url
                 ? NSWorkspace.shared.desktopImageOptions(for: screen).map(DesktopWallpaperOptions.init) : nil)
-            else { return false }
+            else {
+                return failBackup(NSLocalizedString("无法读取原壁纸的显示选项，已暂停壁纸覆盖", comment: ""), forDisplay: displayID)
+            }
             backup = DesktopWallpaperBackup(url: picture.url, options: options,
                                             encodedOptions: picture.encodedOptions)
         } else if picture == nil, let currentURL, store.usesMirageExtension(for: uuid, in: space),
                   let fallback = disabledExtensionBackup(for: displayID, on: screen, currentURL: currentURL) {
             backup = fallback
         } else {
-            return false
+            return failBackup(picture == nil
+                ? NSLocalizedString("系统壁纸格式不受支持或当前空间无法确定，已暂停壁纸覆盖", comment: "")
+                : NSLocalizedString("系统壁纸读取结果不一致或图片不可用，已暂停壁纸覆盖", comment: ""), forDisplay: displayID)
         }
         var records = storedBackupRecords()
         records[key] = backup
         saveBackupRecords(records)
         return true
+    }
+
+    private func failBackup(_ reason: String, forDisplay displayID: CGDirectDisplayID) -> Bool {
+        NSLog("[Mirage] %@ (%u)", reason, displayID)
+        return false
     }
 
     private func disabledExtensionBackup(for displayID: CGDirectDisplayID, on screen: NSScreen,
@@ -679,17 +694,54 @@ final class DesktopOverrideService {
     }
 
     private func adoptLegacyOverride(for displayID: CGDirectDisplayID, key: String, current: URL) {
+        guard isMirageGenerated(current) else { return }
         let legacyKey = baseBackupKey(for: displayID)
+        let current = current.resolvingSymlinksInPath()
+        let installed = storedInstalledOverrides()[legacyKey]?.resolvingSymlinksInPath()
+        let pending = storedPendingOverrides()[legacyKey]?.resolvingSymlinksInPath()
+        let matchesLegacy = installed == current || pending == current
+        let canAdoptDisplayBackup = matchesLegacy
+            || (installed == nil && pending == nil && isGeneratedOverride(current))
         var backups = storedBackupRecords()
-        guard key != legacyKey, backups[key] == nil, let backup = backups[legacyKey],
-              storedInstalledOverrides()[legacyKey] == current || storedPendingOverrides()[legacyKey] == current
-        else { return }
-        backups[key] = backup
-        saveBackupRecords(backups)
+        if backups[key] == nil {
+            if key != legacyKey, canAdoptDisplayBackup,
+               let backup = backups[legacyKey], isUsablePicture(backup.url) {
+                backups[key] = backup
+            } else {
+                let legacy = storedLegacyBackups()
+                let candidates = [legacy[key], key != legacyKey && canAdoptDisplayBackup ? legacy[legacyKey] : nil]
+                guard isGeneratedOverride(current) || matchesLegacy,
+                      let url = candidates.compactMap({ $0 }).first(where: {
+                          !isMirageGenerated($0) && isUsablePicture($0)
+                      }) else { return }
+                backups[key] = DesktopWallpaperBackup(url: url.resolvingSymlinksInPath(),
+                                                       options: nil, encodedOptions: nil)
+            }
+            saveBackupRecords(backups)
+        }
+        guard let backup = backups[key], isUsablePicture(backup.url) else { return }
+        let wasRecovering = recoveryDisplayKeys.contains(legacyKey)
         var keys = storedOverrideDisplayKeys()
         keys.insert(key)
+        if key != legacyKey, canAdoptDisplayBackup {
+            var installed = storedInstalledOverrides()
+            var pending = storedPendingOverrides()
+            if installed[legacyKey]?.resolvingSymlinksInPath() == current {
+                installed.removeValue(forKey: legacyKey)
+                installed[key] = current
+                saveInstalledOverrides(installed)
+            }
+            if pending[legacyKey]?.resolvingSymlinksInPath() == current {
+                pending.removeValue(forKey: legacyKey)
+                savePendingOverrides(pending)
+            }
+            if installed[legacyKey] == nil, pending[legacyKey] == nil {
+                keys.remove(legacyKey)
+                recoveryDisplayKeys.remove(legacyKey)
+            }
+        }
         saveOverrideDisplayKeys(keys)
-        if recoveryDisplayKeys.contains(legacyKey) { recoveryDisplayKeys.insert(key) }
+        if wasRecovering { recoveryDisplayKeys.insert(key) }
     }
 
     func prepareForApplicationTermination(completion: @escaping () -> Void) {
@@ -747,7 +799,7 @@ final class DesktopOverrideService {
             }
             guard space == activeSpace(for: displayID) else { continue }
             targets[displayID] = RestoreTarget(key: key, space: space, backup: backup)
-            setDesktopImage(backup.url, for: screen, options: backup.options.workspaceOptions)
+            setDesktopImage(backup.url, for: screen, options: backup.options?.workspaceOptions ?? [:])
         }
         verifyRestoration(targets, generation: generation,
                           deadline: Date().addingTimeInterval(2), completion: completion)
@@ -764,12 +816,13 @@ final class DesktopOverrideService {
                     guard let uuid = self.displayUUID(for: displayID),
                           target.space == self.activeSpace(for: displayID),
                           store.matches(backup.url, for: uuid, in: target.space) else { continue }
-                    if backup.encodedOptions == nil || !store.matches(backup, for: uuid, in: target.space) {
+                    if let savedOptions = backup.options,
+                       backup.encodedOptions == nil || !store.matches(backup, for: uuid, in: target.space) {
                         guard let screen = self.screen(for: displayID),
                               NSWorkspace.shared.desktopImageURL(for: screen)?.resolvingSymlinksInPath()
                                 == backup.url.resolvingSymlinksInPath(),
                               let options = NSWorkspace.shared.desktopImageOptions(for: screen),
-                              backup.options.matches(options) else { continue }
+                              savedOptions.matches(options) else { continue }
                     }
                     self.finishRestoring(key: target.key)
                     remaining.removeValue(forKey: displayID)
@@ -779,6 +832,9 @@ final class DesktopOverrideService {
                 self.verifyRestoration(remaining, generation: generation,
                                        deadline: deadline, completion: completion)
                 return
+            }
+            for displayID in remaining.keys {
+                NSLog("[Mirage] %@ (%u)", NSLocalizedString("系统未确认原壁纸恢复结果", comment: ""), displayID)
             }
             self.isRestoring = false
             let outstanding = self.storedOverrideDisplayKeys()
@@ -837,10 +893,14 @@ final class DesktopOverrideService {
     private func saveBackupRecords(_ records: [String: DesktopWallpaperBackup]) {
         guard let data = try? JSONEncoder().encode(records) else { return }
         defaults.set(data, forKey: Key.verifiedBackups)
-        let legacy = defaults.data(forKey: Key.backups).flatMap {
-            try? JSONDecoder().decode([String: URL].self, from: $0)
-        } ?? [:]
+        let legacy = storedLegacyBackups()
         saveBackups(legacy.merging(records.mapValues(\.url)) { _, verified in verified })
+    }
+
+    private func storedLegacyBackups() -> [String: URL] {
+        guard let data = defaults.data(forKey: Key.backups),
+              let values = try? JSONDecoder().decode([String: URL].self, from: data) else { return [:] }
+        return values
     }
 
     private func baseBackupKey(for displayID: CGDirectDisplayID) -> String {
@@ -916,7 +976,7 @@ final class DesktopOverrideService {
 
     private func reconcileInstalledOverrides() {
         guard let store = DesktopWallpaperStore.read() else { return }
-        var values = storedInstalledOverrides()
+        var currentValues: [String: URL] = [:]
         for screen in NSScreen.screens {
             guard let displayID = displayID(for: screen),
                   let uuid = displayUUID(for: displayID),
@@ -924,8 +984,9 @@ final class DesktopOverrideService {
                   isGeneratedOverride(current), isUsablePicture(current) else { continue }
             let key = backupKey(for: displayID)
             adoptLegacyOverride(for: displayID, key: key, current: current)
-            values[key] = current
+            currentValues[key] = current
         }
+        let values = storedInstalledOverrides().merging(currentValues) { _, current in current }
         saveInstalledOverrides(values)
         var keys = storedOverrideDisplayKeys()
         keys.formUnion(values.keys)
@@ -1464,6 +1525,8 @@ final class DesktopOverrideService {
                 var installed = self.storedInstalledOverrides()
                 installed[key] = url
                 self.saveInstalledOverrides(installed)
+            } else {
+                NSLog("[Mirage] %@ (%u)", NSLocalizedString("系统未确认壁纸覆盖结果", comment: ""), displayID)
             }
             var pending = self.storedPendingOverrides()
             pending.removeValue(forKey: key)

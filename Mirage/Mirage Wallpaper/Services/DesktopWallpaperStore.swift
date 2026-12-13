@@ -42,7 +42,7 @@ struct DesktopWallpaperOptions: Codable {
 
 struct DesktopWallpaperBackup: Codable {
     let url: URL
-    let options: DesktopWallpaperOptions
+    let options: DesktopWallpaperOptions?
     let encodedOptions: Data?
 }
 
@@ -222,15 +222,39 @@ struct DesktopWallpaperStore {
     private static func picture(_ desktop: [String: Any]) -> Picture? {
         guard let choice = singleChoice(desktop),
               choice["Provider"] as? String == "com.apple.wallpaper.choice.image",
-              let data = choice["Configuration"] as? Data,
-              let configuration = try? PropertyListSerialization.propertyList(
-                from: data, format: nil) as? [String: Any],
-              configuration["type"] as? String == "imageFile",
-              let location = configuration["url"] as? [String: Any],
-              let relative = location["relative"] as? String,
-              let url = fileURL(relative) else { return nil }
+              let references = imageReferences(choice),
+              let url = references.picture else { return nil }
         let content = desktop["Content"] as? [String: Any]
         return Picture(url: url, encodedOptions: content?["EncodedOptionValues"] as? Data)
+    }
+
+    private static func imageReferences(_ choice: [String: Any]) -> (urls: Set<URL>, picture: URL?)? {
+        var urls: Set<URL> = []
+        var fileCount = 0
+        if let value = choice["Files"] {
+            guard let files = value as? [[String: Any]] else { return nil }
+            fileCount = files.count
+            for file in files {
+                guard let relative = file["relative"] as? String,
+                      let url = fileURL(relative) else { return nil }
+                urls.insert(url)
+            }
+        }
+        if let value = choice["Configuration"] {
+            guard let data = value as? Data,
+                  let configuration = try? PropertyListSerialization.propertyList(
+                    from: data, format: nil) as? [String: Any],
+                  configuration["type"] == nil || configuration["type"] as? String == "imageFile"
+            else { return nil }
+            if let value = configuration["url"] {
+                guard let location = value as? [String: Any],
+                      let relative = location["relative"] as? String,
+                      let url = fileURL(relative) else { return nil }
+                urls.insert(url)
+            }
+        }
+        guard !urls.isEmpty else { return nil }
+        return (urls, fileCount <= 1 && urls.count == 1 ? urls.first : nil)
     }
 
     private static func fileURL(_ value: String) -> URL? {
@@ -243,14 +267,9 @@ struct DesktopWallpaperStore {
                                           complete: inout Bool) {
         if let dictionary = value as? [String: Any] {
             if dictionary["Provider"] as? String == "com.apple.wallpaper.choice.image" {
-                guard let data = dictionary["Configuration"] as? Data,
-                      let configuration = try? PropertyListSerialization.propertyList(
-                        from: data, format: nil) as? [String: Any],
-                      configuration["type"] as? String == "imageFile",
-                      let location = configuration["url"] as? [String: Any],
-                      let relative = location["relative"] as? String,
-                      fileURL(relative) != nil
+                guard let references = imageReferences(dictionary)
                 else { complete = false; return }
+                urls.formUnion(references.urls)
             }
             for (key, nested) in dictionary where key != "EncodedOptionValues" {
                 collectReferences(nested, into: &urls, complete: &complete)
