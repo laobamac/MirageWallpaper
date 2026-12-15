@@ -1,0 +1,633 @@
+//
+//  GridMultiSelectSupport.swift
+//  Mirage Wallpaper
+//
+//  Created by dawalishi821 on 2026/12/13.
+//  Copyright © 2026 王孝慈. All rights reserved.
+//
+
+import AppKit
+import Observation
+import SwiftUI
+
+@MainActor
+@Observable
+final class GridMultiSelectController {
+    var isActive = false
+    var selectedIDs: Set<String> = []
+    var isDragSelecting = false
+
+    private var lastAnchorID: String?
+    private var dragSelectBaselineIDs: Set<String> = []
+    private var dragSelectTargetChecked = true
+    private var dragSelectAnchorIndex: Int?
+
+    var selectedCount: Int {
+        selectedIDs.count
+    }
+
+    func isSelected(_ id: String) -> Bool {
+        isActive && selectedIDs.contains(id)
+    }
+
+    func enter(selecting id: String) {
+        isActive = true
+        selectedIDs = [id]
+        lastAnchorID = id
+    }
+
+    func exit() {
+        guard isActive || !selectedIDs.isEmpty || isDragSelecting else { return }
+        isActive = false
+        selectedIDs.removeAll()
+        lastAnchorID = nil
+        isDragSelecting = false
+        dragSelectBaselineIDs.removeAll()
+        dragSelectAnchorIndex = nil
+    }
+
+    func toggle(_ id: String, orderedIDs: [String], modifiers: NSEvent.ModifierFlags = []) {
+        if modifiers.contains(.shift),
+           let anchorID = lastAnchorID,
+           let anchorIndex = orderedIDs.firstIndex(of: anchorID),
+           let targetIndex = orderedIDs.firstIndex(of: id) {
+            isActive = true
+            let lo = min(anchorIndex, targetIndex)
+            let hi = max(anchorIndex, targetIndex)
+            for idx in lo...hi {
+                selectedIDs.insert(orderedIDs[idx])
+            }
+            return
+        }
+
+        isActive = true
+        if selectedIDs.contains(id) {
+            selectedIDs.remove(id)
+            if selectedIDs.isEmpty {
+                exit()
+            }
+        } else {
+            selectedIDs.insert(id)
+            lastAnchorID = id
+        }
+    }
+
+    func selectAll(orderedIDs: [String]) {
+        guard !orderedIDs.isEmpty else { return }
+        isActive = true
+        selectedIDs = Set(orderedIDs)
+        if lastAnchorID == nil {
+            lastAnchorID = orderedIDs.first
+        }
+    }
+
+    func toggleSelectAll(orderedIDs: [String]) {
+        guard isActive, !orderedIDs.isEmpty else { return }
+        if selectedIDs.count >= orderedIDs.count {
+            exit()
+        } else {
+            selectedIDs = Set(orderedIDs)
+            if lastAnchorID == nil {
+                lastAnchorID = orderedIDs.first
+            }
+        }
+    }
+
+    func beginDragSelect(anchorIndex: Int, orderedIDs: [String], toggleAnchor: Bool) {
+        guard anchorIndex >= 0, anchorIndex < orderedIDs.count else { return }
+        isActive = true
+        isDragSelecting = true
+        dragSelectAnchorIndex = anchorIndex
+        dragSelectBaselineIDs = selectedIDs
+        let anchorID = orderedIDs[anchorIndex]
+        lastAnchorID = anchorID
+        if toggleAnchor {
+            dragSelectTargetChecked = !selectedIDs.contains(anchorID)
+            applyDragSelectRange(anchorIndex: anchorIndex, currentIndex: anchorIndex, orderedIDs: orderedIDs)
+        } else {
+            dragSelectTargetChecked = selectedIDs.contains(anchorID)
+        }
+    }
+
+    func updateDragSelect(currentIndex: Int, orderedIDs: [String]) {
+        guard isDragSelecting,
+              let anchorIndex = dragSelectAnchorIndex,
+              !orderedIDs.isEmpty else { return }
+        applyDragSelectRange(anchorIndex: anchorIndex, currentIndex: currentIndex, orderedIDs: orderedIDs)
+    }
+
+    func finishDragSelect() {
+        isDragSelecting = false
+        dragSelectBaselineIDs.removeAll()
+        dragSelectAnchorIndex = nil
+        if isActive && selectedIDs.isEmpty {
+            exit()
+        }
+    }
+
+    func reconcile(validIDs: [String]) {
+        guard isActive else { return }
+        let valid = Set(validIDs)
+        let filtered = selectedIDs.intersection(valid)
+        if filtered != selectedIDs {
+            selectedIDs = filtered
+        }
+        if selectedIDs.isEmpty && !isDragSelecting {
+            exit()
+        }
+    }
+
+    private func applyDragSelectRange(anchorIndex: Int, currentIndex: Int, orderedIDs: [String]) {
+        let clampedCurrent = max(0, min(orderedIDs.count - 1, currentIndex))
+        let lo = max(0, min(anchorIndex, clampedCurrent))
+        let hi = min(orderedIDs.count - 1, max(anchorIndex, clampedCurrent))
+        var next = dragSelectBaselineIDs
+        for idx in lo...hi {
+            let id = orderedIDs[idx]
+            if dragSelectTargetChecked {
+                next.insert(id)
+            } else {
+                next.remove(id)
+            }
+        }
+        if next != selectedIDs {
+            selectedIDs = next
+        }
+    }
+}
+
+@MainActor
+final class GridFrameTracker {
+    private var frames: [String: CGRect] = [:]
+
+    func update(id: String, frame: CGRect) {
+        guard frame.width > 0, frame.height > 0 else { return }
+        frames[id] = frame
+    }
+
+    func remove(id: String) {
+        frames.removeValue(forKey: id)
+    }
+
+    func prune(keeping validIDs: Set<String>) {
+        if frames.count > validIDs.count + 32 {
+            frames = frames.filter { validIDs.contains($0.key) }
+        }
+    }
+
+    func hitTestExact(point: CGPoint, orderedIDs: [String]) -> Int? {
+        for (index, id) in orderedIDs.enumerated() {
+            if let rect = frames[id], rect.contains(point) {
+                return index
+            }
+        }
+        return nil
+    }
+
+    func hitTestClamped(point: CGPoint, orderedIDs: [String]) -> Int? {
+        if let exact = hitTestExact(point: point, orderedIDs: orderedIDs) {
+            return exact
+        }
+        var bestIndex: Int?
+        var bestDistance = CGFloat.greatestFiniteMagnitude
+        for (index, id) in orderedIDs.enumerated() {
+            guard let rect = frames[id] else { continue }
+            let dx = max(rect.minX - point.x, 0, point.x - rect.maxX)
+            let dy = max(rect.minY - point.y, 0, point.y - rect.maxY)
+            let dist = dx * dx + (dy * 1.4) * (dy * 1.4)
+            if dist < bestDistance {
+                bestDistance = dist
+                bestIndex = index
+            }
+        }
+        return bestIndex
+    }
+}
+
+struct GridCellFrameReporter: View {
+    let id: String
+    let coordinateSpace: String
+    let tracker: GridFrameTracker
+
+    var body: some View {
+        GeometryReader { proxy in
+            let frame = proxy.frame(in: .named(coordinateSpace))
+            Color.clear
+                .onAppear {
+                    tracker.update(id: id, frame: frame)
+                }
+                .onChange(of: frame) { _, newFrame in
+                    tracker.update(id: id, frame: newFrame)
+                }
+                .onDisappear {
+                    tracker.remove(id: id)
+                }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+struct GridDragSelectAnchor: NSViewRepresentable {
+    let controller: GridMultiSelectController
+    let tracker: GridFrameTracker
+    let orderedIDs: [String]
+    let isEnabled: Bool
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(controller: controller, tracker: tracker)
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        view.translatesAutoresizingMaskIntoConstraints = false
+        context.coordinator.attach(to: view)
+        context.coordinator.orderedIDs = orderedIDs
+        context.coordinator.isEnabled = isEnabled
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.attach(to: nsView)
+        context.coordinator.orderedIDs = orderedIDs
+        context.coordinator.isEnabled = isEnabled
+        tracker.prune(keeping: Set(orderedIDs))
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.teardown()
+    }
+
+    @MainActor
+    final class Coordinator {
+        private enum KeyCode {
+            static let a: UInt16 = 0
+            static let escape: UInt16 = 53
+        }
+
+        private static let relevantModifiers: NSEvent.ModifierFlags = [.command, .shift, .option, .control]
+        private static let longPressDelay: TimeInterval = 0.32
+        private static let dragStartThreshold: CGFloat = 8
+        private static let armedDragThreshold: CGFloat = 6
+        private static let autoScrollEdge: CGFloat = 52
+        private static let autoScrollMaxStep: CGFloat = 14
+
+        private let controller: GridMultiSelectController
+        private let tracker: GridFrameTracker
+        private weak var anchorView: NSView?
+
+        var orderedIDs: [String] = []
+        var isEnabled = false {
+            didSet {
+                if !isEnabled {
+                    cancelInteractionState()
+                }
+            }
+        }
+
+        private var eventMonitor: Any?
+        private var longPressTimer: Timer?
+        private var autoScrollTimer: Timer?
+
+        private var pendingLongPressIndex: Int?
+        private var downItemIndex: Int?
+        private var downWindowPoint: CGPoint = .zero
+        private var lastWindowPoint: CGPoint = .zero
+        private var longPressTriggered = false
+        private var armedDragSelectAfterLongPress = false
+        private var mouseDownInMultiSelect = false
+        private var didStartDragSelect = false
+        private var suppressNextMouseUp = false
+
+        init(controller: GridMultiSelectController, tracker: GridFrameTracker) {
+            self.controller = controller
+            self.tracker = tracker
+        }
+
+        func attach(to view: NSView) {
+            anchorView = view
+            installMonitorIfNeeded()
+        }
+
+        func teardown() {
+            cancelInteractionState()
+            if let eventMonitor {
+                NSEvent.removeMonitor(eventMonitor)
+                self.eventMonitor = nil
+            }
+        }
+
+        private func installMonitorIfNeeded() {
+            guard eventMonitor == nil else { return }
+            let mask: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .keyDown]
+            eventMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+                guard let self else { return event }
+                nonisolated(unsafe) let unsafeEvent = event
+                let consumed = MainActor.assumeIsolated {
+                    self.handle(unsafeEvent)
+                }
+                return consumed ? nil : event
+            }
+        }
+
+        private func cancelInteractionState() {
+            longPressTimer?.invalidate()
+            longPressTimer = nil
+            autoScrollTimer?.invalidate()
+            autoScrollTimer = nil
+            if didStartDragSelect {
+                controller.finishDragSelect()
+            }
+            pendingLongPressIndex = nil
+            downItemIndex = nil
+            longPressTriggered = false
+            armedDragSelectAfterLongPress = false
+            mouseDownInMultiSelect = false
+            didStartDragSelect = false
+            suppressNextMouseUp = false
+        }
+
+        /// Returns `true` when the event is consumed and should not propagate further.
+        private func handle(_ event: NSEvent) -> Bool {
+            guard isEnabled,
+                  let anchorView,
+                  let window = anchorView.window,
+                  event.window === window,
+                  window.isKeyWindow,
+                  window.attachedSheet == nil,
+                  !anchorView.isHiddenOrHasHiddenAncestor else {
+                if event.type == .leftMouseUp {
+                    cancelInteractionState()
+                }
+                return false
+            }
+
+            switch event.type {
+            case .leftMouseDown:
+                return handleMouseDown(event, anchorView: anchorView, window: window)
+            case .leftMouseDragged:
+                return handleMouseDragged(event, anchorView: anchorView)
+            case .leftMouseUp:
+                return handleMouseUp()
+            case .keyDown:
+                return handleKeyDown(event, window: window)
+            default:
+                return false
+            }
+        }
+
+        private func handleMouseDown(_ event: NSEvent, anchorView: NSView, window: NSWindow) -> Bool {
+            cancelInteractionState()
+            guard event.clickCount == 1,
+                  !orderedIDs.isEmpty,
+                  let scrollView = anchorView.enclosingScrollView,
+                  let contentView = window.contentView,
+                  let hitView = contentView.hitTest(event.locationInWindow),
+                  hitView.isDescendant(of: scrollView.contentView) else {
+                return false
+            }
+
+            let point = swiftUIPoint(fromWindowPoint: event.locationInWindow, in: anchorView)
+            guard let index = tracker.hitTestExact(point: point, orderedIDs: orderedIDs) else {
+                return false
+            }
+
+            let modifiers = event.modifierFlags.intersection(Self.relevantModifiers)
+            downWindowPoint = event.locationInWindow
+            lastWindowPoint = event.locationInWindow
+            downItemIndex = index
+
+            if modifiers == .command {
+                controller.toggle(orderedIDs[index], orderedIDs: orderedIDs, modifiers: modifiers)
+                suppressNextMouseUp = true
+                return true
+            }
+
+            if modifiers == .shift, controller.isActive {
+                controller.toggle(orderedIDs[index], orderedIDs: orderedIDs, modifiers: modifiers)
+                suppressNextMouseUp = true
+                return true
+            }
+
+            guard modifiers.isEmpty else {
+                return false
+            }
+
+            if controller.isActive {
+                mouseDownInMultiSelect = true
+                return true
+            }
+
+            // Normal mode: arm a 0.32s long-press while letting short clicks pass through untouched.
+            pendingLongPressIndex = index
+            longPressTimer = Timer.scheduledTimer(withTimeInterval: Self.longPressDelay, repeats: false) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.fireLongPress()
+                }
+            }
+            return false
+        }
+
+        private func fireLongPress() {
+            longPressTimer = nil
+            guard isEnabled,
+                  let index = pendingLongPressIndex,
+                  index >= 0,
+                  index < orderedIDs.count else { return }
+            pendingLongPressIndex = nil
+            longPressTriggered = true
+            armedDragSelectAfterLongPress = true
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+            controller.enter(selecting: orderedIDs[index])
+        }
+
+        private func handleMouseDragged(_ event: NSEvent, anchorView: NSView) -> Bool {
+            lastWindowPoint = event.locationInWindow
+            let distance = hypot(
+                event.locationInWindow.x - downWindowPoint.x,
+                event.locationInWindow.y - downWindowPoint.y
+            )
+
+            if pendingLongPressIndex != nil && !longPressTriggered {
+                if distance > Self.dragStartThreshold {
+                    longPressTimer?.invalidate()
+                    longPressTimer = nil
+                    pendingLongPressIndex = nil
+                }
+                return false
+            }
+
+            if armedDragSelectAfterLongPress {
+                if distance >= Self.armedDragThreshold, let anchorIndex = downItemIndex {
+                    armedDragSelectAfterLongPress = false
+                    didStartDragSelect = true
+                    controller.beginDragSelect(anchorIndex: anchorIndex, orderedIDs: orderedIDs, toggleAnchor: false)
+                    updateDragSelect(atWindowPoint: event.locationInWindow, in: anchorView)
+                    startAutoScrollIfNeeded()
+                }
+                return true
+            }
+
+            if mouseDownInMultiSelect {
+                if !didStartDragSelect, distance >= Self.dragStartThreshold, let anchorIndex = downItemIndex {
+                    didStartDragSelect = true
+                    controller.beginDragSelect(anchorIndex: anchorIndex, orderedIDs: orderedIDs, toggleAnchor: true)
+                    startAutoScrollIfNeeded()
+                }
+                if didStartDragSelect {
+                    updateDragSelect(atWindowPoint: event.locationInWindow, in: anchorView)
+                }
+                return true
+            }
+
+            if didStartDragSelect {
+                updateDragSelect(atWindowPoint: event.locationInWindow, in: anchorView)
+                return true
+            }
+
+            return false
+        }
+
+        private func handleMouseUp() -> Bool {
+            longPressTimer?.invalidate()
+            longPressTimer = nil
+            autoScrollTimer?.invalidate()
+            autoScrollTimer = nil
+
+            let wasDragSelecting = didStartDragSelect
+            let wasLongPress = longPressTriggered
+            let wasMultiSelectTap = mouseDownInMultiSelect && !didStartDragSelect
+            let shouldSuppress = suppressNextMouseUp
+            let tapIndex = downItemIndex
+
+            pendingLongPressIndex = nil
+            downItemIndex = nil
+            longPressTriggered = false
+            armedDragSelectAfterLongPress = false
+            mouseDownInMultiSelect = false
+            didStartDragSelect = false
+            suppressNextMouseUp = false
+
+            if wasDragSelecting {
+                controller.finishDragSelect()
+                return !wasLongPress
+            }
+            if wasMultiSelectTap, let tapIndex, tapIndex >= 0, tapIndex < orderedIDs.count {
+                controller.toggle(orderedIDs[tapIndex], orderedIDs: orderedIDs)
+                return true
+            }
+            return shouldSuppress
+        }
+
+        private func handleKeyDown(_ event: NSEvent, window: NSWindow) -> Bool {
+            let modifiers = event.modifierFlags.intersection(Self.relevantModifiers)
+            if event.keyCode == KeyCode.escape, modifiers.isEmpty, controller.isActive {
+                controller.exit()
+                return true
+            }
+            if event.keyCode == KeyCode.a,
+               modifiers == .command,
+               canHandleSelectAll(in: window),
+               !orderedIDs.isEmpty {
+                controller.selectAll(orderedIDs: orderedIDs)
+                return true
+            }
+            return false
+        }
+
+        private func canHandleSelectAll(in window: NSWindow) -> Bool {
+            guard !(window.firstResponder is NSTextView) else { return false }
+            if controller.isActive { return true }
+            guard let anchorView, let scrollView = anchorView.enclosingScrollView else { return false }
+            if let responderView = window.firstResponder as? NSView {
+                if responderView.isDescendant(of: scrollView) || responderView === window.contentView {
+                    return true
+                }
+                return false
+            }
+            return window.firstResponder === window || window.firstResponder == nil
+        }
+
+        private func updateDragSelect(atWindowPoint windowPoint: CGPoint, in anchorView: NSView) {
+            let point = swiftUIPoint(fromWindowPoint: windowPoint, in: anchorView)
+            if let hitIndex = tracker.hitTestClamped(point: point, orderedIDs: orderedIDs) {
+                controller.updateDragSelect(currentIndex: hitIndex, orderedIDs: orderedIDs)
+            }
+        }
+
+        private func startAutoScrollIfNeeded() {
+            guard autoScrollTimer == nil else { return }
+            autoScrollTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.autoScrollTick()
+                }
+            }
+        }
+
+        private func autoScrollTick() {
+            guard didStartDragSelect,
+                  let anchorView,
+                  let scrollView = anchorView.enclosingScrollView,
+                  let documentView = scrollView.documentView else {
+                autoScrollTimer?.invalidate()
+                autoScrollTimer = nil
+                return
+            }
+
+            let clipView = scrollView.contentView
+            let visibleRect = clipView.bounds
+            let pointInClip = clipView.convert(lastWindowPoint, from: nil)
+            let localY = pointInClip.y - visibleRect.minY
+            let height = visibleRect.height
+            guard height > Self.autoScrollEdge * 2 else { return }
+
+            let isFlipped = clipView.isFlipped
+            var deltaY: CGFloat = 0
+            if localY < Self.autoScrollEdge {
+                let ratio = min(1, max(0, (Self.autoScrollEdge - localY) / Self.autoScrollEdge))
+                deltaY = (isFlipped ? -1 : 1) * (2 + Self.autoScrollMaxStep * ratio)
+            } else if localY > height - Self.autoScrollEdge {
+                let ratio = min(1, max(0, (localY - (height - Self.autoScrollEdge)) / Self.autoScrollEdge))
+                deltaY = (isFlipped ? 1 : -1) * (2 + Self.autoScrollMaxStep * ratio)
+            }
+
+            guard deltaY != 0 else { return }
+            let minOriginY = documentView.bounds.minY
+            let maxOriginY = max(minOriginY, documentView.bounds.maxY - visibleRect.height)
+            let nextOriginY = min(max(minOriginY, visibleRect.origin.y + deltaY), maxOriginY)
+            guard abs(nextOriginY - visibleRect.origin.y) > 0.25 else { return }
+
+            clipView.scroll(to: CGPoint(x: visibleRect.origin.x, y: nextOriginY))
+            scrollView.reflectScrolledClipView(clipView)
+            updateDragSelect(atWindowPoint: lastWindowPoint, in: anchorView)
+        }
+
+        private func swiftUIPoint(fromWindowPoint windowPoint: CGPoint, in view: NSView) -> CGPoint {
+            let local = view.convert(windowPoint, from: nil)
+            return view.isFlipped
+                ? local
+                : CGPoint(x: local.x, y: view.bounds.height - local.y)
+        }
+    }
+}
+
+struct MultiSelectCheckBadge: View {
+    let isChecked: Bool
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(isChecked ? Color.accentColor : Color.black.opacity(0.35))
+            Circle()
+                .strokeBorder(Color.white.opacity(isChecked ? 0.95 : 0.85), lineWidth: 1.75)
+            if isChecked {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white)
+                    .transition(.scale.combined(with: .opacity))
+            }
+        }
+        .frame(width: 22, height: 22)
+        .shadow(color: .black.opacity(0.3), radius: 3, y: 1)
+        .animation(.spring(response: 0.2, dampingFraction: 0.78), value: isChecked)
+    }
+}

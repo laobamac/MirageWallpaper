@@ -70,6 +70,7 @@ enum SceneMobileMPKGExporter {
         options: SceneMobileExportOptions = .init(),
         snapshot: WallpaperRenderSnapshot? = nil,
         propertyOverridesJSON: String? = nil,
+        cancellation: MobileTransferQueue.CancellationFlag? = nil,
         progress: ((Double) -> Void)? = nil
     ) throws {
         guard wallpaper.isValid, wallpaper.kind == .scene else {
@@ -77,8 +78,15 @@ enum SceneMobileMPKGExporter {
         }
         if let preRendered = options.preRendered {
             guard let snapshot else { throw SceneMobileExportError.invalidProject }
-            try WallpaperBakeService.exportMobile(wallpaper, to: outputURL, options: preRendered,
-                                                  snapshot: snapshot, progress: progress)
+            let bakeCancellation = cancellation?.bakeCancellation ?? WallpaperBakeCancellation()
+            try WallpaperBakeService.exportMobile(
+                wallpaper,
+                to: outputURL,
+                options: preRendered,
+                snapshot: snapshot,
+                cancellation: bakeCancellation,
+                progress: progress
+            )
             return
         }
 
@@ -110,6 +118,7 @@ enum SceneMobileMPKGExporter {
             }
         }
 
+        let rawCancelPointer = cancellation?.rawFlagPointer
         let status: Int32 = withCStringArray(overlayPaths) { overlayPtrs, overlayCount in
             wallpaperDirPath.withCString { wpCStr in
                 renderDirPath.withCString { renderCStr in
@@ -130,7 +139,7 @@ enum SceneMobileMPKGExporter {
                                     0,
                                     progressCallback,
                                     progressContext,
-                                    nil,
+                                    rawCancelPointer,
                                     &detailInt,
                                     &errorDetailPtr
                                 )
@@ -141,6 +150,7 @@ enum SceneMobileMPKGExporter {
             }
         }
         _ = progressBox
+        _ = cancellation
 
         guard status == statusOK else {
             let detail = errorDetailPtr.map { String(cString: $0) } ?? ""

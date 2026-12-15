@@ -38,6 +38,7 @@ enum MobilePackageArchive {
         entries: [Entry],
         version: String,
         to outputURL: URL,
+        isCancelled: (() -> Bool)? = nil,
         progress: ((UInt64, UInt64) -> Void)? = nil
     ) throws {
         guard !entries.isEmpty, entries.count <= 100_000,
@@ -102,6 +103,7 @@ enum MobilePackageArchive {
             }
             progress?(0, payloadSize)
             for item in table {
+                if isCancelled?() == true { throw CancellationError() }
                 switch item.entry.source {
                 case .data(let data):
                     try output.write(contentsOf: data)
@@ -113,6 +115,7 @@ enum MobilePackageArchive {
                     try input.seek(toOffset: offset)
                     var remaining = size
                     while remaining > 0 {
+                        if isCancelled?() == true { throw CancellationError() }
                         let data = try input.read(upToCount: Int(min(remaining, 1024 * 1024))) ?? Data()
                         guard !data.isEmpty else {
                             throw MobileMPKGExportError.cannotReadSource(item.entry.name)
@@ -124,6 +127,7 @@ enum MobilePackageArchive {
                     }
                 }
             }
+            if isCancelled?() == true { throw CancellationError() }
             try output.synchronize()
             try output.close()
         } catch {

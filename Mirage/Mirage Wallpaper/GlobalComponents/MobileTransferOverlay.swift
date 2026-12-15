@@ -10,6 +10,7 @@
 import SwiftUI
 
 struct MobileTransferOverlay: View {
+    var bottomInset: CGFloat = 22
     @ObservedObject private var model = MobileTransferProgressModel.shared
     @ObservedObject private var localization = MirageLocalization.shared
 
@@ -21,9 +22,10 @@ struct MobileTransferOverlay: View {
                         .transition(.opacity)
                 }
             }
-            .padding(.bottom, 22)
+            .padding(.bottom, bottomInset)
             .transition(.opacity)
             .animation(.easeOut(duration: 0.35), value: model.jobs.map(\.id))
+            .animation(.spring(response: 0.28, dampingFraction: 0.85), value: bottomInset)
             .environment(\.locale, localization.locale)
         }
     }
@@ -65,6 +67,20 @@ struct MobileTransferOverlay: View {
 
             HStack(spacing: 4) {
                 if isActive(job.phase) && model.canCancel(id: job.id) {
+                    if isOutbound(job.destination) && model.queuedOutboundCount > 0 {
+                        Button {
+                            MobileTransferQueue.shared.cancelAllOutbound(activeJobID: job.id)
+                        } label: {
+                            Image(systemName: "trash.circle")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 24, height: 24)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help(L("取消全部排队任务"))
+                    }
+
                     Button {
                         model.cancel(id: job.id)
                     } label: {
@@ -115,28 +131,42 @@ struct MobileTransferOverlay: View {
     }
 
     private func statusText(for job: MobileTransferProgressModel.Job) -> String {
+        let base: String
         switch job.phase {
         case .preparing:
-            return L("正在打包壁纸")
+            base = L("正在打包壁纸")
         case .converting:
-            return L("正在转换场景壁纸")
+            base = L("正在转换场景壁纸")
         case .waitingForDevice:
-            return L("正在连接移动设备")
+            base = L("正在连接移动设备")
         case .uploading:
-            return L("正在上传至移动设备")
+            base = L("正在上传至移动设备")
         case .receiving:
-            return L("正在接收原版壁纸")
+            base = L("正在接收原版壁纸")
         case .completed:
-            return L("已完成")
+            base = L("已完成")
         case .failed(let message):
             switch job.destination {
             case .device:
-                return L("传输失败：%@", message)
+                base = L("传输失败：%@", message)
             case .incoming:
-                return L("接收失败：%@", message)
+                base = L("接收失败：%@", message)
             case .file:
-                return L("导出失败：%@", message)
+                base = L("导出失败：%@", message)
             }
+        }
+        if isActive(job.phase), isOutbound(job.destination), model.queuedOutboundCount > 0 {
+            return base + L(" · 排队 +%d", model.queuedOutboundCount)
+        }
+        return base
+    }
+
+    private func isOutbound(_ destination: MobileTransferProgressModel.Destination) -> Bool {
+        switch destination {
+        case .device, .file:
+            return true
+        case .incoming:
+            return false
         }
     }
 

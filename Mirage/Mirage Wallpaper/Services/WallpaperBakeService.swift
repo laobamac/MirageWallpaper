@@ -117,7 +117,13 @@ final class WallpaperBakeService: ObservableObject {
         var renderDuration: Double? = nil
     }
 
+    struct BatchRequest: Identifiable {
+        let id = UUID()
+        let wallpapers: [WEWallpaper]
+    }
+
     @Published var presentedWallpaper: WEWallpaper?
+    @Published var presentedBatch: BatchRequest?
     @Published var showsTasks = false
     @Published private(set) var jobs: [Job] = []
     private var pending: [Request] = []
@@ -135,7 +141,9 @@ final class WallpaperBakeService: ObservableObject {
 
     nonisolated static func exportMobile(_ wallpaper: WEWallpaper, to output: URL,
         options: SceneMobileExportOptions.PreRendered, snapshot: WallpaperRenderSnapshot,
+        cancellation: WallpaperBakeCancellation = WallpaperBakeCancellation(),
         progress: ((Double) -> Void)?) throws {
+        if cancellation.isCancelled { throw CancellationError() }
         let resolution = try options.outputResolution(source: SceneMobileMPKGExporter.sourceResolution(wallpaper))
         var settings = WallpaperBakeSettings()
         settings.width = resolution.width; settings.height = resolution.height
@@ -151,33 +159,53 @@ final class WallpaperBakeService: ObservableObject {
         defer { try? FileManager.default.removeItem(at: root) }
         let request = Request(id: UUID(), title: wallpaper.project.title, wallpaper: wallpaper,
             settings: settings, snapshot: snapshot, volume: 0, destination: root,
-            cancellation: WallpaperBakeCancellation(), renderDuration: duration)
+            cancellation: cancellation, renderDuration: duration)
         progress?(0)
-        let baked = try run(request) { state, value, _ in
-            if state == "progress", let fraction = value?.fraction { progress?(fraction * 0.9) }
+        let baked: URL
+        do {
+            baked = try run(request) { state, value, _ in
+                if state == "progress", let fraction = value?.fraction { progress?(fraction * 0.9) }
+            }
+        } catch {
+            if cancellation.isCancelled { throw CancellationError() }
+            throw error
         }
+        if cancellation.isCancelled { throw CancellationError() }
         let project = try JSONDecoder().decode(WEProject.self, from: Data(contentsOf: baked.appending(path: "project.json")))
-        try MobileMPKGExporter.export(WEWallpaper(using: project, where: baked), to: output) { done, total in
+        try MobileMPKGExporter.export(
+            WEWallpaper(using: project, where: baked),
+            to: output,
+            isCancelled: { cancellation.isCancelled }
+        ) { done, total in
             if total > 0 { progress?(0.9 + Double(done) / Double(total) * 0.1) }
         }
         progress?(1)
     }
 
     func enqueue(_ wallpaper: WEWallpaper, settings: WallpaperBakeSettings) async {
-        guard settings.isValid, wallpaper.presentationIsValid else { return }
+        await enqueueBatch([wallpaper], settings: settings)
+    }
+
+    func enqueueBatch(_ wallpapers: [WEWallpaper], settings: WallpaperBakeSettings) async {
+        guard settings.isValid else { return }
+        let eligible = wallpapers.filter(\.supportsBake)
+        guard !eligible.isEmpty else { return }
         let model = AppDelegate.shared.wallpaperViewModel
-        await model.refreshScriptStorage(for: wallpaper)
-        let runtime = model.loadRuntime(for: wallpaper)
-        let properties = model.effectiveProperties(for: wallpaper, runtime: runtime)
-        let snapshot = model.renderSnapshots(for: wallpaper.id)[model.selectedDisplayKey.rawValue] ??
-            WallpaperRenderSnapshot(runtime: runtime, properties: properties,
-                scriptStorage: WallpaperRenderSnapshot.storedScriptStorage(for: wallpaper))
-        let id = UUID(), cancellation = WallpaperBakeCancellation()
-        jobs.append(Job(id: id, wallpaper: wallpaper, settings: settings, cancellation: cancellation))
-        pending.append(Request(id: id, title: L("%@ · 已烘焙", wallpaper.project.title), wallpaper: wallpaper, settings: settings, snapshot: snapshot,
-            volume: runtime.muted ? 0 : runtime.volume, destination: WallpaperLibrary.shared.importedDirectory,
-            cancellation: cancellation))
+        for wallpaper in eligible {
+            await model.refreshScriptStorage(for: wallpaper)
+            let runtime = model.loadRuntime(for: wallpaper)
+            let properties = model.effectiveProperties(for: wallpaper, runtime: runtime)
+            let snapshot = model.renderSnapshots(for: wallpaper.id)[model.selectedDisplayKey.rawValue] ??
+                WallpaperRenderSnapshot(runtime: runtime, properties: properties,
+                    scriptStorage: WallpaperRenderSnapshot.storedScriptStorage(for: wallpaper))
+            let id = UUID(), cancellation = WallpaperBakeCancellation()
+            jobs.append(Job(id: id, wallpaper: wallpaper, settings: settings, cancellation: cancellation))
+            pending.append(Request(id: id, title: L("%@ · 已烘焙", wallpaper.project.title), wallpaper: wallpaper, settings: settings, snapshot: snapshot,
+                volume: runtime.muted ? 0 : runtime.volume, destination: WallpaperLibrary.shared.importedDirectory,
+                cancellation: cancellation))
+        }
         presentedWallpaper = nil
+        presentedBatch = nil
         showsTasks = true
         startNext()
     }

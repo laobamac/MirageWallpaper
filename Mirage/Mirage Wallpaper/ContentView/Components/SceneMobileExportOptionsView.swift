@@ -245,15 +245,27 @@ struct SceneMobileExportOptionsView: View {
         .foregroundStyle(primaryText)
         .environment(\.locale, localization.locale)
         .task {
-            let wallpaper = request.wallpaper
+            let candidates = request.wallpapers.filter { $0.kind == .scene }
+            let ordered = candidates.isEmpty ? [request.wallpaper] : candidates
             let (result, image) = await Task.detached(priority: .userInitiated) {
-                let result = Result { try SceneMobileMPKGExporter.sourceResolution(wallpaper) }
-                let imageSource = CGImageSourceCreateWithURL(wallpaper.previewURL as CFURL, nil)
+                var resolved: Result<MobileScreenResolution, Error> = .failure(SceneMobileExportError.invalidProject)
+                var chosenWallpaper = ordered[0]
+                for item in ordered {
+                    let current = Result { try SceneMobileMPKGExporter.sourceResolution(item) }
+                    if case .success = current {
+                        resolved = current
+                        chosenWallpaper = item
+                        break
+                    } else if case .failure = resolved {
+                        resolved = current
+                    }
+                }
+                let imageSource = CGImageSourceCreateWithURL(chosenWallpaper.previewURL as CFURL, nil)
                 let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                     kCGImageSourceThumbnailMaxPixelSize: 512, kCGImageSourceCreateThumbnailWithTransform: true,
                     kCGImageSourceShouldCacheImmediately: true]
                 let image = imageSource.flatMap { CGImageSourceCreateThumbnailAtIndex($0, 0, options as CFDictionary) }
-                return (result, image)
+                return (resolved, image)
             }.value
             switch result {
             case .success(let resolution): sourceResolution = resolution
@@ -297,8 +309,15 @@ struct SceneMobileExportOptionsView: View {
                 }
                 if let source = sourceResolution, let output = try? videoOptions.outputResolution(source: source) {
                     videoSettingRow("") {
-                        cropPreview(source: source, output: output)
-                            .help(L("导出分辨率：%d × %d", output.width, output.height))
+                        VStack(spacing: 6) {
+                            cropPreview(source: source, output: output)
+                                .help(L("导出分辨率：%d × %d", output.width, output.height))
+                            if request.isBatch {
+                                Text(L("预览仅以首个场景壁纸为参考，设置将应用于所选场景壁纸"))
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
                     .padding(.bottom, 4)
                     if fitPhone {
@@ -416,8 +435,16 @@ struct SceneMobileExportOptionsView: View {
 
     private var heading: String {
         switch request.destination {
-        case .device: return L("将“%@”发送至 Android", request.wallpaper.project.title)
-        case .file: return L("导出“%@”以在 Android 上使用", request.wallpaper.project.title)
+        case .device:
+            if request.isBatch {
+                return L("批量将 %d 张壁纸发送至 Android", request.wallpapers.count)
+            }
+            return L("将“%@”发送至 Android", request.wallpaper.project.title)
+        case .file:
+            if request.isBatch {
+                return L("批量导出 %d 张壁纸以在 Android 上使用", request.wallpapers.count)
+            }
+            return L("导出“%@”以在 Android 上使用", request.wallpaper.project.title)
         }
     }
 

@@ -291,6 +291,7 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
         MirageSyncLibraryIngestor.synchronizeRevocationBoundary()
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            MobileTransferQueue.shared.prunePeer(deviceID: id)
             self.verifiedOnlinePeers.removeValue(forKey: id)
             self.lastInboundProbeAt.removeValue(forKey: id)
             let activeEpoch = self.currentProbeEpoch()
@@ -342,9 +343,40 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
         to peer: MirageSyncDiscoveredPeer,
         completion: (@MainActor @Sendable (Result<Void, Error>) -> Void)? = nil
     ) {
+        let enqueueOnMain: @MainActor () -> Void = { [weak self] in
+            guard let self else { return }
+            let status = MobileTransferQueue.shared.enqueuePeerSync(
+                wallpaper: wallpaper,
+                to: peer,
+                service: self,
+                completion: completion
+            )
+            if status == .duplicate {
+                completion?(.success(()))
+            }
+        }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated(enqueueOnMain)
+        } else {
+            Task { @MainActor in enqueueOnMain() }
+        }
+    }
+
+    func performQueuedSend(
+        wallpaper: WEWallpaper,
+        to peer: MirageSyncDiscoveredPeer,
+        completion: (@MainActor @Sendable (Result<Void, Error>) -> Void)? = nil
+    ) {
+        let resolvedPeer: MirageSyncDiscoveredPeer
+        if !peer.deviceID.isEmpty,
+           let livePeer = onlineTrustedPeers.first(where: { $0.deviceID == peer.deviceID }) {
+            resolvedPeer = livePeer
+        } else {
+            resolvedPeer = peer
+        }
         let progressID = MobileTransferProgressModel.shared.start(
             wallpaperTitle: wallpaper.project.title,
-            deviceName: peer.name,
+            deviceName: resolvedPeer.name,
             initialPhase: .preparing
         )
 
@@ -365,7 +397,7 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
             return
         }
 
-        guard peer.hasCapability(syncType.requiredCapability) else {
+        guard resolvedPeer.hasCapability(syncType.requiredCapability) else {
             let error = MirageSyncError.transferFailed(
                 code: MirageSyncProtocol.ErrorCode.unsupportedType.rawValue,
                 message: L("目标设备不支持直接运行此类型的原版壁纸。")
@@ -388,7 +420,7 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
             ? .workshop
             : .local
 
-        let handle = OutgoingTransferHandle(peerDeviceID: peer.deviceID)
+        let handle = OutgoingTransferHandle(peerDeviceID: resolvedPeer.deviceID)
         stateLock.withLock {
             activeOutgoingTransfers[progressID] = handle
         }
@@ -456,7 +488,7 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
                     }
                 )
                 let manifestFingerprint = MirageSyncCrypto.manifestFingerprint(for: builtOffer)
-                let peerKey = peer.deviceID.isEmpty ? "\(peer.host):\(peer.port)" : peer.deviceID
+                let peerKey = resolvedPeer.deviceID.isEmpty ? "\(resolvedPeer.host):\(resolvedPeer.port)" : resolvedPeer.deviceID
                 let transferID: String
                 switch self.resumeStore.acquireTransferID(
                     peerID: peerKey,
@@ -477,10 +509,10 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
                 MobileTransferProgressModel.shared.waitForDevice(id: progressID)
                 didStartConnect = true
                 let session = try MirageSyncClient.connect(
-                    host: peer.host,
-                    port: peer.port,
+                    host: resolvedPeer.host,
+                    port: resolvedPeer.port,
                     local: identity,
-                    auth: .trusted(expectedServerDeviceID: peer.deviceID.isEmpty ? nil : peer.deviceID),
+                    auth: .trusted(expectedServerDeviceID: resolvedPeer.deviceID.isEmpty ? nil : resolvedPeer.deviceID),
                     trustStore: self.trustStore,
                     isCancelled: { handle.isCancelled }
                 )
@@ -523,18 +555,19 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
                     Task { @MainActor in completion(.success(())) }
                 }
             } catch {
-                if !peer.deviceID.isEmpty,
+                if !resolvedPeer.deviceID.isEmpty,
                    MirageSyncPeerFilter.shouldEvictVerifiedPeer(
                        for: error,
                        didStartConnect: didStartConnect,
                        connectedToPeer: connectedToPeer
                    ) {
-                    let evictID = peer.deviceID
-                    let failedHost = peer.host
-                    let failedPort = peer.port
+                    let evictID = resolvedPeer.deviceID
+                    let failedHost = resolvedPeer.host
+                    let failedPort = resolvedPeer.port
                     DispatchQueue.main.async { [weak self] in
-                        guard let self,
-                              let current = self.verifiedOnlinePeers[evictID],
+                        guard let self else { return }
+                        MobileTransferQueue.shared.prunePeer(deviceID: evictID)
+                        guard let current = self.verifiedOnlinePeers[evictID],
                               current.host == failedHost,
                               current.port == failedPort else {
                             return
@@ -553,7 +586,11 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
                         releaseOutcome = .aborted
                     }
                 }
-                MobileTransferProgressModel.shared.fail(id: progressID, message: error.localizedDescription)
+                if case MirageSyncError.cancelled = error {
+                    MobileTransferProgressModel.shared.dismiss(id: progressID)
+                } else {
+                    MobileTransferProgressModel.shared.fail(id: progressID, message: error.localizedDescription)
+                }
                 if let completion {
                     Task { @MainActor in completion(.failure(error)) }
                 }

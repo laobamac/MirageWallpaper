@@ -19,11 +19,14 @@ enum MobileWallpaperExportService {
         _ wallpaper: WEWallpaper,
         to output: URL,
         options: SceneMobileExportOptions,
-        progressID: UUID
+        progressID: UUID,
+        cancellation: MobileTransferQueue.CancellationFlag? = nil
     ) async throws {
+        if cancellation?.isCancelled == true { throw CancellationError() }
         let snapshot = wallpaper.kind == .scene && options.preRendered != nil
             ? await WallpaperBakeService.mobileSnapshot(for: wallpaper)
             : nil
+        if cancellation?.isCancelled == true { throw CancellationError() }
         let propertyOverridesJSON = wallpaper.kind == .scene && options.preRendered == nil
             ? serializedPropertyOverrides(for: wallpaper)
             : nil
@@ -36,13 +39,18 @@ enum MobileWallpaperExportService {
             (continuation: CheckedContinuation<Void, Error>) in
             queue.async {
                 do {
+                    if cancellation?.isCancelled == true { throw CancellationError() }
                     try FileManager.default.createDirectory(
                         at: output.deletingLastPathComponent(),
                         withIntermediateDirectories: true
                     )
                     switch wallpaper.kind {
                     case .video:
-                        try MobileMPKGExporter.export(wallpaper, to: output) { completed, total in
+                        try MobileMPKGExporter.export(
+                            wallpaper,
+                            to: output,
+                            isCancelled: { cancellation?.isCancelled == true }
+                        ) { completed, total in
                             progress.updatePreparation(
                                 id: progressID, completedBytes: completed, totalBytes: total
                             )
@@ -53,7 +61,8 @@ enum MobileWallpaperExportService {
                             to: output,
                             options: options,
                             snapshot: snapshot,
-                            propertyOverridesJSON: propertyOverridesJSON
+                            propertyOverridesJSON: propertyOverridesJSON,
+                            cancellation: cancellation
                         ) {
                             progress.updateConversion(id: progressID, fraction: $0)
                         }

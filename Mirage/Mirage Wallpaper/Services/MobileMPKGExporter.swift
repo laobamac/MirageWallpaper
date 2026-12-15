@@ -16,6 +16,7 @@ enum MobileMPKGExporter {
     static func export(
         _ wallpaper: WEWallpaper,
         to outputURL: URL,
+        isCancelled: (() -> Bool)? = nil,
         progress: ((UInt64, UInt64) -> Void)? = nil
     ) throws {
         guard wallpaper.isValid, wallpaper.kind == .video else {
@@ -41,7 +42,7 @@ enum MobileMPKGExporter {
             try Entry.file(named: wallpaper.project.preview, at: previewURL),
             Entry(name: "project.json", source: .data(projectData)),
         ]
-        try MobilePackageArchive.write(entries: entries, version: version, to: outputURL, progress: progress)
+        try MobilePackageArchive.write(entries: entries, version: version, to: outputURL, isCancelled: isCancelled, progress: progress)
     }
 
     static func suggestedFilename(for wallpaper: WEWallpaper) -> String {

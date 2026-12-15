@@ -2041,6 +2041,19 @@ class WorkshopViewModel {
         downloadTask(for: workshopId)?.state
     }
 
+    func canBatchDownload(_ item: WorkshopItem) -> Bool {
+        guard !isInstalled(item.publishedFileId) else { return false }
+        if let state = downloadState(for: item.publishedFileId) {
+            switch state {
+            case .queued, .resolving, .downloading, .validating:
+                return false
+            case .completed, .failed:
+                return true
+            }
+        }
+        return true
+    }
+
     func selectWorkshopItem(_ item: WorkshopItem) {
         selectionGeneration += 1
         let generation = selectionGeneration
