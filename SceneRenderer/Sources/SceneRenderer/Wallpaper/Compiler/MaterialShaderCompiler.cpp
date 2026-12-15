@@ -1898,7 +1898,7 @@ Finalprocessor(const WPShaderUnit& unit, const WPPreprocessorInfo* pre,
 
 inline std::string GenSha1(std::span<const WPShaderUnit> units) {
     static constexpr std::string_view kShaderCacheSalt {
-        "SceneRenderer-HLSL-MoltenVK-coverage-v5"
+        "SceneRenderer-HLSL-MoltenVK-coverage-v6"
     };
     std::string shas(kShaderCacheSalt);
     for (auto& unit : units) {
@@ -2157,7 +2157,7 @@ std::string ProcessShaderCacheKey(std::span<const WPShaderUnit> units,
     // BuildShaderRecord contains raw per-stage sources, combo values and
     // texture-component configuration. Salt it independently from the disk
     // SPIR-V format so either cache can evolve without accepting stale data.
-    std::string material { "SceneRenderer-process-shader-v1\n" };
+    std::string material { "SceneRenderer-process-shader-v2\n" };
     material += Dump(BuildShaderRecord({}, units, shader_info, texs));
     return utils::genSha1(material);
 }

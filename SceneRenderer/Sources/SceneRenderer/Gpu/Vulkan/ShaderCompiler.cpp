@@ -7,9 +7,12 @@ module;
 #include <glslang/Public/ResourceLimits.h>
 #include <SPIRV/GlslangToSpv.h>
 
+#include <array>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fcntl.h>
+#include <unordered_set>
 #include <unistd.h>
 
 #include "Utils/Sha.hpp"
@@ -24,6 +27,52 @@ using namespace sr::vulkan;
 
 namespace
 {
+bool StripMetalReservedLocalNames(std::vector<unsigned int>& code) {
+    constexpr std::size_t header_words = 5;
+    constexpr std::array<std::string_view, 11> reserved_names {
+        "and", "and_eq", "bitand", "bitor", "compl", "not", "not_eq", "or", "or_eq", "xor",
+        "xor_eq"
+    };
+    if (code.size() < header_words || code[0] != SpvMagicNumber) return false;
+
+    std::unordered_set<unsigned int> local_ids;
+    for (std::size_t offset = header_words; offset < code.size();) {
+        const auto count = code[offset] >> SpvWordCountShift;
+        const auto opcode = code[offset] & SpvOpCodeMask;
+        if (count == 0 || count > code.size() - offset) return false;
+        if ((opcode == SpvOpVariable && count >= 4 &&
+             code[offset + 3] == SpvStorageClassFunction) ||
+            (opcode == SpvOpFunctionParameter && count >= 3)) {
+            local_ids.insert(code[offset + 2]);
+        }
+        offset += count;
+    }
+
+    std::size_t output = header_words;
+    for (std::size_t offset = header_words; offset < code.size();) {
+        const auto count = code[offset] >> SpvWordCountShift;
+        const auto opcode = code[offset] & SpvOpCodeMask;
+        bool strip = false;
+        if (opcode == SpvOpName && count >= 3 && local_ids.contains(code[offset + 1])) {
+            const auto* name = reinterpret_cast<const char*>(code.data() + offset + 2);
+            const auto* end = static_cast<const char*>(
+                std::memchr(name, '\0', (count - 2) * sizeof(unsigned int)));
+            if (end == nullptr) return false;
+            const std::string_view identifier(name, static_cast<std::size_t>(end - name));
+            strip = std::ranges::find(reserved_names, identifier) != reserved_names.end();
+        }
+        if (! strip) {
+            if (output != offset)
+                std::memmove(code.data() + output, code.data() + offset,
+                             count * sizeof(unsigned int));
+            output += count;
+        }
+        offset += count;
+    }
+    code.resize(output);
+    return true;
+}
+
 // Open a diagnostics dump for writing without ever following a symlink and
 // without reusing an existing inode.
 //
@@ -477,6 +526,10 @@ bool sr::vulkan::CompileAndLinkShaderUnits(std::span<const ShaderCompUnit> compU
         }
         if (spv->spirv.empty()) {
             rstd_error("glslang(spv): no SPIR-V output produced");
+            return false;
+        }
+        if (! StripMetalReservedLocalNames(spv->spirv)) {
+            rstd_error("invalid SPIR-V while normalizing Metal local identifiers");
             return false;
         }
 
