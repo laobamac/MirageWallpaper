@@ -2054,6 +2054,61 @@ void TestDynamicCopySnapshotMatchesSourceRequest() {
           "dynamic snapshot destination keeps its generated resource identity");
 }
 
+void TestPrivateLinkCaptureClearsOnce() {
+    sr::Scene scene;
+    scene.renderTargets[std::string(sr::SpecTex_Default)] = {
+        .width = 64, .height = 64, .bind = { .enable = true, .screen = true },
+    };
+    const sr::WallpaperLayerId id { .value = 42 };
+    const auto link = sr::GenLinkTex(id.value);
+
+    // Two translucent draws share a private target. Only the first one can
+    // start from transparent black without erasing the other draw.
+    auto source = rstd::sync::Arc<sr::SceneNode>::make();
+    auto mesh = std::make_shared<sr::SceneMesh>();
+    mesh->Submeshes().resize(2);
+    sr::SceneMaterial material;
+    material.name = "capture";
+    material.blenmode = sr::BlendMode::Translucent;
+    mesh->AddMaterial(std::move(material));
+    source->AddMesh(mesh);
+    source->SetSize({ 64, 64 });
+    source->SetVisible(false);
+    scene.RegisterNode(*source, id);
+    scene.MarkLayerVisibilityElidable(id);
+    scene.sceneGraph->AppendChild(source.clone());
+
+    auto consumer = rstd::sync::Arc<sr::SceneNode>::make();
+    auto reader = std::make_shared<sr::SceneMesh>();
+    reader->Submeshes().emplace_back();
+    sr::SceneMaterial sample;
+    sample.name = "sample";
+    sample.textures = { link };
+    reader->AddMaterial(std::move(sample));
+    consumer->AddMesh(reader);
+    scene.RegisterNode(*consumer, sr::WallpaperLayerId { .value = 43 });
+    scene.sceneGraph->AppendChild(consumer.clone());
+
+    auto graph = sr::sceneToRenderGraph(scene);
+    Check(graph != nullptr, "private link capture builds a render graph");
+    if (! graph) return;
+    const auto target = scene.renderTargets.find(link);
+    Check(target != scene.renderTargets.end() && ! target->second.force_clear,
+          "later link draws retain earlier pixels");
+    std::size_t writes = 0;
+    for (auto pass_id : graph->topologicalOrder()) {
+        auto state = graph->passState(pass_id);
+        if (! state || state->type != sr::rg::PassNode::Type::CustomShader) continue;
+        auto* pass = static_cast<sr::vulkan::CustomShaderPass*>(graph->getPass(pass_id));
+        const auto& desc = pass->desc();
+        if (desc.output != link) continue;
+        Check(desc.clear_output == (writes == 0) && desc.transparent_clear == (writes == 0),
+              "only the first draw clears the private link capture to transparent");
+        ++writes;
+    }
+    Check(writes == 2, "both submeshes contribute to the linked layer");
+}
+
 void TestFinalResolvePrecedesLinkPublication() {
     sr::Scene scene;
     scene.renderTargets[std::string(sr::SpecTex_Default)] = {
@@ -2895,6 +2950,7 @@ int main() {
     TestExplicitEffectFboFormatSurvivesHdr();
     TestCompositeLayerElisionAndPhysicalExtent();
     TestDynamicCopySnapshotMatchesSourceRequest();
+    TestPrivateLinkCaptureClearsOnce();
     TestFinalResolvePrecedesLinkPublication();
     TestAuthoredLayerOrdering();
     TestUserPropertyIndexesOwnTheirTargets();

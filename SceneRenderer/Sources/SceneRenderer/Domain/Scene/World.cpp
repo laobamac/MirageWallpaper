@@ -1729,12 +1729,15 @@ std::string Scene::EnsureLinkRenderTarget(WallpaperLayerId source_layer,
                                           const SceneNode& source_node) {
     auto link_key = GenLinkTex(static_cast<std::ptrdiff_t>(source_layer.value));
     if (renderTargets.count(link_key) == 0) {
+        // A private layer capture belongs to one frame. Start translucent
+        // blending on transparent black and retain subsequent draws.
         auto sz                 = source_node.Size();
         renderTargets[link_key] = {
-            .width      = sz.x() > 0 ? static_cast<i32>(sz.x()) : ortho[0],
-            .height     = sz.y() > 0 ? static_cast<i32>(sz.y()) : ortho[1],
-            .allowReuse = false,
-            .hdr_format = hdr_render_targets,
+            .width                = sz.x() > 0 ? static_cast<i32>(sz.x()) : ortho[0],
+            .height               = sz.y() > 0 ? static_cast<i32>(sz.y()) : ortho[1],
+            .allowReuse           = false,
+            .clear_on_first_write = true,
+            .hdr_format           = hdr_render_targets,
         };
     }
     return link_key;
