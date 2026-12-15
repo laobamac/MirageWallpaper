@@ -172,10 +172,20 @@ struct DesktopWallpaperStore {
         return left.isEqual(right)
     }
 
+    private var sharedDesktopSlot: [String: Any]? {
+        guard let slot = root["AllSpacesAndDisplays"] as? [String: Any] else { return nil }
+        // macOS can share just the screen saver while each Space has its own desktop.
+        // Keep malformed or unsupported desktops so they still block an unsafe fallback.
+        if slot["Type"] as? String == "idle", slot["Idle"] is [String: Any], slot["Desktop"] == nil {
+            return nil
+        }
+        return slot
+    }
+
     private func desktops(for displayUUID: String, in spaceID: String?) -> [[String: Any]]? {
         if let spaceID {
             let space = (root["Spaces"] as? [String: [String: Any]])?[spaceID]
-            guard let slot = root["AllSpacesAndDisplays"] as? [String: Any]
+            guard let slot = sharedDesktopSlot
                 ?? (space?["Displays"] as? [String: [String: Any]])?[displayUUID]
                 ?? space?["Default"] as? [String: Any]
                 ?? (root["Displays"] as? [String: [String: Any]])?[displayUUID]
@@ -184,7 +194,7 @@ struct DesktopWallpaperStore {
             return [desktop]
         }
         var slots: [[String: Any]] = []
-        if let shared = root["AllSpacesAndDisplays"] as? [String: Any] {
+        if let shared = sharedDesktopSlot {
             slots.append(shared)
         } else if let shared = root["AllSpacesAndDisplays"] as? String, shared != "$null" {
             return nil
