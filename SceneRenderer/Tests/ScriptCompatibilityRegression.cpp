@@ -1547,6 +1547,45 @@ void TestSceneLayerEnumeration() {
           "getLayerCount, numeric getLayer and enumerateLayers share the getLayerIndex order");
 }
 
+void TestSceneLayerByID() {
+    sr::Scene scene;
+    auto parent = rstd::sync::Arc<sr::SceneNode>::make(
+        Eigen::Vector3f::Zero(), Eigen::Vector3f::Ones(), Eigen::Vector3f::Zero(), "42");
+    auto child = rstd::sync::Arc<sr::SceneNode>::make(
+        Eigen::Vector3f::Zero(), Eigen::Vector3f::Ones(), Eigen::Vector3f::Zero(), "clock");
+    scene.RegisterNode(*parent, sr::WallpaperLayerId { .value = 0 });
+    scene.RegisterNode(*child, sr::WallpaperLayerId { .value = 42 });
+    parent->AppendChild(child.clone());
+    scene.sceneGraph->AppendChild(parent.clone());
+
+    sr::script::JsRuntime runtime;
+    runtime.SetScene(&scene);
+    auto* script = runtime.MakeFieldScript(
+        R"JS(
+            let ok = false;
+            export function init() {
+                const layer = thisScene.getLayerByID('42');
+                ok = layer === thisScene.getLayer('clock') &&
+                     thisScene.getLayer('42') === thisScene.getLayer(0) &&
+                     thisScene.getLayerByID('0') === thisScene.getLayer(0);
+                layer.visible = false;
+            }
+            export function update() {
+                const missing = ['1', '', '-1', '-0', '42x', '42\0', '4294967338'];
+                return ok && missing.every(id => thisScene.getLayerByID(id) === null) ? 1 : 0;
+            }
+        )JS",
+        "test/scene_layer_by_id", sr::script::FieldKind::Scalar, Parse("{}"), Parse("0"),
+        parent.as_ptr());
+    Check(script != nullptr, "layer ID lookup script compiles");
+    if (! script) return;
+    runtime.SetSceneRoot(scene.sceneGraph.as_ptr());
+    runtime.TickAll();
+    const auto* result = std::get_if<sr::script::ScalarValue>(&script->last_value());
+    Check(result && result->v == 1, "authored IDs are distinct from layer names and indices");
+    Check(! child->Visible() && parent->Visible(), "init can hide a nested layer by its ID");
+}
+
 void TestFieldScriptUpdateDetection() {
     sr::script::JsRuntime runtime;
     auto                  node = rstd::sync::Arc<sr::SceneNode>::make();
@@ -1818,6 +1857,7 @@ int main() {
     TestPrimitiveEngineUserPropertyValues();
     TestMixedAudioBufferResolutions();
     TestSceneLayerEnumeration();
+    TestSceneLayerByID();
     TestFieldScriptUpdateDetection();
     TestUserShortcutOpening();
     TestBoolReturnTypeContract();
