@@ -7,6 +7,24 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         <title>Mirage</title>
         <item>
             <title>1.1.6</title>
+            <pubDate>Wed, 16 Dec 2026 17:16:08 +0000</pubDate>
+            <link>https://github.com/laobamac/MirageWallpaper</link>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>605</sparkle:version>
+            <sparkle:shortVersionString>1.1.6</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.2</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="plain-text"><![CDATA[Commit: e2ea7039e26375e017c4e5680f05b8603f767373
+Channel: beta
+
+fix(renderer): resolve bare _rt_imageLayerComposite in effect passes
+
+
+]]></description>
+            <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-605-e2ea7039e263-macOS-arm64.zip" length="110335972" type="application/octet-stream" sparkle:edSignature="g065mHtmof/L29A3oVVjO3MZoBvIq2x5FN9FKL/t/vbeMu/Ce/Ogb4u7ZFzvAqPCR0bZ9yKTxoKb0ImpS2SeBA=="/>
+        </item>
+        <item>
+            <title>1.1.6</title>
             <pubDate>Tue, 15 Dec 2026 16:44:50 +0000</pubDate>
             <link>https://github.com/laobamac/MirageWallpaper</link>
             <sparkle:channel>beta</sparkle:channel>
@@ -94,26 +112,6 @@ perf(images): retain recent previews within a bounded cache
 
 ]]></description>
             <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-594-e2170cc946bb-macOS-arm64.zip" length="110079954" type="application/octet-stream" sparkle:edSignature="O+pkj5aMGqYLCg63K1+n5x/Ur8J/c8Oo8tMC3CHt9qeTNpNDrOJafKt87chCprbQ0/dio5F5n1peP496T1cXCg=="/>
-        </item>
-        <item>
-            <title>1.1.6</title>
-            <pubDate>Sun, 06 Dec 2026 03:20:18 +0000</pubDate>
-            <link>https://github.com/laobamac/MirageWallpaper</link>
-            <sparkle:channel>beta</sparkle:channel>
-            <sparkle:version>591</sparkle:version>
-            <sparkle:shortVersionString>1.1.6</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.2</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="plain-text"><![CDATA[Commit: cf99a6d7bd0206429f25c9aba2e0fb23e4830034
-Channel: beta
-
-feat(mobile): add peer-to-peer original wallpaper sync (#103)
-
-* feat(sync): add peer-to-peer original wallpaper sync
-
-* fix(sync): harden peer sync recovery, endpoint persistence, and network refresh
-]]></description>
-            <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-591-cf99a6d7bd02-macOS-arm64.zip" length="110039922" type="application/octet-stream" sparkle:edSignature="uDhIWHPuyYY8SgHDAzzIwdNmQ15zRkXQfA8tF9QRFUhLvBwDLXiY6NndLHQKoxc+DLANBPEs1566gx1fWXnSCw=="/>
         </item>
         <item>
             <title>1.1.6</title>
@@ -628,6 +626,6 @@ Builds use ad-hoc signing; macOS may require “Open Anyway” under System Sett
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: ULMU2G6tcqk0EEWooMY7E0C60yoeaSuZ2odo/pZhNJCw/h5ftOGFd3W2jR3G1mG13S3285bUVKTy9g8/NXO7BQ==
-length: 49972
+edSignature: 7twV0Tu62tZqPircqs62rF3qNDn8TR/BEaM1Ir/PUCF1fJTRz52lFtPcegdgFvTajsfV8QyA45xIxAzeWEsMBw==
+length: 49842
 -->
