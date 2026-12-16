@@ -1936,7 +1936,7 @@ CullMode ParseCullMode(std::string_view str) {
 }
 
 void ParseSpecTexName(std::string& name, const wpscene::Material& wpmat, const WPShaderInfo& sinfo,
-                      Scene& scene) {
+                      Scene& scene, std::string_view current_effect_rt = {}) {
     if (IsSpecTex(name)) {
         if (name == WE_FULL_FRAME_BUFFER) {
             name = SpecTex_Default;
@@ -1948,6 +1948,8 @@ void ParseSpecTexName(std::string& name, const wpscene::Material& wpmat, const W
                 name = "_rt_ParticleRefract";
             }
             */
+        } else if (IsCurrentImageLayerComposite(name) && ! current_effect_rt.empty()) {
+            name = std::string(current_effect_rt);
         } else if (auto wpid = ParseImageLayerCompositeId(name)) {
             rstd_info("link tex \"{}\"", name);
             name = GenLinkTex(*wpid);
@@ -2119,7 +2121,7 @@ SceneShaderVariantDesc MakeSceneShaderVariantDesc(
 bool LoadMaterial(fs::VFS& vfs, const wpscene::Material& wpmat, Scene* pScene, SceneNode* pNode,
                   SceneMaterial* pMaterial, SceneUniformNodeData* pSvData,
                   WPShaderInfo* pWPShaderInfo = nullptr, bool enable_geometry_shader = false,
-                  bool* out_geometry_shader = nullptr) {
+                  bool* out_geometry_shader = nullptr, std::string_view current_effect_rt = {}) {
     (void)pNode;
     if (out_geometry_shader) *out_geometry_shader = false;
 
@@ -2259,7 +2261,7 @@ bool LoadMaterial(fs::VFS& vfs, const wpscene::Material& wpmat, Scene* pScene, S
 
     for (usize i = 0; i < textures.size(); i++) {
         std::string name = textures.at(i);
-        ParseSpecTexName(name, wpmat, *pWPShaderInfo, *pScene);
+        ParseSpecTexName(name, wpmat, *pWPShaderInfo, *pScene, current_effect_rt);
         material.textures.push_back(name);
         material.defines.push_back("g_Texture" + std::to_string(i));
         if (name.empty()) {
@@ -2775,6 +2777,18 @@ void ApplyTextureBinds(wpscene::Material&                                  wpmat
         if (wpmat.textures.size() <= slot) wpmat.textures.resize(slot + 1);
         wpmat.textures.at(slot) = fboMap.at(el.name);
     }
+}
+
+void ResolveEffectPassTextures(wpscene::Material& wpmat, std::int32_t owner_id,
+                               const std::string& in_rt) {
+    for (auto& tex : wpmat.textures) {
+        if (IsCurrentImageLayerComposite(tex) ||
+            ParseImageLayerCompositeId(tex) == static_cast<std::uint32_t>(owner_id)) {
+            tex = in_rt;
+        }
+    }
+    if (wpmat.textures.empty()) wpmat.textures.resize(1);
+    if (wpmat.textures.at(0).empty()) wpmat.textures[0] = in_rt;
 }
 
 std::string ResolveSceneTextureProperty(const ParseContext& context, std::string_view key) {
@@ -3956,7 +3970,8 @@ void ParseImageObj(ParseContext& context, wpscene::ImageObject& img_obj,
 
             std::unordered_map<std::string, std::string> fboMap;
             {
-                fboMap["previous"] = inRT;
+                fboMap["previous"]                            = inRT;
+                fboMap[std::string(WE_IMAGE_LAYER_COMPOSITE)] = inRT;
                 for (usize i = 0; i < wpeffobj.fbos.size(); i++) {
                     const auto& wpfbo = wpeffobj.fbos.at(i);
                     // Some effects (e.g. WE DOF) use fbo names without the
@@ -4060,16 +4075,9 @@ void ParseImageObj(ParseContext& context, wpscene::ImageObject& img_obj,
                         }
                     }
                 }
-                // A layer's own effect referencing its composite
-                // (`_rt_imageLayerComposite_<self>[_a|_b]`) wants this layer's
-                // running chain result.
-                for (auto& t : wpmat.textures) {
-                    if (ParseImageLayerCompositeId(t) == static_cast<std::uint32_t>(wpimgobj.id))
-                        t = effect_ppong_a;
-                }
-                if (wpmat.textures.size() == 0) wpmat.textures.resize(1);
-                if (wpmat.textures.at(0).empty()) {
-                    wpmat.textures[0] = inRT;
+                ResolveEffectPassTextures(wpmat, wpimgobj.id, inRT);
+                if (user_texture_fallback.has_value()) {
+                    ResolveEffectPassTextures(*user_texture_fallback, wpimgobj.id, inRT);
                 }
                 auto         spEffNode  = rstd::sync::Arc<SceneNode>::make();
                 std::string  effmataddr = getAddr(spEffNode.as_ptr());
@@ -4089,7 +4097,10 @@ void ParseImageObj(ParseContext& context, wpscene::ImageObject& img_obj,
                                    spEffNode.as_ptr(),
                                    &material,
                                    &svData,
-                                   &wpEffShaderInfo)) {
+                                   &wpEffShaderInfo,
+                                   false,
+                                   nullptr,
+                                   inRT)) {
                     eff_mat_ok = false;
                     break;
                 }
@@ -5608,7 +5619,8 @@ void ParseTextObj(ParseContext& context, wpscene::TextObject& obj) {
 
                 const std::string                            inRT { ppong_a };
                 std::unordered_map<std::string, std::string> fboMap;
-                fboMap["previous"] = inRT;
+                fboMap["previous"]                            = inRT;
+                fboMap[std::string(WE_IMAGE_LAYER_COMPOSITE)] = inRT;
 
                 const std::string effaddr = getAddr(layer.get());
                 for (const auto& wpfbo : wpeffobj.fbos) {
@@ -5663,12 +5675,10 @@ void ParseTextObj(ParseContext& context, wpscene::TextObject& obj) {
                                 matOutRT = fboMap.at(pass.target);
                         }
                     }
-                    for (auto& tex : wpmat.textures) {
-                        if (ParseImageLayerCompositeId(tex) == static_cast<std::uint32_t>(obj.id))
-                            tex = ppong_a;
+                    ResolveEffectPassTextures(wpmat, obj.id, inRT);
+                    if (user_texture_fallback.has_value()) {
+                        ResolveEffectPassTextures(*user_texture_fallback, obj.id, inRT);
                     }
-                    if (wpmat.textures.empty()) wpmat.textures.resize(1);
-                    if (wpmat.textures.at(0).empty()) wpmat.textures[0] = inRT;
 
                     auto         effect_node = rstd::sync::Arc<SceneNode>::make();
                     WPShaderInfo shader_info;
@@ -5695,7 +5705,10 @@ void ParseTextObj(ParseContext& context, wpscene::TextObject& obj) {
                                        effect_node.as_ptr(),
                                        &mat,
                                        &sv,
-                                       &shader_info)) {
+                                       &shader_info,
+                                       false,
+                                       nullptr,
+                                       inRT)) {
                         effect_ok = false;
                         break;
                     }

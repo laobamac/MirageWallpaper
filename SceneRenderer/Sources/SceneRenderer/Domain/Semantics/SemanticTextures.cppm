@@ -23,6 +23,7 @@ inline constexpr std::array WE_GLTEX_TEXEL_NAMES { BASE_GLTEX_NAMES(Texel) };
 
 inline constexpr std::string_view WE_SPEC_PREFIX { "_rt_" };
 // --- Names that originate from Wallpaper Engine content
+inline constexpr std::string_view WE_IMAGE_LAYER_COMPOSITE { "_rt_imageLayerComposite" };
 inline constexpr std::string_view WE_IMAGE_LAYER_COMPOSITE_PREFIX { "_rt_imageLayerComposite_" };
 inline constexpr std::string_view WE_FULL_COMPO_BUFFER_PREFIX { "_rt_FullCompoBuffer" };
 inline constexpr std::string_view WE_HALF_COMPO_BUFFER_PREFIX { "_rt_HalfCompoBuffer" };
@@ -220,6 +221,10 @@ inline std::string GenLinkTex(std::ptrdiff_t id) {
     return std::string(SpecTex_Link) + std::to_string(id);
 }
 
+inline bool IsCurrentImageLayerComposite(const std::string_view name) {
+    return name == WE_IMAGE_LAYER_COMPOSITE || name == "_rt_imageLayerComposite_a" ||
+           name == "_rt_imageLayerComposite_b";
+}
 inline bool IsImageLayerComposite(const std::string_view name) {
     return name.starts_with(WE_IMAGE_LAYER_COMPOSITE_PREFIX);
 }
