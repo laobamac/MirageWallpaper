@@ -265,6 +265,7 @@ TextureFormat ToTexFormate(int type) {
     case 7: return TextureFormat::BC1;
     case 8: return TextureFormat::RG8;
     case 9: return TextureFormat::R8;
+    case 12: return TextureFormat::BC7;
     default:
         rstd_error("ERROR::ToTexFormate Unkown image type: {}", type);
         return TextureFormat::RGBA8;
@@ -288,7 +289,8 @@ u64 MinMipmapBytes(TextureFormat format, i32 width, i32 height) {
     switch (format) {
     case TextureFormat::BC1: return blocks * 8ull;
     case TextureFormat::BC2:
-    case TextureFormat::BC3: return blocks * 16ull;
+    case TextureFormat::BC3:
+    case TextureFormat::BC7: return blocks * 16ull;
     case TextureFormat::R8: return w * h;
     case TextureFormat::RG8: return w * h * 2ull;
     case TextureFormat::RGB8: return w * h * 3ull;

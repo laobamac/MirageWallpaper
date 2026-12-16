@@ -33,6 +33,7 @@ std::string ToString(const TextureFormat& format) {
         FMT(BC1);
         FMT(BC2);
         FMT(BC3);
+        FMT(BC7);
         FMT(RGB8);
         FMT(RG8);
         FMT(R8);

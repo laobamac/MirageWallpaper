@@ -279,6 +279,7 @@ bool Device::Create(Instance& inst, std::span<const Extension> exts, VkExtent2D 
     enabled.geometryShader    = supported2.features.geometryShader;
     enabled.sampleRateShading = supported2.features.sampleRateShading;
     enabled.samplerAnisotropy = supported2.features.samplerAnisotropy;
+    enabled.textureCompressionBC = supported2.features.textureCompressionBC;
     VkPhysicalDeviceTimelineSemaphoreFeaturesKHR enabled_timeline {
         .sType             = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES_KHR,
         .pNext             = nullptr,

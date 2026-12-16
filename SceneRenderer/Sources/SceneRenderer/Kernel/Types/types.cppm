@@ -64,6 +64,7 @@ enum class TextureFormat
     BC1,
     BC2,
     BC3,
+    BC7,
     RGB8,
     RGBA8,
     RG8,
