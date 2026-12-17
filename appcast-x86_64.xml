@@ -7,6 +7,23 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         <title>Mirage</title>
         <item>
             <title>1.1.6</title>
+            <pubDate>Thu, 17 Dec 2026 16:33:53 +0000</pubDate>
+            <link>https://github.com/laobamac/MirageWallpaper</link>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>607</sparkle:version>
+            <sparkle:shortVersionString>1.1.6</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.2</sparkle:minimumSystemVersion>
+            <description sparkle:format="plain-text"><![CDATA[Commit: 7ca1536c5322938893f59d6850e654cfaa10eb9a
+Channel: beta
+
+fix(wallpaper): resolve per-Space desktops when only the screen saver is shared
+
+
+]]></description>
+            <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-607-7ca1536c5322-macOS-x86_64.zip" length="115282772" type="application/octet-stream" sparkle:edSignature="YXn7d9IkTMnvnP/4OybhATt+EKx91aVxaUtSAgW1cdfVW4OHC1nYpRiRJ8yeyjNYRC33OnTCf2mBLyk+AkcPBQ=="/>
+        </item>
+        <item>
+            <title>1.1.6</title>
             <pubDate>Wed, 16 Dec 2026 17:16:04 +0000</pubDate>
             <link>https://github.com/laobamac/MirageWallpaper</link>
             <sparkle:channel>beta</sparkle:channel>
@@ -89,23 +106,6 @@ fix(ci): restore Intel runners and pin bottled dependencies
 
 ]]></description>
             <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-599-3ab1eb28c934-macOS-x86_64.zip" length="115134187" type="application/octet-stream" sparkle:edSignature="DQxowuxa6L2w/24npVpNLy+yb9M75FnAX2dMiXOboPTYKLe98CZOZmZ68eJI0nWIxtr5kwGHw79uCymwgEUiAQ=="/>
-        </item>
-        <item>
-            <title>1.1.6</title>
-            <pubDate>Thu, 10 Dec 2026 17:32:42 +0000</pubDate>
-            <link>https://github.com/laobamac/MirageWallpaper</link>
-            <sparkle:channel>beta</sparkle:channel>
-            <sparkle:version>594</sparkle:version>
-            <sparkle:shortVersionString>1.1.6</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.2</sparkle:minimumSystemVersion>
-            <description sparkle:format="plain-text"><![CDATA[Commit: e2170cc946bbb6b327fe98bbb5e988bc2156de0f
-Channel: beta
-
-perf(images): retain recent previews within a bounded cache
-
-
-]]></description>
-            <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-594-e2170cc946bb-macOS-x86_64.zip" length="115031303" type="application/octet-stream" sparkle:edSignature="d7ZWGuROwNTbXIXP00n3wTjCe5NRIAwt60VNBE506/j0RtHHazp4tY1t6Zc7LU0C6OKWCoZ/3apCcbwVjgCfDg=="/>
         </item>
         <item>
             <title>1.1.6</title>
@@ -614,6 +614,6 @@ Builds use ad-hoc signing; macOS may require “Open Anyway” under System Sett
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: 9miu95U6VG1Dykr1uTrkuwXW7E8WjGgsoPhAESjNgNnUgREd6Skercj6jEIJAt+GX/VDNAgg+k9aemkxIBtWBg==
-length: 48906
+edSignature: eDKhbfH6s0HiEUtxIgzn6r4p/0E1CTE6LKGHl0P2xDCYT2f7WT+ebcXOoOI3voju0PqOl4QdrSYwGNh0m6c8CQ==
+length: 48926
 -->
