@@ -3,6 +3,7 @@ module;
 #include <rstd/macro.hpp>
 #include <rstd/enum.hpp>
 #include "quickjs.h"
+#include <charconv>
 #include <filesystem>
 #include <limits>
 
@@ -1994,6 +1995,7 @@ function __wwCreateNodeStub() {
             if (key === 'getChildren')         return () => [];
             if (key === 'getName')             return () => '';
             if (key === 'getLayer')            return (_n) => __wwCreateNodeStub();
+            if (key === 'getLayerByID')        return (_id) => null;
             if (key === 'getLayerCount')       return () => 0;
             if (key === 'enumerateLayers')     return () => [];
             if (key === 'getLayerIndex')       return (_l) => -1;
@@ -3117,6 +3119,36 @@ JSValue NodeGetLayer(JSContext* ctx, JSValueConst this_val, int argc, JSValueCon
     return hit ? WrapLayerNode(ctx, hit) : WrapLayerName(ctx, std::move(layer_name));
 }
 
+sr::SceneNode* FindLayerByID(sr::SceneNode* root, std::int32_t id) {
+    if (! root) return nullptr;
+    for (const auto& child : root->GetChildren()) {
+        sr::SceneNode* node = child.as_ptr();
+        if (! node) continue;
+        const auto identity = node->WallpaperIdentity();
+        if (node->SceneScriptLayer() && identity && identity->value == id) return node;
+        if (auto* found = FindLayerByID(node, id)) return found;
+    }
+    return nullptr;
+}
+
+JSValue NodeSceneGetLayerByID(JSContext* ctx, JSValueConst this_val, int argc,
+                              JSValueConst* argv) {
+    auto* root = GetLayerNode(this_val);
+    if (! root || argc < 1 || ! JS_IsString(argv[0])) return JS_NULL;
+
+    std::size_t length {};
+    const char* text = JS_ToCStringLen(ctx, &length, argv[0]);
+    if (! text) return JS_EXCEPTION;
+    std::int32_t id {};
+    const auto [end, error] = std::from_chars(text, text + length, id);
+    const bool valid = error == std::errc {} && end == text + length && text[0] != '-';
+    JS_FreeCString(ctx, text);
+    if (! valid) return JS_NULL;
+
+    auto* node = FindLayerByID(root, id);
+    return node ? WrapLayerNode(ctx, node) : JS_NULL;
+}
+
 JSValue NodeSceneGetLayerCount(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
     auto* n = GetLayerNode(this_val);
     if (n == nullptr) return JS_NewInt32(ctx, 0);
@@ -4089,6 +4121,7 @@ const JSCFunctionListEntry s_layer_proto_funcs[] = {
     JS_CFUNC_DEF("getChildren", 0, NodeGetChildren),
     JS_CFUNC_DEF("getName", 0, NodeGetName),
     JS_CFUNC_DEF("getLayer", 1, NodeGetLayer),
+    JS_CFUNC_DEF("getLayerByID", 1, NodeSceneGetLayerByID),
     JS_CFUNC_DEF("getLayerCount", 0, NodeSceneGetLayerCount),
     JS_CFUNC_DEF("getEffect", 1, NodeGetEffect),
     JS_CFUNC_DEF("getEffectCount", 0, NodeGetEffectCount),

@@ -551,8 +551,9 @@ void CustomShaderPass::prepare(Scene& scene, const Device& device, RenderingReso
         {
             VkColorComponentFlags colorMask =
                 VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT;
-            bool writes_alpha =
-                m_desc.camera_override != nullptr ||
+            const bool link_capture = IsSpecLinkTex(m_desc.output);
+            bool       writes_alpha =
+                link_capture || m_desc.camera_override != nullptr ||
                 ! (m_desc.node->Camera().empty() || sstart_with(m_desc.node->Camera(), "global"));
 
             if (writes_alpha) colorMask |= VK_COLOR_COMPONENT_A_BIT;
@@ -560,7 +561,9 @@ void CustomShaderPass::prepare(Scene& scene, const Device& device, RenderingReso
 
             SetBlend(blendmode, color_blend);
             SetAlphaBlendWritePolicy(color_blend, writes_alpha);
-            if (writes_alpha && (material_ref.name == "text" || m_desc.camera_override) &&
+            if (writes_alpha &&
+                (material_ref.name == "text" || m_desc.camera_override != nullptr ||
+                 link_capture) &&
                 color_blend.blendEnable)
                 color_blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
             m_desc.blending = color_blend.blendEnable;

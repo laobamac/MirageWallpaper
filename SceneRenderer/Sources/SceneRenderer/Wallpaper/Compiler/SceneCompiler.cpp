@@ -7036,6 +7036,8 @@ std::shared_ptr<Scene> FinalizeScene(ParseContext& context) {
         runtime.SetSceneRoot(scene->sceneGraph.as_ptr());
         scripts->ApplyPendingValues();
         scene->CommitDynamicTopology();
+        scene->CommitNodeVisibilityChanges();
+        (void)scene->ConsumeRenderGraphDirty();
         sr::script::InstallScriptScene(*scene, std::move(scripts));
     }
     if (scene->hdr_render_targets) {

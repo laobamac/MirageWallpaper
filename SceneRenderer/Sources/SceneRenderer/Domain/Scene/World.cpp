@@ -1731,10 +1731,11 @@ std::string Scene::EnsureLinkRenderTarget(WallpaperLayerId source_layer,
     if (renderTargets.count(link_key) == 0) {
         auto sz                 = source_node.Size();
         renderTargets[link_key] = {
-            .width      = sz.x() > 0 ? static_cast<i32>(sz.x()) : ortho[0],
-            .height     = sz.y() > 0 ? static_cast<i32>(sz.y()) : ortho[1],
-            .allowReuse = false,
-            .hdr_format = hdr_render_targets,
+            .width                = sz.x() > 0 ? static_cast<i32>(sz.x()) : ortho[0],
+            .height               = sz.y() > 0 ? static_cast<i32>(sz.y()) : ortho[1],
+            .allowReuse           = false,
+            .clear_on_first_write = true,
+            .hdr_format           = hdr_render_targets,
         };
     }
     return link_key;
