@@ -48,6 +48,8 @@ final class DesktopOverrideService {
         static let ownedCacheHashes = "DesktopOverrideOwnedCacheHashes"
         static let cacheBookmark = "DesktopOverrideCacheBookmark"
         static let originalSnapshots = "DesktopOverrideOriginalSnapshots"
+        static let preservedAcrossPowerOff = "DesktopOverridePreservedAcrossPowerOff"
+        static let unbackedPersistentKeys = "DesktopOverrideUnbackedPersistentKeys"
     }
 
     private struct CaptureGeometry: Codable, Equatable {
@@ -88,6 +90,7 @@ final class DesktopOverrideService {
     private var captureGeometries: [CGDirectDisplayID: CaptureGeometry] = [:]
     private var screenParametersObserver: NSObjectProtocol?
     private var activeSpaceObserver: NSObjectProtocol?
+    private var powerOffObserver: NSObjectProtocol?
     private static let captureRetryDelays: [TimeInterval] = [1.0, 2.0, 4.0, 6.0, 8.0, 10.0]
     private var pendingTargets: Set<URL> = [] {
         didSet {
@@ -104,6 +107,7 @@ final class DesktopOverrideService {
     private let ownedCacheHashesLock = NSLock()
     private let fileLifecycleLock = NSRecursiveLock()
     private var isTerminating = false
+    private var isSystemPoweringOff = false
     private var isRestoring = false
     private var restoreGeneration = UUID()
     private var recoveryDisplayKeys: Set<String> = []
@@ -120,6 +124,9 @@ final class DesktopOverrideService {
         activeSpaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.resumeStaticOverride() }
+        powerOffObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.isSystemPoweringOff = true }
     }
 
     deinit {
@@ -129,6 +136,28 @@ final class DesktopOverrideService {
         if let activeSpaceObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(activeSpaceObserver)
         }
+        if let powerOffObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(powerOffObserver)
+        }
+    }
+
+    private func isPowerOffTermination() -> Bool {
+        if isSystemPoweringOff { return true }
+        guard let event = NSAppleEventManager.shared().currentAppleEvent,
+              let reason = event.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason))?.typeCodeValue else {
+            return false
+        }
+        let powerOffReasons: [OSType] = [
+            OSType(kAERestart),
+            OSType(kAEShutDown),
+            OSType(kAELogOut),
+            OSType(kAEReallyLogOut)
+        ]
+        if powerOffReasons.contains(reason) {
+            isSystemPoweringOff = true
+            return true
+        }
+        return false
     }
 
     private var mode: Mode {
@@ -184,7 +213,12 @@ final class DesktopOverrideService {
     func recoverAtLaunch() {
         registerExistingOverrideHashes()
         reconcileInstalledOverrides()
-        if mode == .transient && !preserveForDynamicLockScreen {
+        let preservedAcrossPowerOff = defaults.bool(forKey: Key.preservedAcrossPowerOff)
+        if preservedAcrossPowerOff {
+            defaults.removeObject(forKey: Key.preservedAcrossPowerOff)
+            defaults.synchronize()
+        }
+        if mode == .transient && !preserveForDynamicLockScreen && !preservedAcrossPowerOff {
             recoveryDisplayKeys = storedOverrideDisplayKeys()
         }
         if !capturesSuspended {
@@ -237,15 +271,6 @@ final class DesktopOverrideService {
         let geometry = captureGeometry(for: screen)
         captureGeometries[displayID] = geometry
         pendingCapture[displayID]?.cancel()
-        if preserveForDynamicLockScreen && !isEnabled {
-            captureRequests[displayID] = nil
-            pendingCapture[displayID] = nil
-            notchRefreshDisplays.remove(displayID)
-            Task { @MainActor in
-                DynamicLockScreenManager.shared.restoreSystemDesktopFallbacks()
-            }
-            return
-        }
         let request = CaptureRequest(id: UUID(), wallpaperID: wallpaper.id, geometry: geometry,
                                      space: activeSpace(for: displayID))
         captureRequests[displayID] = request
@@ -282,13 +307,13 @@ final class DesktopOverrideService {
     @MainActor
     func finalizeForApplicationTermination() {
         guard preserveForDynamicLockScreen else { return }
-        guard isEnabled else {
+        guard isEnabled || isPowerOffTermination() else {
             DynamicLockScreenManager.shared.restoreSystemDesktopFallbacks()
             DynamicLockScreenManager.shared.refreshExtension()
             return
         }
         scheduleCaptureForAllScreens()
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(1.5)
         while Date() < deadline && (!pendingCapture.isEmpty || !captureRequests.isEmpty) {
             RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05))
         }
@@ -327,7 +352,6 @@ final class DesktopOverrideService {
 
     private func isCurrentCapture(_ request: CaptureRequest, forDisplay displayID: CGDirectDisplayID) -> Bool {
         guard captureRequests[displayID] == request, !isTerminating, !isRestoring, !capturesSuspended,
-              !preserveForDynamicLockScreen || isEnabled,
               request.space == activeSpace(for: displayID),
               let screen = screen(for: displayID), captureGeometry(for: screen) == request.geometry else { return false }
         return AppDelegate.shared.wallpaperViewModel.renderer
@@ -560,15 +584,11 @@ final class DesktopOverrideService {
                 self.install(url, forDisplay: displayID, request: request)
                 return
             }
-            if self.isEnabled {
-                do {
-                    _ = try DynamicLockScreenManager.shared.updateDesktopFallback(
-                        from: url, forDisplay: displayID)
-                } catch {
-                    NSLog("[Mirage] 更新动态锁屏桌面备用图失败: \(error.localizedDescription)")
-                }
-            } else {
-                DynamicLockScreenManager.shared.restoreSystemDesktopFallbacks()
+            do {
+                _ = try DynamicLockScreenManager.shared.updateDesktopFallback(
+                    from: url, forDisplay: displayID)
+            } catch {
+                NSLog("[Mirage] 更新动态锁屏桌面备用图失败: \(error.localizedDescription)")
             }
             self.pendingTargets.remove(url)
             self.captureRequests[displayID] = nil
@@ -646,8 +666,9 @@ final class DesktopOverrideService {
         let currentURL = NSWorkspace.shared.desktopImageURL(for: screen)?.resolvingSymlinksInPath()
         if let picture, isMirageGenerated(picture.url) {
             adoptLegacyOverride(for: displayID, key: key, current: picture.url)
-            guard storedOverrideDisplayKeys().contains(key),
-                  storedBackupRecords()[key].map({ isUsablePicture($0.url) }) == true else {
+            let hasBackup = storedBackupRecords()[key].map({ isUsablePicture($0.url) }) == true
+            let isUnbackedPersistent = isEnabled && storedUnbackedPersistentKeys().contains(key)
+            guard storedOverrideDisplayKeys().contains(key), hasBackup || isUnbackedPersistent else {
                 return failBackup(NSLocalizedString("找不到可用的原壁纸备份，已暂停壁纸覆盖", comment: ""), forDisplay: displayID)
             }
             return true
@@ -664,6 +685,17 @@ final class DesktopOverrideService {
         } else if picture == nil, let currentURL, store.usesMirageExtension(for: uuid, in: space),
                   let fallback = disabledExtensionBackup(for: displayID, on: screen, currentURL: currentURL) {
             backup = fallback
+        } else if picture == nil, isEnabled, store.hasDesktopSlot(for: uuid, in: space),
+                  !store.usesMirageExtension(for: uuid, in: space) {
+            if let currentURL, !isMirageGenerated(currentURL), isUsablePicture(currentURL) {
+                let options = NSWorkspace.shared.desktopImageOptions(for: screen).map(DesktopWallpaperOptions.init)
+                backup = DesktopWallpaperBackup(url: currentURL, options: options, encodedOptions: nil)
+            } else {
+                var unbacked = storedUnbackedPersistentKeys()
+                unbacked.insert(key)
+                saveUnbackedPersistentKeys(unbacked)
+                return true
+            }
         } else {
             return failBackup(picture == nil
                 ? NSLocalizedString("系统壁纸格式不受支持或当前空间无法确定，已暂停壁纸覆盖", comment: "")
@@ -747,6 +779,14 @@ final class DesktopOverrideService {
     func prepareForApplicationTermination(completion: @escaping () -> Void) {
         isTerminating = true
         cancelCaptures()
+        if !preserveForDynamicLockScreen, !isEnabled, mode == .transient,
+           isPowerOffTermination(),
+           AppDelegate.shared.globalSettingsViewModel.savedSettings.autoStart {
+            defaults.set(true, forKey: Key.preservedAcrossPowerOff)
+            defaults.synchronize()
+            DispatchQueue.main.async(execute: completion)
+            return
+        }
         restoreIfTransient(completion: completion)
     }
 
@@ -793,7 +833,12 @@ final class DesktopOverrideService {
                 finishRestoring(key: key)
                 continue
             }
-            guard let backup = records[key], isUsablePicture(backup.url) else { continue }
+            guard let backup = records[key], isUsablePicture(backup.url) else {
+                if storedUnbackedPersistentKeys().contains(key) {
+                    finishRestoring(key: key)
+                }
+                continue
+            }
             if !isMirageGenerated(current.url), current.url != backup.url.resolvingSymlinksInPath() {
                 continue
             }
@@ -863,6 +908,23 @@ final class DesktopOverrideService {
         var originals = storedOriginalSnapshots()
         originals.removeValue(forKey: key)
         saveOriginalSnapshots(originals)
+        var unbacked = storedUnbackedPersistentKeys()
+        if unbacked.remove(key) != nil {
+            saveUnbackedPersistentKeys(unbacked)
+        }
+    }
+
+    private func storedUnbackedPersistentKeys() -> Set<String> {
+        Set(defaults.stringArray(forKey: Key.unbackedPersistentKeys) ?? [])
+    }
+
+    private func saveUnbackedPersistentKeys(_ values: Set<String>) {
+        if values.isEmpty {
+            defaults.removeObject(forKey: Key.unbackedPersistentKeys)
+        } else {
+            defaults.set(values.sorted(), forKey: Key.unbackedPersistentKeys)
+        }
+        defaults.synchronize()
     }
 
     private func storedOriginalSnapshots() -> [String: OriginalSnapshot] {
@@ -995,28 +1057,25 @@ final class DesktopOverrideService {
     }
 
     func dynamicLockScreenFallbackURL(forDisplay displayID: CGDirectDisplayID) -> URL? {
-        if isEnabled,
-           let installed = installedURL(for: displayID),
+        if let configuration = dynamicLockScreenConfiguration {
+            let displayKey = baseBackupKey(for: displayID)
+            let record = configuration.displays["display-\(displayID)"]
+                ?? configuration.displays.values.first { $0.displayKey == displayKey }
+            if let path = record?.desktopFallbackPath,
+               path != record?.systemFallbackPath,
+               FileManager.default.fileExists(atPath: path) {
+                return URL(fileURLWithPath: path)
+            }
+        }
+        if let installed = installedURL(for: displayID),
            FileManager.default.fileExists(atPath: installed.path) {
             return installed
         }
-        if !isEnabled, let backup = backupURL(for: displayID) {
-            return backup
+        if let original = storedOriginalSnapshots()[backupKey(for: displayID)]?.url,
+           isUsablePicture(original) {
+            return original
         }
-        if let screen = screen(for: displayID),
-           let current = NSWorkspace.shared.desktopImageURL(for: screen) {
-            var isDirectory: ObjCBool = false
-            if FileManager.default.fileExists(atPath: current.path, isDirectory: &isDirectory),
-               !isDirectory.boolValue,
-               isEnabled || !isMirageGenerated(current) {
-                return current
-            }
-        }
-        let fallback = Self.systemFallbackPicture()
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: fallback.path, isDirectory: &isDirectory),
-              !isDirectory.boolValue else { return nil }
-        return fallback
+        return nil
     }
 
     func dynamicLockScreenSystemFallbackURL(forDisplay displayID: CGDirectDisplayID) -> URL? {
@@ -1079,7 +1138,7 @@ final class DesktopOverrideService {
 
     private func isDynamicLockScreenFallback(_ url: URL) -> Bool {
         guard let container = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: "group.cn.laobamac.Mirage")
+            forSecurityApplicationGroupIdentifier: MirageLockBridge.groupID)
         else { return false }
         let directory = container.appendingPathComponent(
             "DynamicLockScreen/DesktopFallbacks", isDirectory: true)
@@ -1597,11 +1656,6 @@ final class DesktopOverrideService {
     func didChangeEnabled(_ enabled: Bool) {
         if mode != .none {
             mode = enabled ? .persistent : .transient
-        }
-        if preserveForDynamicLockScreen && !enabled {
-            Task { @MainActor in
-                DynamicLockScreenManager.shared.restoreSystemDesktopFallbacks()
-            }
         }
         guard enabled else { return }
         scheduleCaptureForAllScreens()

@@ -573,6 +573,13 @@ final class MirageLockRenderer {
         CATransaction.setDisableActions(true)
         lockPreviewLayer.contents = previewImage ?? MirageSnapshotProvider.safeBackground
         CATransaction.commit()
+        if dynamicEnabled, desktopFallbackPath == nil, !isLocked, !holdsLockPreview {
+            if isWeb {
+                desktopImageLayer?.contents = resolvedDesktopFallbackImage()
+            } else if desktopLayer != nil {
+                enqueueDesktopFallback(force: true)
+            }
+        }
     }
 
     private func loadLockPreview(_ entry: MirageLockDisplayConfiguration) {
@@ -583,6 +590,14 @@ final class MirageLockRenderer {
             NSLog("[MirageLock] display %u preview unavailable, using %@", outputDisplayID,
                   previewImage == nil ? "safe background" : "cached preview")
         }
+    }
+
+    private func resolvedDesktopFallbackImage() -> CGImage? {
+        if let image = desktopFallbackPath.flatMap(Self.loadImage) { return image }
+        if dynamicEnabled, let preview = previewImage ?? MirageSnapshotProvider.previewImage(for: configuration) {
+            return preview
+        }
+        return Self.systemFallbackImage() ?? Self.solidImage()
     }
 
     func updateDesktopFallback(path: String?) {
@@ -597,7 +612,7 @@ final class MirageLockRenderer {
             layer.contentsScale = rootLayer.contentsScale
             layer.contentsGravity = .resizeAspectFill
             layer.zPosition = 1_000_000
-            layer.contents = path.flatMap(Self.loadImage) ?? Self.systemFallbackImage() ?? Self.solidImage()
+            layer.contents = resolvedDesktopFallbackImage()
             layer.opacity = isLocked || holdsLockPreview ? 0 : 1
             if desktopImageLayer == nil { rootLayer.addSublayer(layer) }
             desktopImageLayer = layer
@@ -613,8 +628,8 @@ final class MirageLockRenderer {
     }
 
     private func enqueueDesktopFallback(force: Bool) {
-        let image = desktopFallbackPath.flatMap(Self.loadImage) ?? Self.systemFallbackImage() ?? Self.solidImage()
-        guard let image, let sample = Self.makeStillSampleBuffer(from: image) else { return }
+        guard let image = resolvedDesktopFallbackImage(),
+              let sample = Self.makeStillSampleBuffer(from: image) else { return }
         let layer: AVSampleBufferDisplayLayer
         if let existing = desktopLayer {
             layer = existing

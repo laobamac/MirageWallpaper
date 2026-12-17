@@ -138,6 +138,10 @@ struct DesktopWallpaperStore {
         return first
     }
 
+    func hasDesktopSlot(for displayUUID: String, in space: String?) -> Bool {
+        desktops(for: displayUUID, in: space) != nil
+    }
+
     func usesMirageExtension(for displayUUID: String, in space: String?) -> Bool {
         guard let desktops = desktops(for: displayUUID, in: space) else { return false }
         return desktops.allSatisfy { desktop in

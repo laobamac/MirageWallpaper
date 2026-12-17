@@ -700,7 +700,7 @@ final class RendererController {
     var onScriptStorageChanged: ((CGDirectDisplayID, String, UUID?, [String: String]) -> Void)?
     private var storageRequests: [String: (RendererProcess, () -> Void)] = [:]
 
-    func refreshScriptStorage(wallpaperID: String? = nil) async {
+    func refreshScriptStorage(wallpaperID: String? = nil, timeout: TimeInterval = 2) async {
         await withCheckedContinuation { continuation in
             queue.async { [self] in
                 let group = DispatchGroup()
@@ -710,7 +710,7 @@ final class RendererController {
                     group.enter()
                     storageRequests[token] = (handle, { group.leave() })
                     handle.send(["cmd": "exportScriptStorage", "token": token])
-                    queue.asyncAfter(deadline: .now() + 2) { [weak self] in
+                    queue.asyncAfter(deadline: .now() + timeout) { [weak self] in
                         self?.storageRequests.removeValue(forKey: token)?.1()
                     }
                 }
@@ -957,8 +957,10 @@ final class RendererController {
     }
 
     func snapshot(onDisplay displayID: CGDirectDisplayID, path: String,
+                  timeout: TimeInterval? = nil,
                   completion: @escaping (Bool) -> Void) {
         let token = UUID().uuidString
+        let effectiveTimeout = timeout ?? Self.snapshotTimeout
         queue.async { [weak self] in
             guard let self else {
                 DispatchQueue.main.async { completion(false) }
@@ -970,7 +972,7 @@ final class RendererController {
             }
             self.snapshotPending[token] = completion
             handle.send(["cmd": "snapshot", "path": path, "token": token])
-            self.queue.asyncAfter(deadline: .now() + Self.snapshotTimeout) { [weak self] in
+            self.queue.asyncAfter(deadline: .now() + effectiveTimeout) { [weak self] in
                 guard let self, let pending = self.snapshotPending.removeValue(forKey: token)
                 else { return }
                 NSLog("[Mirage] 壁纸截图超时 (显示器=\(displayID))")

@@ -322,8 +322,7 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
                 let display = configuration.display(
                     for: displayID, displayKey: active?.displayKey ?? displayID.flatMap(wallpaperDisplayKey),
                     selectedKey: active?.configurationKey, isPreview: active?.isPreview == true)
-                let showWallpaper = configuration.enabled != false &&
-                    (active?.isPreview == true || self.presentation != .desktop)
+                let showWallpaper = configuration.enabled != false
                 let cached = showWallpaper ? display.flatMap { active?.renderer?.cachedPreview(for: $0) } : nil
                 NSLog("[MirageLock] snapshot display %u lockPreview=%d cached=%d", displayID ?? 0, showWallpaper, cached != nil)
                 guard let snapshot = MirageSnapshotProvider.makeSnapshot(
@@ -685,9 +684,10 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
 
     private func updateAgentPresentation(_ mode: String?) {
         let sessionLocked = Self.currentScreenLockState()
-        if presentation == .desktop && (sessionLocked == true || (sessionLocked == nil && mode == "locked")) {
+        let modeIsLocked = mode.map { $0.lowercased().contains("lock") } ?? false
+        if presentation == .desktop && (sessionLocked == true || (sessionLocked == nil && modeIsLocked)) {
             setLocked(true)
-        } else if presentation == .locked, mode != nil, mode != "locked", sessionLocked == false {
+        } else if presentation == .locked, mode != nil, !modeIsLocked, sessionLocked == false {
             setLocked(false)
         }
     }

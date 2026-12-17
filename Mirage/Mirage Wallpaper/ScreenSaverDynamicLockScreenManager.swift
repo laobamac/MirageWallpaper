@@ -137,12 +137,13 @@ final class ScreenSaverDynamicLockScreenManager: ObservableObject {
         UserDefaults.standard.set(true, forKey: enabledKey)
         DynamicLockScreenModeStore.activate(.screenSaver)
         ScreenSaverManager.shared.migrateDynamicLockScreenConfigurationIfNeeded()
-        if ScreenSaverManager.shared.configuredDynamicLockScreenWallpaperID() != nil,
-           !ScreenSaverManager.shared.isDynamicLockScreenInstalled {
-            do {
-                try ScreenSaverManager.shared.installDynamicLockScreen()
-            } catch {
-                NSLog("[Mirage] 安装方案 B 锁屏组件失败: %@", error.localizedDescription)
+        if !ScreenSaverManager.shared.isDynamicLockScreenInstalled {
+            deploymentQueue.async {
+                do {
+                    try ScreenSaverManager.shared.installDynamicLockScreen()
+                } catch {
+                    NSLog("[Mirage] 安装方案 B 锁屏组件失败: %@", error.localizedDescription)
+                }
             }
         }
         reassertIfEnabled()
@@ -180,7 +181,7 @@ final class ScreenSaverDynamicLockScreenManager: ObservableObject {
             if configurationRequestID == requestID { configurationRequestID = nil }
         }
         let model = AppDelegate.shared.wallpaperViewModel
-        await model.refreshScriptStorage(for: wallpaper)
+        await model.refreshScriptStorage(for: wallpaper, timeout: 0.35)
         guard configurationRequestID == requestID, isEnabled,
               DynamicLockScreenModeStore.active == .screenSaver, !Task.isCancelled else {
             throw CancellationError()

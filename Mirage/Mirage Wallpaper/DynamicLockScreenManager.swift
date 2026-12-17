@@ -4,6 +4,7 @@
 //  Copyright © 2026 王孝慈. All rights reserved.
 //
 
+import AVFoundation
 import AppKit
 import CryptoKit
 import Darwin
@@ -169,6 +170,7 @@ final class DynamicLockScreenManager: ObservableObject {
         var displayKey: String? = nil
         var runtime: WallpaperRenderSnapshot? = nil
         var runtimeRevision: UUID? = nil
+        var previewIsProvisional: Bool = false
     }
 
     struct PreparedConfiguration {
@@ -351,7 +353,7 @@ final class DynamicLockScreenManager: ObservableObject {
             }
         }
         let model = AppDelegate.shared.wallpaperViewModel
-        await model.refreshScriptStorage(for: wallpaper)
+        await model.refreshScriptStorage(for: wallpaper, timeout: 0.35)
         guard configurationRequestID == requestID, canUse, !Task.isCancelled else { throw CancellationError() }
         var runtime = runtime
         var properties = properties
@@ -377,27 +379,33 @@ final class DynamicLockScreenManager: ObservableObject {
         let previewDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("mirage-lock-preview-\(UUID().uuidString)", isDirectory: true)
         defer { previewQueue.async { try? FileManager.default.removeItem(at: previewDirectory) } }
-        let webDeployment: WallpaperDeployment?
-        if wallpaper.kind == .web {
-            webDeployment = try await withCheckedThrowingContinuation { continuation in
-                deploymentQueue.async {
-                    continuation.resume(with: Result { try Self.deploy(wallpaper: wallpaper, in: container) })
-                }
+        let resolvedRuntime = runtime
+        let resolvedProperties = properties
+        async let deploymentTask: WallpaperDeployment = withCheckedThrowingContinuation { continuation in
+            deploymentQueue.async {
+                continuation.resume(with: Result { try Self.deploy(wallpaper: wallpaper, in: container) })
             }
-        } else {
-            webDeployment = nil
+        }
+        async let capturedTask = captureFastPreviews(for: wallpaper, runtime: resolvedRuntime, properties: resolvedProperties,
+                                                     displays: displays, directory: previewDirectory)
+        let stagedDeployment: WallpaperDeployment
+        do {
+            stagedDeployment = try await deploymentTask
+        } catch {
+            _ = await capturedTask
+            guard configurationRequestID == requestID, canUse, !Task.isCancelled else { throw CancellationError() }
+            MirageLogService.shared.append("Lock screen preview/deployment: \(error.localizedDescription)",
+                                           source: "wallpaper-extension")
+            throw error
         }
         defer {
-            if !committed, let webDeployment {
-                deploymentQueue.async { try? FileManager.default.removeItem(at: webDeployment.root) }
+            if !committed {
+                deploymentQueue.async { try? FileManager.default.removeItem(at: stagedDeployment.root) }
             }
         }
+        let captured = await capturedTask
         guard configurationRequestID == requestID, canUse, !Task.isCancelled else { throw CancellationError() }
         try Self.validateWebTrust(for: wallpaper)
-        let captured = await capturePreviews(for: wallpaper, runtime: runtime, properties: properties,
-                                            fps: fps, displays: displays, loadFromMemory: loadFromMemory,
-                                            directory: previewDirectory, webDeployment: webDeployment?.web)
-        guard configurationRequestID == requestID, canUse, !Task.isCancelled else { throw CancellationError() }
         let prepared: PreparedConfiguration
         do {
             prepared = try await withCheckedThrowingContinuation { continuation in
@@ -406,7 +414,7 @@ final class DynamicLockScreenManager: ObservableObject {
                         try Self.prepareConfiguration(wallpaper, runtime: runtime, properties: properties,
                                                       fps: fps, displays: captured,
                                                       loadFromMemory: loadFromMemory, container: container,
-                                                      using: webDeployment)
+                                                      using: stagedDeployment)
                     })
                 }
             }
@@ -438,6 +446,21 @@ final class DynamicLockScreenManager: ObservableObject {
         if sourceDisplay == nil || connectionState == .failed || activeProbe == nil {
             registerExtension()
         }
+        let provisionalIDs = Set(captured.filter(\.previewIsProvisional).map(\.displayID))
+        if !provisionalIDs.isEmpty, let configurationURL,
+           let committedConfig = try? JSONDecoder().decode(DynamicLockScreenConfiguration.self, from: prepared.data) {
+            let provisionalRecords = committedConfig.displays.values
+                .filter { provisionalIDs.contains($0.displayID) }
+                .sorted { $0.displayID < $1.displayID }
+            if let first = provisionalRecords.first {
+                let previewSource = (first.kind == "web" ? (try? Self.deployedWallpaper(for: first)) : nil) ?? wallpaper
+                let provisionalSnapshots = provisionalRecords.map(Self.previewSnapshot)
+                startPreviewUpdate(for: previewSource, runtime: runtime, properties: properties,
+                                   fps: first.fps, displays: provisionalSnapshots, loadFromMemory: loadFromMemory,
+                                   deployment: prepared.root, configurationURL: configurationURL,
+                                   initialDelay: .zero)
+            }
+        }
         for (key, snapshot) in model.renderSnapshots(for: wallpaper.id) {
             guard let id = DisplayRegistry.shared.displayID(for: DisplayKey(rawValue: key)) else { continue }
             updateRuntime(snapshot, wallpaper: wallpaper, displayKey: key, displayID: id)
@@ -447,7 +470,8 @@ final class DynamicLockScreenManager: ObservableObject {
     private func startPreviewUpdate(for wallpaper: WEWallpaper, runtime: WallpaperRuntimeState,
                                     properties: [String: WEProjectProperty], fps: Int,
                                     displays: [DisplaySnapshot], loadFromMemory: Bool,
-                                    deployment: URL, configurationURL: URL) {
+                                    deployment: URL, configurationURL: URL,
+                                    initialDelay: Duration = .milliseconds(500)) {
         previewTask?.cancel()
         let requestID = UUID()
         previewRequestID = requestID
@@ -460,7 +484,9 @@ final class DynamicLockScreenManager: ObservableObject {
                     resumePreviewRecoveryIfNeeded()
                 }
             }
-            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            if initialDelay > .zero {
+                do { try await Task.sleep(for: initialDelay) } catch { return }
+            }
             let directory = FileManager.default.temporaryDirectory
                 .appendingPathComponent("mirage-lock-preview-\(UUID().uuidString)", isDirectory: true)
             defer { previewQueue.async { try? FileManager.default.removeItem(at: directory) } }
@@ -550,7 +576,8 @@ final class DynamicLockScreenManager: ObservableObject {
             for path in previousPaths.subtracting(currentPaths) {
                 let url = URL(fileURLWithPath: path)
                 guard url.deletingLastPathComponent().standardizedFileURL == deployment.standardizedFileURL,
-                      url.lastPathComponent.hasPrefix("rendered-preview-"), url.pathExtension == "png" else { continue }
+                      url.lastPathComponent.hasPrefix("rendered-preview-"),
+                      url.pathExtension == "png" || url.pathExtension == "jpg" else { continue }
                 try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: path)
             }
         }
@@ -562,12 +589,128 @@ final class DynamicLockScreenManager: ObservableObject {
         let cutoff = Date().addingTimeInterval(-300)
         let files = (try? FileManager.default.contentsOfDirectory(at: deployment,
             includingPropertiesForKeys: [.contentModificationDateKey], options: .skipsHiddenFiles)) ?? []
-        for file in files where file.lastPathComponent.hasPrefix("rendered-preview-") && file.pathExtension == "png" {
+        for file in files where file.lastPathComponent.hasPrefix("rendered-preview-")
+            && (file.pathExtension == "png" || file.pathExtension == "jpg") {
             guard !referenced.contains(file.path),
                   let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
                   modified < cutoff else { continue }
             try? FileManager.default.removeItem(at: file)
         }
+    }
+
+    private func canReuseActiveRenderer(for wallpaper: WEWallpaper, display: DisplaySnapshot,
+                                        runtime: WallpaperRuntimeState,
+                                        properties: [String: WEProjectProperty]) -> Bool {
+        guard let key = display.displayKey.map(DisplayKey.init(rawValue:)),
+              let active = AppDelegate.shared.wallpaperViewModel.state(for: key),
+              active.wallpaper.id == wallpaper.id else { return false }
+        let colorAdjustment = display.runtime?.colorAdjustment ?? runtime.colorAdjustment
+        guard active.runtime.colorAdjustment == colorAdjustment else { return false }
+        if wallpaper.kind != .web {
+            let fillMode = display.runtime.flatMap { FillMode(rawValue: $0.fillMode) } ?? runtime.fillMode
+            let speed = display.runtime?.speed ?? runtime.speed
+            guard active.runtime.position == display.position,
+                  active.runtime.fillMode == fillMode,
+                  active.runtime.speed == speed else { return false }
+        }
+        let targetProperties = display.runtime?.rawProperties
+            ?? WallpaperPropertyEncoding.values(properties).mapValues(AnyCodableValue.init)
+        let activeProperties = WallpaperPropertyEncoding.values(
+            AppDelegate.shared.wallpaperViewModel.effectiveProperties(for: wallpaper, runtime: active.runtime)
+        ).mapValues(AnyCodableValue.init)
+        return activeProperties == targetProperties
+    }
+
+    private func captureFastPreviews(for wallpaper: WEWallpaper, runtime: WallpaperRuntimeState,
+                                     properties: [String: WEProjectProperty],
+                                     displays: [DisplaySnapshot],
+                                     directory: URL) async -> [DisplaySnapshot] {
+        guard (try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)) != nil else {
+            return displays
+        }
+        let renderer = AppDelegate.shared.wallpaperViewModel.renderer
+        return await withTaskGroup(of: DisplaySnapshot.self) { group in
+            for display in displays {
+                group.addTask { @MainActor in
+                    var result = display
+                    guard !Task.isCancelled else { return result }
+                    let captureDisplayID = display.displayKey.flatMap {
+                        DisplayRegistry.shared.displayID(for: DisplayKey(rawValue: $0))
+                    } ?? display.displayID
+                    if self.canReuseActiveRenderer(for: wallpaper, display: display, runtime: runtime, properties: properties) {
+                        let url = directory.appendingPathComponent("display-\(display.displayID).heic")
+                        let captured = await withCheckedContinuation { continuation in
+                            renderer.snapshot(onDisplay: captureDisplayID, path: url.path, timeout: 0.45) {
+                                continuation.resume(returning: $0)
+                            }
+                        }
+                        if captured {
+                            result.renderedPreviewSource = url
+                            result.previewIsProvisional = false
+                            return result
+                        }
+                    }
+                    result.previewIsProvisional = true
+                    let fallbackURL = directory.appendingPathComponent("provisional-\(display.displayID).jpg")
+                    let quick = await withCheckedContinuation { continuation in
+                        self.previewQueue.async {
+                            continuation.resume(returning: Self.createQuickPreview(for: wallpaper, to: fallbackURL))
+                        }
+                    }
+                    result.renderedPreviewSource = quick
+                    return result
+                }
+            }
+            var results: [DisplaySnapshot] = []
+            for await result in group { results.append(result) }
+            return results
+        }
+    }
+
+    private nonisolated static func createQuickPreview(for wallpaper: WEWallpaper, to url: URL) -> URL? {
+        if wallpaper.kind == .video, writeQuickVideoFrame(from: playableEntryURL(for: wallpaper), to: url) {
+            return url
+        }
+        let preview = wallpaper.previewURL
+        if (try? preview.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+           let source = CGImageSourceCreateWithURL(preview as CFURL, nil),
+           CGImageSourceGetCount(source) > 0 {
+            return preview
+        }
+        if writePlaceholderPreview(to: url) { return url }
+        return nil
+    }
+
+    private nonisolated static func writeQuickVideoFrame(from source: URL, to url: URL) -> Bool {
+        guard FileManager.default.isReadableFile(atPath: source.path) else { return false }
+        let asset = AVURLAsset(url: source)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 1920, height: 1080)
+        generator.requestedTimeToleranceBefore = CMTime(seconds: 1, preferredTimescale: 600)
+        generator.requestedTimeToleranceAfter = CMTime(seconds: 1, preferredTimescale: 600)
+        let image = (try? generator.copyCGImage(at: CMTime(seconds: 0.5, preferredTimescale: 600), actualTime: nil))
+            ?? (try? generator.copyCGImage(at: .zero, actualTime: nil))
+        guard let image,
+              let destination = CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil) else {
+            return false
+        }
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.90] as CFDictionary)
+        return CGImageDestinationFinalize(destination)
+    }
+
+    private nonisolated static func writePlaceholderPreview(to url: URL) -> Bool {
+        guard let context = CGContext(data: nil, width: 32, height: 32, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+        context.setFillColor(red: 0.13, green: 0.16, blue: 0.21, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
+        guard let image = context.makeImage(),
+              let destination = CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil) else {
+            return false
+        }
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.90] as CFDictionary)
+        return CGImageDestinationFinalize(destination)
     }
 
     private func capturePreviews(for wallpaper: WEWallpaper, runtime: WallpaperRuntimeState,
@@ -587,6 +730,15 @@ final class DynamicLockScreenManager: ObservableObject {
                     let captureDisplayID = display.displayKey.flatMap {
                         DisplayRegistry.shared.displayID(for: DisplayKey(rawValue: $0))
                     } ?? display.displayID
+                    if self.canReuseActiveRenderer(for: wallpaper, display: display, runtime: runtime, properties: properties) {
+                        let url = directory.appendingPathComponent("display-\(display.displayID).heic")
+                        let captured = await withCheckedContinuation { continuation in
+                            renderer.snapshot(onDisplay: captureDisplayID, path: url.path) {
+                                continuation.resume(returning: $0)
+                            }
+                        }
+                        if captured { result.renderedPreviewSource = url; return result }
+                    }
                     if wallpaper.kind == .web {
                         let url = directory.appendingPathComponent("display-\(display.displayID).png")
                         let rawProperties = display.runtime?.rawProperties.mapValues(\.foundationValue)
@@ -614,23 +766,6 @@ final class DynamicLockScreenManager: ObservableObject {
                     options.scriptStorage = display.runtime?.scriptStorage
                     options.loadFromMemory = loadFromMemory
                     options.userProperties = display.runtime?.properties(for: wallpaper) ?? properties
-                    if let key = display.displayKey.map(DisplayKey.init(rawValue:)),
-                       let active = AppDelegate.shared.wallpaperViewModel.state(for: key),
-                       active.wallpaper.id == wallpaper.id,
-                       active.runtime.position == options.position,
-                       active.runtime.fillMode == options.fillMode,
-                       active.runtime.speed == options.speed,
-                       active.runtime.colorAdjustment == options.colorAdjustment,
-                       WallpaperPropertyEncoding.values(AppDelegate.shared.wallpaperViewModel.effectiveProperties(
-                        for: wallpaper, runtime: active.runtime)).mapValues(AnyCodableValue.init)
-                        == WallpaperPropertyEncoding.values(options.userProperties).mapValues(AnyCodableValue.init) {
-                        let captured = await withCheckedContinuation { continuation in
-                            renderer.snapshot(onDisplay: captureDisplayID, path: url.path) {
-                                continuation.resume(returning: $0)
-                            }
-                        }
-                        if captured { result.renderedPreviewSource = url; return result }
-                    }
                     let cancellation = MiragePreviewCancellation()
                     let captured = await withTaskCancellationHandler {
                         await withCheckedContinuation { continuation in
@@ -784,7 +919,7 @@ final class DynamicLockScreenManager: ObservableObject {
                     colorAdjustment: snapshot.colorAdjustment,
                     scriptStorage: snapshot.scriptStorage ?? storedStorage,
                     runtimeRevision: revision,
-                    renderedPreviewRevision: revision,
+                    renderedPreviewRevision: display.previewIsProvisional ? UUID() : revision,
                     assetOverlayDirectories: deployment.web?.overlays.map { deployedPath($0.path) },
                     webResourceMappings: webMappings, webTrusted: deployment.web == nil ? nil : true
                 )
@@ -956,7 +1091,7 @@ final class DynamicLockScreenManager: ObservableObject {
         guard configuration.enabled != false else { return false }
         var updated = false
         for record in configuration.displays.values {
-            guard record.renderedPreviewRevision == nil || record.renderedPreviewRevision == record.runtimeRevision,
+            guard record.renderedPreviewRevision == record.runtimeRevision,
                   !hasCurrentPreview(record), let path = record.renderedPreviewPath,
                   let image = renderedPreviewData(source: URL(fileURLWithPath: path)) else { continue }
             let published = try publishPreviews([(previewSnapshot(record), image)],
@@ -1341,20 +1476,33 @@ final class DynamicLockScreenManager: ObservableObject {
     }
 
     private nonisolated static func renderedPreviewURL(displayID: UInt32, data: Data, in root: URL) -> URL {
-        root.appendingPathComponent("rendered-preview-\(displayID)-\(MirageLockBridge.digest(data)).png")
+        let ext = data.starts(with: [0x89, 0x50, 0x4E, 0x47]) ? "png" : "jpg"
+        return root.appendingPathComponent("rendered-preview-\(displayID)-\(MirageLockBridge.digest(data)).\(ext)")
     }
 
     private nonisolated static func renderedPreviewData(source url: URL) -> Data? {
         guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
-              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 4096
-              ] as CFDictionary) else { return nil }
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let maxSize = 2560
+        if let type = CGImageSourceGetType(source) as String?, type == "public.jpeg",
+           let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let width = properties[kCGImagePropertyPixelWidth] as? Int,
+           let height = properties[kCGImagePropertyPixelHeight] as? Int,
+           width > 0, height > 0, max(width, height) <= maxSize,
+           (properties[kCGImagePropertyOrientation] as? Int ?? 1) == 1,
+           let raw = try? Data(contentsOf: url) {
+            return raw
+        }
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxSize
+        ] as CFDictionary) else { return nil }
         let data = NSMutableData()
-        guard let encoder = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil) else { return nil }
-        CGImageDestinationAddImage(encoder, image, nil)
+        guard let encoder = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(encoder, image, [
+            kCGImageDestinationLossyCompressionQuality: 0.90
+        ] as CFDictionary)
         guard CGImageDestinationFinalize(encoder) else { return nil }
         return data as Data
     }
@@ -1461,6 +1609,7 @@ final class DynamicLockScreenManager: ObservableObject {
         activeProbe = nil
         connectionState = .preparing
         registrationErrorMessage = nil
+        let initialTimeout: TimeInterval = (!forceRestart && !forceRegistration && ProcessInfo.processInfo.systemUptime < 120) ? 25 : 8
         registrationQueue.async { [weak self] in
             guard requests.isCurrent(requestID) else { return }
             let log: (String) -> Void = { MirageLogService.shared.append($0, source: "wallpaper-extension") }
@@ -1472,6 +1621,7 @@ final class DynamicLockScreenManager: ObservableObject {
                     appURL: appURL, extensionURL: extensionURL, container: container,
                     previousFingerprint: previousFingerprint, forceRestart: forceRestart,
                     forceRegistration: forceRegistration, requireAcknowledgement: needsAcknowledgement,
+                    initialAcknowledgementTimeout: initialTimeout,
                     system: system,
                     isCurrent: { requests.isCurrent(requestID) })
             }

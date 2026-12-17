@@ -114,6 +114,7 @@ enum WallpaperExtensionController {
     static func register(appURL: URL, extensionURL: URL, container: URL,
                          previousFingerprint: String?, forceRestart: Bool,
                          forceRegistration: Bool = false, requireAcknowledgement: Bool = false,
+                         initialAcknowledgementTimeout: TimeInterval = 8,
                          system: System = .live,
                          isCurrent: () -> Bool) throws -> Registration {
         try check(isCurrent)
@@ -171,7 +172,7 @@ enum WallpaperExtensionController {
             for recovery in 0..<2 {
                 try check(isCurrent)
                 system.notify()
-                let acknowledgementTimeout: TimeInterval = restarted ? 75 : 8
+                let acknowledgementTimeout: TimeInterval = restarted ? 75 : initialAcknowledgementTimeout
                 var deadline = system.now() + (needsAcknowledgement ? acknowledgementTimeout : 1)
                 var reportedError: String?
                 while system.now() < deadline {

@@ -60,8 +60,8 @@ class WallpaperViewModel: PlaylistPlayback {
     }
 
     @MainActor
-    func refreshScriptStorage(for wallpaper: WEWallpaper? = nil) async {
-        await renderer.refreshScriptStorage(wallpaperID: wallpaper?.id)
+    func refreshScriptStorage(for wallpaper: WEWallpaper? = nil, timeout: TimeInterval = 2) async {
+        await renderer.refreshScriptStorage(wallpaperID: wallpaper?.id, timeout: timeout)
     }
 
     private struct PreviewSelection {
