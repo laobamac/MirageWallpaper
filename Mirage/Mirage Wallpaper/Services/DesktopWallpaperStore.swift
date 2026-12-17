@@ -108,7 +108,7 @@ struct DesktopWallpaperStore {
               ["Displays", "Spaces", "SystemDefault", "AllSpacesAndDisplays"].contains(where: {
                   root[$0] is [String: Any]
               }), ["Displays", "Spaces", "SystemDefault", "AllSpacesAndDisplays"].allSatisfy({
-                  root[$0] == nil || root[$0] is [String: Any] || root[$0] as? String == "$null"
+                  Self.isUnset(root[$0]) || root[$0] is [String: Any]
               }) else { return nil }
         self.root = root
         var references: Set<URL> = []
@@ -172,39 +172,56 @@ struct DesktopWallpaperStore {
         return left.isEqual(right)
     }
 
+    private static func isUnset(_ value: Any?) -> Bool {
+        value == nil || value as? String == "$null"
+    }
+
+    private static func desktopSlot(_ value: Any?) -> [String: Any]? {
+        guard let slot = value as? [String: Any] else { return nil }
+        if slot["Type"] as? String == "idle",
+           slot["Idle"] is [String: Any],
+           isUnset(slot["Desktop"]),
+           isUnset(slot["Linked"]) {
+            return nil
+        }
+        return slot
+    }
+
     private func desktops(for displayUUID: String, in spaceID: String?) -> [[String: Any]]? {
         if let spaceID {
-            let space = (root["Spaces"] as? [String: [String: Any]])?[spaceID]
-            guard let slot = root["AllSpacesAndDisplays"] as? [String: Any]
-                ?? (space?["Displays"] as? [String: [String: Any]])?[displayUUID]
-                ?? space?["Default"] as? [String: Any]
-                ?? (root["Displays"] as? [String: [String: Any]])?[displayUUID]
-                ?? root["SystemDefault"] as? [String: Any],
+            let space = (root["Spaces"] as? [String: Any])?[spaceID] as? [String: Any]
+            let spaceDisplays = space?["Displays"] as? [String: Any]
+            let rootDisplays = root["Displays"] as? [String: Any]
+            guard let slot = Self.desktopSlot(root["AllSpacesAndDisplays"])
+                ?? Self.desktopSlot(spaceDisplays?[displayUUID])
+                ?? Self.desktopSlot(space?["Default"])
+                ?? Self.desktopSlot(rootDisplays?[displayUUID])
+                ?? Self.desktopSlot(root["SystemDefault"]),
                 let desktop = slot["Desktop"] as? [String: Any] else { return nil }
             return [desktop]
         }
         var slots: [[String: Any]] = []
-        if let shared = root["AllSpacesAndDisplays"] as? [String: Any] {
+        if let shared = Self.desktopSlot(root["AllSpacesAndDisplays"]) {
             slots.append(shared)
         } else if let shared = root["AllSpacesAndDisplays"] as? String, shared != "$null" {
             return nil
         }
         if let displays = root["Displays"] as? [String: Any],
-           let display = displays[displayUUID] as? [String: Any] {
+           let display = Self.desktopSlot(displays[displayUUID]) {
             slots.append(display)
         }
         if let spaces = root["Spaces"] as? [String: Any] {
             for key in spaces.keys.sorted() {
                 guard let space = spaces[key] as? [String: Any] else { return nil }
                 if let displays = space["Displays"] as? [String: Any],
-                   let display = displays[displayUUID] as? [String: Any] {
+                   let display = Self.desktopSlot(displays[displayUUID]) {
                     slots.append(display)
-                } else if let fallback = space["Default"] as? [String: Any] {
+                } else if let fallback = Self.desktopSlot(space["Default"]) {
                     slots.append(fallback)
                 }
             }
         }
-        if slots.isEmpty, let fallback = root["SystemDefault"] as? [String: Any] {
+        if slots.isEmpty, let fallback = Self.desktopSlot(root["SystemDefault"]) {
             slots.append(fallback)
         }
         let desktops = slots.compactMap { $0["Desktop"] as? [String: Any] }
@@ -214,7 +231,7 @@ struct DesktopWallpaperStore {
 
     private static func singleChoice(_ desktop: [String: Any]) -> [String: Any]? {
         guard let content = desktop["Content"] as? [String: Any],
-              content["Shuffle"] == nil || content["Shuffle"] as? String == "$null",
+              isUnset(content["Shuffle"]),
               let choices = content["Choices"] as? [[String: Any]], choices.count == 1 else { return nil }
         return choices.first
     }
