@@ -635,6 +635,16 @@ final class SteamServiceManager: ObservableObject, @unchecked Sendable {
         #endif
         guard let root = Bundle.main.resourceURL?
             .appending(path: "SteamService/\(architecture)", directoryHint: .isDirectory) else { return nil }
+        let singleFile = root.appending(path: "MirageSteamService")
+        if FileManager.default.isExecutableFile(atPath: singleFile.path) {
+            var environment = ProcessInfo.processInfo.environment
+            environment["DOTNET_EnableDiagnostics"] = "0"
+            return LaunchConfiguration(
+                executableURL: singleFile,
+                arguments: [],
+                environment: environment
+            )
+        }
         let runtime = root.appending(path: "runtime", directoryHint: .isDirectory)
         let executable = runtime.appending(path: "dotnet")
         let assembly = root.appending(path: "app/MirageSteamService.dll")

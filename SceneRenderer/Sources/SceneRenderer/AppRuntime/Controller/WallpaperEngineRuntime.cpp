@@ -2160,7 +2160,18 @@ void SceneRuntimeController::loadScene() {
     std::unique_ptr<fs::VFS> pVfs = std::make_unique<fs::VFS>();
     auto&                    vfs  = *pVfs;
     if (! vfs.IsMounted("assets")) {
-        bool sus = vfs.Mount("/assets", fs::CreatePhysicalFs(m_config.assets_dir), "assets");
+        std::unique_ptr<fs::Fs> assets_fs;
+        std::filesystem::path   assets_path(m_config.assets_dir);
+        if (std::filesystem::is_regular_file(assets_path)) {
+            assets_fs = fs::MpakFs::Create(assets_path.native());
+        } else if (const auto mpak_path = assets_path / "assets.mpak";
+                   std::filesystem::is_regular_file(mpak_path)) {
+            assets_fs = fs::MpakFs::Create(mpak_path.native());
+        }
+        if (! assets_fs) {
+            assets_fs = fs::CreatePhysicalFs(m_config.assets_dir);
+        }
+        bool sus = vfs.Mount("/assets", std::move(assets_fs), "assets");
         if (! sus) {
             rstd_error("Mount assets dir failed");
             return;

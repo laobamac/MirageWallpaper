@@ -105,7 +105,11 @@ enum EditorInstallation {
         guard let base = Bundle.main.resourceURL?.appendingPathComponent("EditorSupport", isDirectory: true) else { return nil }
         #endif
         let selected = base.appendingPathComponent(architecture, isDirectory: true)
-        return FileManager.default.fileExists(atPath: selected.appendingPathComponent("catalog.json").path) ? selected : base
+        if FileManager.default.fileExists(atPath: selected.appendingPathComponent("catalog.json.lzfse").path) ||
+           FileManager.default.fileExists(atPath: selected.appendingPathComponent("catalog.json").path) {
+            return selected
+        }
+        return base
     }
 
     static var support: URL? {
@@ -115,7 +119,17 @@ enum EditorInstallation {
     }
 
     static func catalog() throws -> EditorCatalog {
-        guard let bundledSupport, let data = try? Data(contentsOf: bundledSupport.appendingPathComponent("catalog.json")) else {
+        guard let bundledSupport else {
+            throw EditorServiceError(code: "EDITOR_SUPPORT_MISSING")
+        }
+        let data: Data
+        let compressedURL = bundledSupport.appendingPathComponent("catalog.json.lzfse")
+        if let compressed = try? Data(contentsOf: compressedURL),
+           let decoded = try? (compressed as NSData).decompressed(using: .lzfse) as Data {
+            data = decoded
+        } else if let raw = try? Data(contentsOf: bundledSupport.appendingPathComponent("catalog.json")) {
+            data = raw
+        } else {
             throw EditorServiceError(code: "EDITOR_SUPPORT_MISSING")
         }
         let catalog = try JSONDecoder().decode(EditorCatalog.self, from: data)

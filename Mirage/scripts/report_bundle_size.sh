@@ -22,7 +22,6 @@ row "Resources/SteamService" "$APP/Contents/Resources/SteamService"
 row "Resources/Screen Savers" "$APP/Contents/Resources/Screen Savers"
 row "Contents/Extensions (shared runtime)" "$APP/Contents/Extensions"
 row "Contents/Library" "$APP/Contents/Library"
-row "Resources/WallpaperNotFound.mp4" "$APP/Contents/Resources/WallpaperNotFound.mp4"
 for lib in "$APP/Contents/Frameworks"/*; do
     [ -f "$lib" ] && [ ! -L "$lib" ] || continue
     printf '%8d KiB      %s\n' "$(kb "$lib")" "$(basename "$lib")"

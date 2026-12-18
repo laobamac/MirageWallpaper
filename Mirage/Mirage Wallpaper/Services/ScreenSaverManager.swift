@@ -659,7 +659,7 @@ final class ScreenSaverManager {
         let path = source.resolvingSymlinksInPath().path
         let digest = SHA256.hash(data: Data(path.utf8))
         let name = digest.map { String(format: "%02x", $0) }.joined() + ".mp4"
-        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appending(path: "Mirage/VideoCache", directoryHint: .isDirectory)
             .appending(path: name)
     }

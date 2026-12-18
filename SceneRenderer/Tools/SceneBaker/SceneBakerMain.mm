@@ -8,7 +8,7 @@
 #import "BakeSupport.h"
 #include <cmath>
 #include <algorithm>
-int main(int argc, const char **argv) {
+extern "C" __attribute__((visibility("default"))) int MirageSceneBakerMain(int argc, const char **argv) {
     @autoreleasepool {
         NSDictionary *r = MBReadRequest(argc, argv);
         if (!MBValidateRequest(r) || ![r[@"assets"] isKindOfClass:NSString.class] ||

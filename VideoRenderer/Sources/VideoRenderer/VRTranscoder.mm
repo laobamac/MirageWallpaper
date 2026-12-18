@@ -89,6 +89,57 @@ static NSString *VRAVErrorString(int code) {
     return YES;
 }
 
++ (NSURL *)cacheDirectoryURL {
+    NSURL *base = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory
+                                                        inDomains:NSUserDomainMask].firstObject;
+    return [base URLByAppendingPathComponent:@"Mirage/VideoCache" isDirectory:YES];
+}
+
++ (void)trimCacheDirectory:(NSURL *)directory preservingURL:(NSURL *)keepURL {
+    static const unsigned long long kMaxCacheBytes = 512ULL * 1024ULL * 1024ULL;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSArray<NSURL *> *items = [fm contentsOfDirectoryAtURL:directory
+                                includingPropertiesForKeys:@[NSURLIsRegularFileKey,
+                                                             NSURLFileSizeKey,
+                                                             NSURLContentModificationDateKey]
+                                                   options:NSDirectoryEnumerationSkipsHiddenFiles
+                                                     error:nil];
+    if (items.count == 0) return;
+    NSMutableArray<NSDictionary *> *entries = [NSMutableArray arrayWithCapacity:items.count];
+    unsigned long long total = 0;
+    NSString *keepPath = keepURL.URLByResolvingSymlinksInPath.path;
+    for (NSURL *item in items) {
+        NSNumber *isRegular = nil, *fileSize = nil;
+        NSDate *modDate = nil;
+        [item getResourceValue:&isRegular forKey:NSURLIsRegularFileKey error:nil];
+        if (!isRegular.boolValue) continue;
+        [item getResourceValue:&fileSize forKey:NSURLFileSizeKey error:nil];
+        [item getResourceValue:&modDate forKey:NSURLContentModificationDateKey error:nil];
+        unsigned long long bytes = fileSize.unsignedLongLongValue;
+        total += bytes;
+        if (keepPath != nil && [item.URLByResolvingSymlinksInPath.path isEqualToString:keepPath]) {
+            continue;
+        }
+        [entries addObject:@{
+            @"url": item,
+            @"size": @(bytes),
+            @"date": modDate ?: NSDate.distantPast,
+        }];
+    }
+    if (total <= kMaxCacheBytes) return;
+    [entries sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [a[@"date"] compare:b[@"date"]];
+    }];
+    for (NSDictionary *entry in entries) {
+        if (total <= kMaxCacheBytes) break;
+        NSURL *victim = entry[@"url"];
+        if ([fm removeItemAtURL:victim error:nil]) {
+            unsigned long long sz = [entry[@"size"] unsignedLongLongValue];
+            total = total > sz ? total - sz : 0;
+        }
+    }
+}
+
 + (NSURL *)playableURLForSourceURL:(NSURL *)url {
     if (url == nil) return nil;
     NSString *path = url.URLByResolvingSymlinksInPath.path;
@@ -100,9 +151,7 @@ static NSString *VRAVErrorString(int code) {
         [name appendFormat:@"%02x", digest[i]];
     }
     [name appendString:@".mp4"];
-    NSURL *base = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
-                                                        inDomains:NSUserDomainMask].firstObject;
-    NSURL *directory = [base URLByAppendingPathComponent:@"Mirage/VideoCache" isDirectory:YES];
+    NSURL *directory = [self cacheDirectoryURL];
     [NSFileManager.defaultManager createDirectoryAtURL:directory
                             withIntermediateDirectories:YES attributes:nil error:nil];
     return [directory URLByAppendingPathComponent:name];
@@ -700,6 +749,7 @@ static CMSampleBufferRef VRCreateAudioSampleBuffer(const uint8_t *data, int byte
         }
         return NO;
     }
+    [self trimCacheDirectory:destinationURL.URLByDeletingLastPathComponent preservingURL:destinationURL];
     if (progress != nil) progress(1.0);
     return YES;
 }

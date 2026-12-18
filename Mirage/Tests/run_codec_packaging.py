@@ -74,12 +74,22 @@ def main():
     codec.av_codec_iterate.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
     codec.av_codec_iterate.restype = ctypes.c_void_p
     codec.av_codec_is_encoder.argtypes = [ctypes.c_void_p]
+    class AVCodecHead(ctypes.Structure):
+        _fields_ = [('name', ctypes.c_char_p), ('long_name', ctypes.c_char_p), ('type', ctypes.c_int)]
+
     cursor = ctypes.c_void_p()
-    count = 0
+    decoders = set()
     while entry := codec.av_codec_iterate(ctypes.byref(cursor)):
         assert not codec.av_codec_is_encoder(entry), 'Unexpected encoder in bundled FFmpeg'
-        count += 1
-    assert count > 100, f'Built-in decoder compatibility unexpectedly restricted: {count}'
+        head = ctypes.cast(entry, ctypes.POINTER(AVCodecHead)).contents
+        decoders.add(head.name.decode())
+    required = {
+        'h264', 'hevc', 'vp8', 'vp9', 'av1', 'libdav1d', 'prores', 'mpeg4', 'mpeg2video', 'mjpeg',
+        'png', 'gif', 'webp', 'aac', 'mp3', 'opus', 'vorbis', 'flac', 'alac', 'pcm_s16le',
+    }
+    missing = required - decoders
+    assert not missing, f'Required decoders missing from bundled FFmpeg: {sorted(missing)}'
+    count = len(decoders)
     codec.avcodec_configuration.restype = ctypes.c_char_p
     config = codec.avcodec_configuration().decode()
     assert '--disable-network' in config and '--disable-encoders' in config

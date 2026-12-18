@@ -50,6 +50,13 @@ def previews(value):
 candidates = set()
 documents = []
 for path in paths:
+    relative = path.relative_to(root)
+    if path.is_dir():
+        if len(relative.parts) == 3 and relative.parts[0] in ('effects', 'presets') and relative.parts[2].startswith('preview'):
+            candidates.add(path)
+        elif relative.parts == ('scenes', 'particleelementpreviews'):
+            candidates.add(path)
+        continue
     if path.suffix != '.json':
         continue
     try:
@@ -57,7 +64,6 @@ for path in paths:
     except (UnicodeError, ValueError):
         continue
     documents.append((path, value))
-    relative = path.relative_to(root)
     if len(relative.parts) == 3 and relative.parts[0] in ('effects', 'presets'):
         for preview in previews(value):
             directory = (path.parent / preview).parent
@@ -65,6 +71,7 @@ for path in paths:
                 candidates.add(directory)
 
 protected = set()
+referenced_files = set()
 for path, value in documents:
     if candidates.intersection(path.parents):
         continue
@@ -77,13 +84,19 @@ for path, value in documents:
         for base in (root, path.parent):
             reference = Path(os.path.normpath(base / text))
             protected.update(candidates.intersection((reference, *reference.parents)))
+            referenced_files.add(reference)
 
 removed = 0
 for directory in sorted(candidates - protected):
     removed += sum(p.stat().st_size for p in directory.rglob('*') if p.is_file())
     shutil.rmtree(directory)
 for path in list(root.rglob('*')):
-    if path.is_file() and (path.name == '.DS_Store' or (path.suffix.lower() == '.tga' and path.with_suffix('.tex').is_file())):
+    if not path.is_file():
+        continue
+    suffix = path.suffix.lower()
+    is_dup_source = suffix in ('.tga', '.png') and path.with_suffix('.tex').is_file() and path not in referenced_files
+    is_preview_gif = path.name.lower().endswith('_preview.gif') and path not in referenced_files
+    if path.name == '.DS_Store' or is_dup_source or is_preview_gif:
         removed += path.stat().st_size
         path.unlink()
 print(f'Editor previews/source duplicates removed: {removed / 1048576:.2f} MiB; runtime materials retained')

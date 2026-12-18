@@ -513,7 +513,7 @@ std::uint32_t ClampRenderExtent(std::uint32_t value, std::uint32_t fallback) {
 
 } // namespace
 
-int main(int argc, char** argv) {
+extern "C" __attribute__((visibility("default"))) int MirageSceneWallpaperMain(int argc, char** argv) {
     static rstd::log::EnvLogger logger;
     rstd::log::set_logger(logger);
     rstd::log::set_max_level(logger.filter());

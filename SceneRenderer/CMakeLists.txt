@@ -57,6 +57,11 @@ if(CMAKE_USE_PTHREADS_INIT)
     add_link_options("$<$<LINK_LANG_AND_ID:CXX,Clang,GNU>:-pthread>")
 endif()
 
+if(APPLE AND CMAKE_BUILD_TYPE STREQUAL "Release")
+    add_compile_options(-fvisibility=hidden "$<$<COMPILE_LANGUAGE:CXX,OBJCXX>:-fvisibility-inlines-hidden>")
+    add_link_options(-Wl,-dead_strip)
+endif()
+
 include_directories(SYSTEM Vendor)
 add_subdirectory(Vendor)
 
@@ -77,8 +82,8 @@ endif()
 
 option(SCENERENDERER_BUILD_WALLPAPER_HOST "Build the native macOS desktop wallpaper host" ${APPLE})
 if(SCENERENDERER_BUILD_ENGINE AND APPLE AND SCENERENDERER_BUILD_WALLPAPER_HOST)
-    add_subdirectory(Tools/SceneWallpaper)
     add_subdirectory(Tools/SceneScreenSaver)
+    add_subdirectory(Tools/SceneWallpaper)
     add_subdirectory(Tools/SceneBaker)
 endif()
 

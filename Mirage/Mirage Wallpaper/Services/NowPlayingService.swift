@@ -177,7 +177,7 @@ struct NowPlayingArtworkCache {
     private let makePalette: (CGImage) -> [[Double]]?
 
     init(directory: URL = FileManager.default.urls(
-        for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        for: .cachesDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Mirage/NowPlaying", isDirectory: true),
          makePalette: @escaping (CGImage) -> [[Double]]? = Self.palette) {
         self.directory = directory
@@ -202,6 +202,7 @@ struct NowPlayingArtworkCache {
             if !FileManager.default.fileExists(atPath: url.path) {
                 try data.write(to: url, options: .atomic)
             }
+            pruneOldArtwork(keeping: url)
         } catch {
             return nil
         }
@@ -219,6 +220,27 @@ struct NowPlayingArtworkCache {
         let result = (url: url.path, colors: colors)
         lastResult = result
         return result
+    }
+
+    private func pruneOldArtwork(keeping currentURL: URL) {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ), entries.count > 4 else { return }
+        let protected = Set([currentURL.standardizedFileURL.path, lastResult?.url ?? ""])
+        let victims = entries
+            .filter { !protected.contains($0.standardizedFileURL.path) }
+            .sorted {
+                let d0 = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                let d1 = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                return d0 < d1
+            }
+        let excess = max(0, entries.count - 4)
+        for victim in victims.prefix(excess) {
+            try? fm.removeItem(at: victim)
+        }
     }
 
     static func palette(_ image: CGImage) -> [[Double]]? {

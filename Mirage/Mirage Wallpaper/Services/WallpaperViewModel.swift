@@ -188,9 +188,7 @@ class WallpaperViewModel: PlaylistPlayback {
     private var sessionMuted = false
 
     static var invalidWallpaper: WEWallpaper {
-        WEWallpaper(using: .invalid,
-                    where: Bundle.main.url(forResource: "WallpaperNotFound", withExtension: "mp4")
-                        ?? URL(fileURLWithPath: "/dev/null"))
+        WEWallpaper(using: .invalid, where: URL(fileURLWithPath: "/dev/null"))
     }
 
     init(initialStates: [DisplayKey: DisplayWallpaperState]? = nil) {

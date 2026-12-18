@@ -1366,7 +1366,7 @@ final class DynamicLockScreenManager: ObservableObject {
         let source = wallpaper.resolvedEntryURL.resolvingSymlinksInPath()
         guard wallpaper.kind == .video else { return source }
         let digest = SHA256.hash(data: Data(source.path.utf8)).map { String(format: "%02x", $0) }.joined()
-        let cache = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Mirage/VideoCache", isDirectory: true)
             .appendingPathComponent("\(digest).mp4")
         return FileManager.default.fileExists(atPath: cache.path) ? cache : source

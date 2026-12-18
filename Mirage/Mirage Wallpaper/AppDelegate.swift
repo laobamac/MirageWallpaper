@@ -214,6 +214,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // holding, and clears the pre-2026-08 staticWP_ placeholder cache.
         DesktopOverrideService.shared.recoverAtLaunch()
         WorkshopImageLoader.shared.startCacheMaintenance()
+        DispatchQueue.global(qos: .utility).async {
+            Self.cleanupLegacyStorageIfNeeded()
+        }
 
         DispatchQueue.main.async {
             self.contentViewModel.refresh()
@@ -257,6 +260,33 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         UpdateManager.shared.start()
 
         PlaylistManager.shared.startRotators(wallpaperViewModel: wallpaperViewModel)
+    }
+
+    private static func cleanupLegacyStorageIfNeeded() {
+        let fm = FileManager.default
+        guard let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
+              let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
+        let mirageSupport = appSupport.appendingPathComponent("Mirage", isDirectory: true)
+        let legacyNowPlaying = mirageSupport.appendingPathComponent("NowPlaying", isDirectory: true)
+        if fm.fileExists(atPath: legacyNowPlaying.path) {
+            try? fm.removeItem(at: legacyNowPlaying)
+        }
+        let legacyVideoCache = mirageSupport.appendingPathComponent("VideoCache", isDirectory: true)
+        if fm.fileExists(atPath: legacyVideoCache.path) {
+            let newVideoCache = caches.appendingPathComponent("Mirage/VideoCache", isDirectory: true)
+            if !fm.fileExists(atPath: newVideoCache.path) {
+                try? fm.createDirectory(at: newVideoCache.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? fm.moveItem(at: legacyVideoCache, to: newVideoCache)
+            } else {
+                try? fm.removeItem(at: legacyVideoCache)
+            }
+        }
+        let legacySteamCmd = mirageSupport.appendingPathComponent("steamcmd", isDirectory: true)
+        if let items = try? fm.contentsOfDirectory(at: legacySteamCmd, includingPropertiesForKeys: nil) {
+            for item in items where item.lastPathComponent != "steamapps" {
+                try? fm.removeItem(at: item)
+            }
+        }
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {

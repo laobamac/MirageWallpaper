@@ -5,10 +5,23 @@
 //
 
 using System.Collections.Concurrent;
+using System.Runtime.Loader;
 using System.Text.Json;
 using MirageSteamService;
 using SteamKit2;
 using SteamKit2.Authentication;
+
+if (args.Length >= 2 && args[0] == "--exec-assembly")
+{
+    var assembly = AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.GetFullPath(args[1]));
+    var entryPoint = assembly.EntryPoint ?? throw new InvalidOperationException("Assembly has no entry point.");
+    var result = entryPoint.Invoke(null, entryPoint.GetParameters().Length == 0 ? null : new object[] { args[2..] });
+    var exitCode = Environment.ExitCode;
+    if (result is Task<int> taskInt) exitCode = await taskInt.ConfigureAwait(false);
+    else if (result is Task task) { await task.ConfigureAwait(false); exitCode = Environment.ExitCode; }
+    else if (result is int code) exitCode = code;
+    Environment.Exit(exitCode);
+}
 
 var writer = new ProtocolWriter();
 await using var session = new SteamSession(writer);

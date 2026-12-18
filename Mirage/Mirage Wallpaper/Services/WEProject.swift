@@ -304,8 +304,16 @@ enum WELocalization {
         lock.lock()
         defer { lock.unlock() }
         if let cached = tables[name] { return cached }
-        guard let url = Bundle.main.url(forResource: name, withExtension: "json"),
-              let data = try? Data(contentsOf: url),
+        let data: Data?
+        if let compressedURL = Bundle.main.url(forResource: name, withExtension: "json.lzfse"),
+           let compressed = try? Data(contentsOf: compressedURL) {
+            data = try? (compressed as NSData).decompressed(using: .lzfse) as Data
+        } else if let url = Bundle.main.url(forResource: name, withExtension: "json") {
+            data = try? Data(contentsOf: url)
+        } else {
+            data = nil
+        }
+        guard let data,
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else {
             tables[name] = [:]

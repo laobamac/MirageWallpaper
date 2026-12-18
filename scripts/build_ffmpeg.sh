@@ -58,6 +58,10 @@ tar -xJf "$ARCHIVE" -C "$WORK"
 SOURCE="$WORK/ffmpeg-$VERSION"
 
 HWACCELS="h264_videotoolbox,hevc_videotoolbox,vp9_videotoolbox,av1_videotoolbox,mpeg2_videotoolbox,mpeg4_videotoolbox,prores_videotoolbox"
+DECODERS="h264,hevc,vp8,vp9,av1,libdav1d,mpeg1video,mpeg2video,mpeg4,msmpeg4v1,msmpeg4v2,msmpeg4v3,wmv1,wmv2,wmv3,vc1,theora,prores,mjpeg,flv,h263,h263i,rawvideo,qtrle,ffv1,utvideo,huffyuv,png,apng,gif,webp,bmp,tiff,targa,ppm,qoi,aac,aac_latm,mp3,mp3float,mp2,mp1,opus,vorbis,flac,alac,ac3,eac3,wmav1,wmav2,wmapro,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_f32be,pcm_f64le,pcm_u8,pcm_s8,pcm_mulaw,pcm_alaw,adpcm_ms,adpcm_ima_wav,amrnb,amrwb"
+DEMUXERS="mov,matroska,avi,flv,mpegts,mpegps,mpegvideo,ogg,asf,mp3,wav,flac,aac,aiff,gif,apng,image2,mjpeg,rawvideo,h264,hevc,ivf,nut"
+PARSERS="h264,hevc,vp8,vp9,av1,mpeg4video,mpegvideo,mpegaudio,aac,aac_latm,opus,vorbis,flac,ac3,vc1,mjpeg,png,webp,gif,bmp"
+BSFS="h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe,vp9_superframe_split,av1_frame_merge,av1_frame_split,av1_metadata,aac_adtstoasc,extract_extradata,null"
 
 CONFIGURE_ARGS=(
     --prefix="$OUTPUT"
@@ -96,11 +100,11 @@ CONFIGURE_ARGS=(
     --enable-zlib
     --enable-videotoolbox
     --enable-libdav1d
-    --enable-demuxers
-    --enable-decoders
-    --enable-parsers
+    --enable-demuxer="$DEMUXERS"
+    --enable-decoder="$DECODERS"
+    --enable-parser="$PARSERS"
     --enable-hwaccel="$HWACCELS"
-    --enable-bsfs
+    --enable-bsf="$BSFS"
     --enable-protocol=file
 )
 if [ "$ARCH" = "x86_64" ]; then

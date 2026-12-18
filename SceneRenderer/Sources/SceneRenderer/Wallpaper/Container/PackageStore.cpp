@@ -1,6 +1,14 @@
 module;
 
 #include <rstd/macro.hpp>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <compression.h>
+#endif
 
 module sr.pkg_fs;
 import sr.core;
@@ -181,3 +189,115 @@ std::shared_ptr<IBinaryStream> WPPkgFs::Open(RstdPath path) {
 }
 
 std::shared_ptr<IBinaryStreamW> WPPkgFs::OpenW(RstdPath) { return nullptr; }
+
+namespace
+{
+template<typename T>
+bool ReadLe(const uint8_t* base, usize total, usize& cursor, T& out) {
+    if (cursor > total || total - cursor < sizeof(T)) return false;
+    std::memcpy(&out, base + cursor, sizeof(T));
+    cursor += sizeof(T);
+    return true;
+}
+} // namespace
+
+MpakFs::~MpakFs() {
+    if (m_mapped != nullptr && m_mapped_size > 0) {
+        ::munmap(const_cast<uint8_t*>(m_mapped), m_mapped_size);
+    }
+}
+
+std::unique_ptr<MpakFs> MpakFs::Create(std::string_view mpak_path) {
+    const std::string path_str(mpak_path);
+    const int fd = ::open(path_str.c_str(), O_RDONLY);
+    if (fd < 0) return nullptr;
+    struct stat st {};
+    if (::fstat(fd, &st) != 0 || ! S_ISREG(st.st_mode) || st.st_size < 16) {
+        ::close(fd);
+        return nullptr;
+    }
+    const usize total = static_cast<usize>(st.st_size);
+    void*       addr  = ::mmap(nullptr, total, PROT_READ, MAP_PRIVATE, fd, 0);
+    ::close(fd);
+    if (addr == MAP_FAILED) return nullptr;
+
+    auto fs           = std::unique_ptr<MpakFs>(new MpakFs());
+    fs->m_mapped      = static_cast<const uint8_t*>(addr);
+    fs->m_mapped_size = total;
+
+    if (std::memcmp(fs->m_mapped, "MPAK0001", 8) != 0) return nullptr;
+    usize    cursor      = 8;
+    uint32_t entry_count = 0;
+    uint32_t reserved    = 0;
+    if (! ReadLe(fs->m_mapped, total, cursor, entry_count) ||
+        ! ReadLe(fs->m_mapped, total, cursor, reserved) || reserved != 0) {
+        return nullptr;
+    }
+    constexpr usize kMinEntryBytes = 4 + 1 + 8 + 4 + 4 + 4;
+    if (static_cast<u64>(entry_count) > static_cast<u64>(total) / kMinEntryBytes) return nullptr;
+    fs->m_entries.reserve(entry_count);
+
+    for (uint32_t i = 0; i < entry_count; ++i) {
+        uint32_t path_len = 0;
+        if (! ReadLe(fs->m_mapped, total, cursor, path_len) || path_len == 0 || path_len > 4096 ||
+            cursor > total || total - cursor < path_len) {
+            return nullptr;
+        }
+        std::string raw_path(reinterpret_cast<const char*>(fs->m_mapped + cursor), path_len);
+        cursor += path_len;
+        Entry entry;
+        entry.path = RootedComponentPath(ToPath(raw_path));
+        if (! ReadLe(fs->m_mapped, total, cursor, entry.offset) ||
+            ! ReadLe(fs->m_mapped, total, cursor, entry.stored_size) ||
+            ! ReadLe(fs->m_mapped, total, cursor, entry.raw_size) ||
+            ! ReadLe(fs->m_mapped, total, cursor, entry.flags)) {
+            return nullptr;
+        }
+        if (entry.flags > 1 || entry.offset > total || total - entry.offset < entry.stored_size) {
+            return nullptr;
+        }
+        if (entry.flags == 0 && entry.stored_size != entry.raw_size) return nullptr;
+        fs->m_entries.emplace(LowerPath(entry.path), std::move(entry));
+    }
+    return fs;
+}
+
+bool MpakFs::Contains(RstdPath path) const { return m_entries.count(PkgLookupKey(path)) > 0; }
+
+std::optional<std::string> MpakFs::FindUniqueByBasename(std::string_view basename) const {
+    std::optional<std::string> result;
+    for (const auto& [_, entry] : m_entries) {
+        const auto separator = entry.path.find_last_of("/\\");
+        const auto candidate = std::string_view(entry.path).substr(
+            separator == std::string::npos ? 0 : separator + 1);
+        if (candidate != basename) continue;
+        if (result) return std::nullopt;
+        result = entry.path;
+    }
+    return result;
+}
+
+std::shared_ptr<IBinaryStream> MpakFs::Open(RstdPath path) {
+    auto it = m_entries.find(PkgLookupKey(path));
+    if (it == m_entries.end()) return nullptr;
+    const auto& entry = it->second;
+    if (entry.raw_size == 0) {
+        return std::make_shared<MemBinaryStream>(std::vector<uint8_t> {});
+    }
+    const uint8_t* src = m_mapped + entry.offset;
+    if (entry.flags == 0) {
+        std::vector<uint8_t> out(src, src + entry.raw_size);
+        return std::make_shared<MemBinaryStream>(std::move(out));
+    }
+#ifdef __APPLE__
+    std::vector<uint8_t> out(entry.raw_size);
+    const usize          decoded = compression_decode_buffer(
+        out.data(), out.size(), src, entry.stored_size, nullptr, COMPRESSION_LZFSE);
+    if (decoded != entry.raw_size) return nullptr;
+    return std::make_shared<MemBinaryStream>(std::move(out));
+#else
+    return nullptr;
+#endif
+}
+
+std::shared_ptr<IBinaryStreamW> MpakFs::OpenW(RstdPath) { return nullptr; }

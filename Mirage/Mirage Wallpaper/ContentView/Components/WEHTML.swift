@@ -178,8 +178,16 @@ enum WEHTML {
     }
 
     private static let namedEntities: [String: String] = {
-        guard let url = Bundle.main.url(forResource: "WEHTMLEntities", withExtension: "json"),
-              let data = try? Data(contentsOf: url),
+        let data: Data?
+        if let compressedURL = Bundle.main.url(forResource: "WEHTMLEntities", withExtension: "json.lzfse"),
+           let compressed = try? Data(contentsOf: compressedURL) {
+            data = try? (compressed as NSData).decompressed(using: .lzfse) as Data
+        } else if let url = Bundle.main.url(forResource: "WEHTMLEntities", withExtension: "json") {
+            data = try? Data(contentsOf: url)
+        } else {
+            data = nil
+        }
+        guard let data,
               let table = try? JSONDecoder().decode(EntityTable.self, from: data) else { return [:] }
         return table.entities
     }()

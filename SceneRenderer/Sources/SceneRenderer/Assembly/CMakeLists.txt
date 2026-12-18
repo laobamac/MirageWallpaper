@@ -37,6 +37,7 @@ target_sources(SceneRendererBase
 target_link_libraries(SceneRendererBase
   PUBLIC rstd::rstd rstd.cppstd Eigen3::Eigen wavsen::audio SceneRendererTypes
   PRIVATE PkgConfig::LZ4
+          $<$<BOOL:${APPLE}>:compression>
           ${CMAKE_THREAD_LIBS_INIT} ${CMAKE_DL_LIBS})
 target_include_directories(SceneRendererBase
   PUBLIC

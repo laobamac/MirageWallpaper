@@ -183,8 +183,19 @@ collect_deps "$SCENE_BAKER"
 collect_deps "$WEB_BAKER"
 collect_deps "$VIDEO_BAKER"
 
+APP_EXEC="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$CONTENTS/Info.plist")"
+APP_ARCHS="$(lipo -archs "$CONTENTS/MacOS/$APP_EXEC" 2>/dev/null || true)"
+THIN_ARCH=""
+if [ "$(printf '%s\n' $APP_ARCHS | wc -l | tr -d ' ')" = "1" ]; then
+    THIN_ARCH="$APP_ARCHS"
+fi
+
 MVK_BASE=$(basename "$MOLTENVK")
-cp -f "$MOLTENVK" "$FRAMEWORKS/$MVK_BASE"
+if [ -n "$THIN_ARCH" ]; then
+    lipo "$MOLTENVK" -thin "$THIN_ARCH" -output "$FRAMEWORKS/$MVK_BASE" 2>/dev/null || cp -f "$MOLTENVK" "$FRAMEWORKS/$MVK_BASE"
+else
+    cp -f "$MOLTENVK" "$FRAMEWORKS/$MVK_BASE"
+fi
 chmod u+w "$FRAMEWORKS/$MVK_BASE"
 if ! is_copied "$MVK_BASE"; then
     mark_copied "$MVK_BASE"
@@ -321,7 +332,43 @@ echo "[bundle] 拷贝并裁剪 assets..."
 rm -rf "$RESOURCES/assets"
 cp -R "$ASSETS_DIR" "$RESOURCES/assets"
 bash "$ROOT/Mirage/scripts/trim_assets.sh" "$RESOURCES/assets"
+python3 "$ROOT/Mirage/scripts/pack_assets.py" "$RESOURCES/assets"
 echo "[bundle] assets: $(du -sh "$RESOURCES/assets" | cut -f1)"
+
+python3 - "$RESOURCES" <<'PY'
+import ctypes
+from pathlib import Path
+import sys
+
+resources = Path(sys.argv[1])
+lib = ctypes.CDLL("/usr/lib/libcompression.dylib")
+lib.compression_encode_buffer.argtypes = [
+    ctypes.c_void_p, ctypes.c_size_t,
+    ctypes.c_void_p, ctypes.c_size_t,
+    ctypes.c_void_p, ctypes.c_int,
+]
+lib.compression_encode_buffer.restype = ctypes.c_size_t
+
+targets = [
+    resources / "ui_en-us.json",
+    resources / "ui_zh-chs.json",
+    resources / "ui_zh-cht.json",
+    resources / "WEHTMLEntities.json",
+]
+editor_dir = resources / "EditorSupport"
+if editor_dir.is_dir():
+    targets.extend(editor_dir.rglob("catalog.json"))
+
+for path in targets:
+    if not path.is_file() or path.is_symlink():
+        continue
+    raw = path.read_bytes()
+    buf = ctypes.create_string_buffer(len(raw) + 4096)
+    written = lib.compression_encode_buffer(buf, len(buf), raw, len(raw), None, 0x801)
+    if 0 < written < len(raw):
+        path.with_name(path.name + ".lzfse").write_bytes(buf.raw[:written])
+        path.unlink()
+PY
 
 SAVER="$RESOURCES/Screen Savers/MirageScreenSaver.saver"
 DYNAMIC_SAVER="$RESOURCES/Screen Savers/MirageDynamicLockScreen.saver"
@@ -365,6 +412,10 @@ NOW_PLAYING="$RESOURCES/NowPlaying/libMirageNowPlaying.dylib"
 if [ -f "$NOW_PLAYING" ]; then
     sign_item "$NOW_PLAYING"
 fi
+for steam_bin in "$RESOURCES"/SteamService/*/MirageSteamService; do
+    [ -f "$steam_bin" ] || continue
+    codesign --force "${RUNTIME_SIGN_ARGS[@]}" --entitlements "$ROOT/Mirage/scripts/SteamService.entitlements" --sign "$SIGN_IDENTITY" "$steam_bin"
+done
 [ -d "$EXTENSION" ] || { echo "[bundle] shared runtime requires the wallpaper extension" >&2; exit 1; }
 SHARED_FRAMEWORKS="$EXTENSION/Contents/Frameworks"
 SHARED_RESOURCES="$EXTENSION/Contents/Resources"
@@ -392,6 +443,19 @@ if [ -d "$EXTENSION" ]; then
 fi
 SPARKLE="$FRAMEWORKS/Sparkle.framework/Versions/B"
 if [ -d "$SPARKLE" ]; then
+    if [ -n "$THIN_ARCH" ]; then
+        for sp_bin in \
+            "$SPARKLE/Sparkle" \
+            "$SPARKLE/Autoupdate" \
+            "$SPARKLE/Updater.app/Contents/MacOS/Updater" \
+            "$SPARKLE/XPCServices/Downloader.xpc/Contents/MacOS/Downloader" \
+            "$SPARKLE/XPCServices/Installer.xpc/Contents/MacOS/Installer"; do
+            [ -f "$sp_bin" ] && [ ! -L "$sp_bin" ] || continue
+            if lipo -info "$sp_bin" 2>/dev/null | grep -q "Architectures in the fat file:"; then
+                lipo "$sp_bin" -thin "$THIN_ARCH" -output "$sp_bin.thin" && mv -f "$sp_bin.thin" "$sp_bin"
+            fi
+        done
+    fi
     codesign --force "${RUNTIME_SIGN_ARGS[@]}" --entitlements "$ROOT/Mirage/scripts/SparkleAutoupdate.entitlements" --sign "$SIGN_IDENTITY" "$SPARKLE/Autoupdate"
     sign_runtime_item "$SPARKLE/Updater.app"
     sign_runtime_item "$SPARKLE/XPCServices/Downloader.xpc"

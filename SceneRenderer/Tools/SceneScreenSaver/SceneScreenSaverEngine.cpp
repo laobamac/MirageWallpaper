@@ -203,7 +203,9 @@ void* CreateInstance(void* host, const char* assets_dir, const char* scene_pkg,
 
 }
 
-extern "C" void* MirageSceneSaverCreate(void* ns_view, const char* assets_dir,
+#define MIRAGE_EXPORT __attribute__((visibility("default")))
+
+extern "C" MIRAGE_EXPORT void* MirageSceneSaverCreate(void* ns_view, const char* assets_dir,
                                           const char* scene_pkg, const char* properties_json,
                                           std::uint32_t width, std::uint32_t height,
                                           std::uint32_t drawable_width,
@@ -213,7 +215,7 @@ extern "C" void* MirageSceneSaverCreate(void* ns_view, const char* assets_dir,
     return CreateInstance(host, assets_dir, scene_pkg, properties_json, width, height, fps);
 }
 
-extern "C" void* MirageSceneDesktopCreate(void* ca_layer, const char* assets_dir,
+extern "C" MIRAGE_EXPORT void* MirageSceneDesktopCreate(void* ca_layer, const char* assets_dir,
                                             const char* scene_pkg, const char* properties_json,
                                             std::uint32_t width, std::uint32_t height,
                                             std::uint32_t fps) {
@@ -222,7 +224,7 @@ extern "C" void* MirageSceneDesktopCreate(void* ca_layer, const char* assets_dir
                           sr::FillMode::ASPECTCROP, {}, false);
 }
 
-extern "C" void* MirageSceneSaverCreateWithPosition(
+extern "C" MIRAGE_EXPORT void* MirageSceneSaverCreateWithPosition(
     void* ns_view, const char* assets_dir, const char* scene_pkg, const char* properties_json,
     std::uint32_t width, std::uint32_t height, std::uint32_t drawable_width,
     std::uint32_t drawable_height, std::uint32_t fps, const char* fill_mode, double x, double y) {
@@ -231,7 +233,7 @@ extern "C" void* MirageSceneSaverCreateWithPosition(
                           ParseFillMode(fill_mode), { x, y });
 }
 
-extern "C" void* MirageSceneDesktopCreateWithPosition(
+extern "C" MIRAGE_EXPORT void* MirageSceneDesktopCreateWithPosition(
     void* ca_layer, const char* assets_dir, const char* scene_pkg, const char* properties_json,
     std::uint32_t width, std::uint32_t height, std::uint32_t fps,
     const char* fill_mode, double x, double y) {
@@ -240,7 +242,7 @@ extern "C" void* MirageSceneDesktopCreateWithPosition(
                           ParseFillMode(fill_mode), { x, y }, false);
 }
 
-extern "C" void* MirageSceneSaverCreateWithRuntime(
+extern "C" MIRAGE_EXPORT void* MirageSceneSaverCreateWithRuntime(
     void* ns_view, const char* assets_dir, const char* scene_pkg, const char* properties_json,
     std::uint32_t width, std::uint32_t height, std::uint32_t drawable_width,
     std::uint32_t drawable_height, std::uint32_t fps, const char* fill_mode, double x, double y,
@@ -250,7 +252,7 @@ extern "C" void* MirageSceneSaverCreateWithRuntime(
                           ParseFillMode(fill_mode), { x, y }, true, runtime_json);
 }
 
-extern "C" void* MirageSceneDesktopCreateWithRuntime(
+extern "C" MIRAGE_EXPORT void* MirageSceneDesktopCreateWithRuntime(
     void* ca_layer, const char* assets_dir, const char* scene_pkg, const char* properties_json,
     std::uint32_t width, std::uint32_t height, std::uint32_t fps,
     const char* fill_mode, double x, double y, const char* runtime_json) {
@@ -259,7 +261,7 @@ extern "C" void* MirageSceneDesktopCreateWithRuntime(
                           ParseFillMode(fill_mode), { x, y }, false, runtime_json);
 }
 
-extern "C" void MirageSceneSaverSetPaused(void* handle, int paused) {
+extern "C" MIRAGE_EXPORT void MirageSceneSaverSetPaused(void* handle, int paused) {
     auto* instance = static_cast<SaverInstance*>(handle);
     std::scoped_lock lock(g_engine_mutex);
     if (std::find(g_instances.begin(), g_instances.end(), instance) == g_instances.end()) return;
@@ -268,11 +270,11 @@ extern "C" void MirageSceneSaverSetPaused(void* handle, int paused) {
     UpdatePlayback(engine);
 }
 
-extern "C" void MirageSceneDesktopSetPaused(void* handle, int paused) {
+extern "C" MIRAGE_EXPORT void MirageSceneDesktopSetPaused(void* handle, int paused) {
     MirageSceneSaverSetPaused(handle, paused);
 }
 
-extern "C" void MirageSceneDesktopSetFirstFrameCallback(void* handle,
+extern "C" MIRAGE_EXPORT void MirageSceneDesktopSetFirstFrameCallback(void* handle,
                                                           FirstFrameCallback callback,
                                                           void* userdata) {
     auto* instance = static_cast<SaverInstance*>(handle);
@@ -289,7 +291,7 @@ extern "C" void MirageSceneDesktopSetFirstFrameCallback(void* handle,
     if (callback != nullptr && frame->presented) callback(userdata);
 }
 
-extern "C" void MirageSceneSaverDestroy(void* handle) {
+extern "C" MIRAGE_EXPORT void MirageSceneSaverDestroy(void* handle) {
     auto* instance = static_cast<SaverInstance*>(handle);
     if (instance == nullptr) return;
     std::unique_lock lock(g_engine_mutex);
@@ -315,6 +317,6 @@ extern "C" void MirageSceneSaverDestroy(void* handle) {
     if (last) delete engine;
 }
 
-extern "C" void MirageSceneDesktopDestroy(void* handle) {
+extern "C" MIRAGE_EXPORT void MirageSceneDesktopDestroy(void* handle) {
     MirageSceneSaverDestroy(handle);
 }

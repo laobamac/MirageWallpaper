@@ -22,9 +22,9 @@ extension EnvironmentValues {
 
 private final class WorkshopImageDiskCache {
     struct Policy {
-        var maximumBytes: Int64 = 512 * 1024 * 1024
-        var preferredBytes: Int64 = 384 * 1024 * 1024
-        var maximumAge: TimeInterval = 30 * 24 * 60 * 60
+        var maximumBytes: Int64 = 192 * 1024 * 1024
+        var preferredBytes: Int64 = 128 * 1024 * 1024
+        var maximumAge: TimeInterval = 14 * 24 * 60 * 60
     }
 
     private struct Entry {

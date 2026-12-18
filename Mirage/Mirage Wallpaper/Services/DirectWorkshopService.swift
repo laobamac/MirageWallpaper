@@ -46,19 +46,23 @@ final class DirectWorkshopService: ObservableObject, @unchecked Sendable {
         }
     }
 
-    private var launchConfiguration: (URL, URL, URL)? {
+    private var launchConfiguration: (URL, [String], URL?)? {
         guard let resources else { return nil }
         #if arch(arm64)
         let architecture = "arm64"
         #else
         let architecture = "x86_64"
         #endif
+        let assembly = resources.appending(path: "DirectWorkshop/MirageDirectWorkshop.dll")
+        guard FileManager.default.fileExists(atPath: assembly.path) else { return nil }
+        let singleFile = resources.appending(path: "SteamService/\(architecture)/MirageSteamService")
+        if FileManager.default.isExecutableFile(atPath: singleFile.path) {
+            return (singleFile, ["--exec-assembly", assembly.path], nil)
+        }
         let runtime = resources.appending(path: "SteamService/\(architecture)/runtime")
         let executable = runtime.appending(path: "dotnet")
-        let assembly = resources.appending(path: "DirectWorkshop/MirageDirectWorkshop.dll")
-        guard FileManager.default.isExecutableFile(atPath: executable.path),
-              FileManager.default.fileExists(atPath: assembly.path) else { return nil }
-        return (executable, assembly, runtime)
+        guard FileManager.default.isExecutableFile(atPath: executable.path) else { return nil }
+        return (executable, [assembly.path], runtime)
     }
 
     init(defaults: UserDefaults = .standard,
@@ -200,17 +204,19 @@ final class DirectWorkshopService: ObservableObject, @unchecked Sendable {
 
     private func run(id: String, command: [String: Any], control: Bool,
                      event: @escaping ([String: Any]) -> Void, failure: @escaping (String) -> Void) {
-        guard let (executable, assembly, runtime) = launchConfiguration,
+        guard let (executable, arguments, runtime) = launchConfiguration,
               let data = try? JSONSerialization.data(withJSONObject: command) else { failure("COMPONENT_UNAVAILABLE"); return }
         queue.async { [weak self] in
             guard let self else { return }
             let job = Job(event: event, failure: failure)
             let input = Pipe()
             job.process.executableURL = executable
-            job.process.arguments = [assembly.path]
+            job.process.arguments = arguments
             var environment = ProcessInfo.processInfo.environment
-            environment["DOTNET_ROOT"] = runtime.path
-            environment["DOTNET_MULTILEVEL_LOOKUP"] = "0"
+            if let runtime {
+                environment["DOTNET_ROOT"] = runtime.path
+                environment["DOTNET_MULTILEVEL_LOOKUP"] = "0"
+            }
             environment["DOTNET_EnableDiagnostics"] = "0"
             job.process.environment = environment
             job.process.standardInput = input

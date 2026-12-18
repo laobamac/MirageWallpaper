@@ -15,4 +15,11 @@
   <ItemGroup>
     <PackageReference Include="SteamKit2" Version="3.4.0" />
   </ItemGroup>
+  <ItemGroup Condition="'$(MirageDirectWorkshopAssembly)' != '' and Exists('$(MirageDirectWorkshopAssembly)')">
+    <Reference Include="$(MirageDirectWorkshopAssembly)">
+      <Private>true</Private>
+      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+    </Reference>
+    <TrimmerRootAssembly Include="MirageDirectWorkshop" />
+  </ItemGroup>
 </Project>
