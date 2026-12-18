@@ -432,7 +432,7 @@ class WallpaperViewModel: PlaylistPlayback {
     }
 
     private func isMuted(_ state: WallpaperRuntimeState, action: GSPlayback) -> Bool {
-        sessionMuted || state.muted || globalMuted || state.volume == 0 || action == .mute
+        sessionMuted || dynamicLockScreenPaused || state.muted || globalMuted || state.volume == 0 || action == .mute
     }
 
     // MARK: 信任（网页壁纸安全确认）
@@ -1751,18 +1751,28 @@ class WallpaperViewModel: PlaylistPlayback {
 
     @MainActor
     func prepareForExternalLockScreen() async -> Bool {
-        guard !externalLockScreenSuspended else { return false }
+        guard !externalLockScreenSuspended, !dynamicLockScreenPaused else { return false }
         let request = UUID()
         externalLockPreparation = request
-        await refreshScriptStorage()
+        await refreshScriptStorage(timeout: 0.35)
         guard externalLockPreparation == request else { return false }
         externalLockPreparation = nil
         saveRuntime()
         flushPendingSaves()
         ScreenSaverManager.shared.flushConfigurationUpdates()
         DynamicLockScreenManager.shared.flushConfigurationUpdates()
-        suspendForExternalLockScreen()
+        pauseForExternalLockScreen()
         return true
+    }
+
+    func pauseForExternalLockScreen() {
+        guard !dynamicLockScreenPaused else { return }
+        dynamicLockScreenPaused = true
+        UserDefaults.standard.set(true, forKey: "Mirage.DynamicLockScreen.Locked")
+        UserDefaults.standard.synchronize()
+        applyPlaybackPolicies(
+            AppDelegate.shared.globalSettingsViewModel.effectivePlaybackActions,
+            force: true)
     }
 
     func suspendForExternalLockScreen() {
@@ -1785,6 +1795,26 @@ class WallpaperViewModel: PlaylistPlayback {
 
     func resumeAfterExternalLockScreen(onSettled: (() -> Void)? = nil) {
         externalLockPreparation = nil
+        if dynamicLockScreenPaused && !externalLockScreenSuspended {
+            dynamicLockScreenPaused = false
+            UserDefaults.standard.set(false, forKey: "Mirage.DynamicLockScreen.Locked")
+            UserDefaults.standard.synchronize()
+            DisplayRegistry.shared.invalidate()
+            for info in DisplayRegistry.shared.connected {
+                guard renderer.currentWallpaper(onDisplay: info.displayID) == nil,
+                      !hasPendingAssignment(on: info.displayID, for: info.key),
+                      let state = displayStates[info.key],
+                      currentPlaybackPolicy(for: info.key) != .stop else { continue }
+                apply(state, to: info.displayID, key: info.key, reuseActive: true,
+                      assignmentID: ensureCommittedAssignmentID(for: info.key))
+            }
+            applyPlaybackPolicies(
+                AppDelegate.shared.globalSettingsViewModel.effectivePlaybackActions,
+                force: true)
+            syncStatusItems()
+            if let onSettled { onSettled() }
+            return
+        }
         guard externalLockScreenSuspended, renderer.resumeAfterSuspension() else {
             if externalLockHandoff == nil { onSettled?() }
             return

@@ -43,11 +43,14 @@ final class ScreenSaverDynamicLockScreenManager: ObservableObject {
     private let enabledKey = "Mirage.ScreenSaverDynamicLockScreen.Enabled"
     private let confirmationKey = "Mirage.ScreenSaverDynamicLockScreen.Confirmed"
     private let backupURL: URL
-    private var stateURL: URL { Self.desktopSlotStateURL }
+    private nonisolated var stateURL: URL { Self.desktopSlotStateURL }
     private let storeURL: URL
     private let saverProvider = "com.apple.wallpaper.choice.screen-saver"
     private let lockedKey = "Mirage.ScreenSaverDynamicLockScreen.Locked"
     private let deploymentQueue = DispatchQueue(label: "cn.laobamac.Mirage.screenSaverLockScreen.deployment", qos: .userInitiated)
+    private let storeQueue = DispatchQueue(label: "cn.laobamac.Mirage.screenSaverLockScreen.store", qos: .userInitiated)
+    private let generationLock = NSLock()
+    private nonisolated(unsafe) var storeGeneration: UInt64 = 0
     private var configurationRequestID: UUID?
     private var recoveryTask: Task<Void, Never>?
 
@@ -245,73 +248,151 @@ final class ScreenSaverDynamicLockScreenManager: ObservableObject {
         ScreenSaverManager.shared.updateLoadFromMemory(enabled, forDynamicLockScreen: true)
     }
 
+    private nonisolated func nextStoreGeneration() -> UInt64 {
+        generationLock.lock()
+        defer { generationLock.unlock() }
+        storeGeneration &+= 1
+        return storeGeneration
+    }
+
+    private nonisolated func isCurrentStoreGeneration(_ generation: UInt64) -> Bool {
+        generationLock.lock()
+        defer { generationLock.unlock() }
+        return storeGeneration == generation
+    }
+
     func reassertIfEnabled() {
         guard isEnabled, DynamicLockScreenModeStore.active == .screenSaver else { return }
         guard ScreenSaverManager.shared.configuredDynamicLockScreenWallpaperID() != nil else { return }
         guard isScreenLocked() else { return }
-        do {
-            if !ScreenSaverManager.shared.isDynamicLockScreenInstalled {
-                try ScreenSaverManager.shared.installDynamicLockScreen()
-            }
-            try activateStore()
-            try ScreenSaverManager.shared.restartForWallpaperStoreChange()
-        } catch { NSLog("[Mirage] 屏保动态锁屏槽位恢复失败: %@", error.localizedDescription) }
+        let generation = nextStoreGeneration()
+        storeQueue.async { [self] in
+            guard isCurrentStoreGeneration(generation), isScreenLocked() else { return }
+            do {
+                if !ScreenSaverManager.shared.isDynamicLockScreenInstalled {
+                    try ScreenSaverManager.shared.installDynamicLockScreen()
+                }
+                guard isCurrentStoreGeneration(generation), isScreenLocked() else { return }
+                try activateStore()
+                try ScreenSaverManager.shared.restartForWallpaperStoreChange()
+            } catch { NSLog("[Mirage] 屏保动态锁屏槽位恢复失败: %@", error.localizedDescription) }
+        }
     }
 
-    @discardableResult
-    func enterLockedState() -> Bool {
+    func enterLockedState(completion: (@MainActor (Bool) -> Void)? = nil) {
         guard isEnabled, DynamicLockScreenModeStore.active == .screenSaver,
-              ScreenSaverManager.shared.configuredDynamicLockScreenWallpaperID() != nil else { return false }
+              ScreenSaverManager.shared.configuredDynamicLockScreenWallpaperID() != nil else {
+            completion?(false)
+            return
+        }
         recoveryTask?.cancel()
         recoveryTask = nil
-        if isLocked && storeContainsMirageDesktopChoice() { return true }
-        do {
-            if !ScreenSaverManager.shared.isDynamicLockScreenInstalled {
-                try ScreenSaverManager.shared.installDynamicLockScreen()
+        UserDefaults.standard.set(true, forKey: lockedKey)
+        UserDefaults.standard.synchronize()
+        let generation = nextStoreGeneration()
+        storeQueue.async { [self] in
+            guard isCurrentStoreGeneration(generation), isScreenLocked() else {
+                Task { @MainActor [weak self] in
+                    guard let self, self.isCurrentStoreGeneration(generation) else { return }
+                    UserDefaults.standard.set(false, forKey: self.lockedKey)
+                    UserDefaults.standard.synchronize()
+                    completion?(false)
+                }
+                return
             }
-            try activateStore()
-            try ScreenSaverManager.shared.restartForWallpaperStoreChange()
-            UserDefaults.standard.set(true, forKey: lockedKey)
-            UserDefaults.standard.synchronize()
-            return true
-        } catch {
-            NSLog("[Mirage] 屏保动态锁屏进入失败: %@", error.localizedDescription)
-            leaveLockedState()
-            return false
+            if storeContainsMirageDesktopChoice() {
+                Task { @MainActor in completion?(true) }
+                return
+            }
+            do {
+                if !ScreenSaverManager.shared.isDynamicLockScreenInstalled {
+                    try ScreenSaverManager.shared.installDynamicLockScreen()
+                }
+                guard isCurrentStoreGeneration(generation), isScreenLocked() else { return }
+                try activateStore()
+                guard isCurrentStoreGeneration(generation), isScreenLocked() else {
+                    try? deactivate()
+                    return
+                }
+                try ScreenSaverManager.shared.restartForWallpaperStoreChange()
+                Task { @MainActor in completion?(true) }
+            } catch {
+                NSLog("[Mirage] 屏保动态锁屏进入失败: %@", error.localizedDescription)
+                Task { @MainActor [weak self] in
+                    self?.leaveLockedState()
+                    completion?(false)
+                }
+            }
         }
     }
 
     @discardableResult
-    func leaveLockedState() -> Bool {
+    func leaveLockedState(synchronous: Bool = false) -> Bool {
         recoveryTask?.cancel()
         recoveryTask = nil
         UserDefaults.standard.set(false, forKey: lockedKey)
         UserDefaults.standard.synchronize()
-        do {
-            try deactivate()
-            recoveryErrorMessage = nil
-            return true
-        } catch {
-            recoveryErrorMessage = error.localizedDescription
-            NSLog("[Mirage] 屏保动态锁屏恢复失败: %@", error.localizedDescription)
-            scheduleRecovery()
-            return false
+        let generation = nextStoreGeneration()
+        if synchronous {
+            var succeeded = true
+            storeQueue.sync {
+                do {
+                    try deactivate()
+                } catch {
+                    succeeded = false
+                    NSLog("[Mirage] 屏保动态锁屏恢复失败: %@", error.localizedDescription)
+                }
+            }
+            if succeeded { recoveryErrorMessage = nil }
+            return succeeded
         }
+        storeQueue.async { [self] in
+            guard isCurrentStoreGeneration(generation) else { return }
+            do {
+                try deactivate()
+                Task { @MainActor [weak self] in
+                    self?.recoveryErrorMessage = nil
+                }
+            } catch {
+                NSLog("[Mirage] 屏保动态锁屏恢复失败: %@", error.localizedDescription)
+                Task { @MainActor [weak self] in
+                    guard let self, self.isCurrentStoreGeneration(generation) else { return }
+                    self.recoveryErrorMessage = error.localizedDescription
+                    self.scheduleRecovery()
+                }
+            }
+        }
+        return true
     }
 
     private func scheduleRecovery() {
+        let generation = nextStoreGeneration()
         recoveryTask = Task { @MainActor [weak self] in
             for delay in [1, 2, 4] {
                 do { try await Task.sleep(for: .seconds(delay)) } catch { return }
-                guard let self, !self.isScreenLocked() else { return }
-                do {
-                    try self.deactivate()
+                guard let self, self.isCurrentStoreGeneration(generation), !self.isScreenLocked() else { return }
+                let error: Error? = await withCheckedContinuation { continuation in
+                    self.storeQueue.async {
+                        guard self.isCurrentStoreGeneration(generation), !self.isScreenLocked() else {
+                            continuation.resume(returning: nil)
+                            return
+                        }
+                        do {
+                            try self.deactivate()
+                            continuation.resume(returning: nil)
+                        } catch {
+                            continuation.resume(returning: error)
+                        }
+                    }
+                }
+                guard self.isCurrentStoreGeneration(generation) else { return }
+                if let error {
+                    self.recoveryErrorMessage = error.localizedDescription
+                    NSLog("[Mirage] 屏保动态锁屏恢复重试失败: %@", error.localizedDescription)
+                } else {
                     self.recoveryErrorMessage = nil
                     self.recoveryTask = nil
                     return
-                } catch {
-                    self.recoveryErrorMessage = error.localizedDescription
-                    NSLog("[Mirage] 屏保动态锁屏恢复重试失败: %@", error.localizedDescription)
                 }
             }
             self?.recoveryTask = nil
@@ -320,12 +401,12 @@ final class ScreenSaverDynamicLockScreenManager: ObservableObject {
 
     func applicationWillTerminate() {
         guard FileManager.default.fileExists(atPath: stateURL.path) else { return }
-        _ = leaveLockedState()
+        _ = leaveLockedState(synchronous: true)
         recoveryTask?.cancel()
         recoveryTask = nil
     }
 
-    private func deactivate() throws {
+    private nonisolated func deactivate() throws {
         let fm = FileManager.default
         let ownedSlots = Self.ownsDesktopSlots
         defer {
@@ -351,7 +432,7 @@ final class ScreenSaverDynamicLockScreenManager: ObservableObject {
         try? fm.removeItem(at: stateURL)
     }
 
-    private func activateStore() throws {
+    private nonisolated func activateStore() throws {
         let fm = FileManager.default
         let currentData = try Data(contentsOf: storeURL)
         let current = try decodeStore(currentData)
@@ -376,7 +457,7 @@ final class ScreenSaverDynamicLockScreenManager: ObservableObject {
         try writeStore(transformedData)
     }
 
-    private func transformStore(_ value: Any) throws -> (value: Any, replacements: Int) {
+    private nonisolated func transformStore(_ value: Any) throws -> (value: Any, replacements: Int) {
         var replacements = 0
         func visit(_ value: Any) -> Any {
             if let dictionary = value as? [String: Any] {
@@ -404,7 +485,7 @@ final class ScreenSaverDynamicLockScreenManager: ObservableObject {
         return (transformed, replacements)
     }
 
-    private func screenSaverContent(from idleContent: [String: Any]) -> [String: Any] {
+    private nonisolated func screenSaverContent(from idleContent: [String: Any]) -> [String: Any] {
         var content = idleContent
         let configuration: [String: Any] = [
             "module": ["relative": ScreenSaverManager.shared.dynamicLockScreenInstalledURL.absoluteString]
@@ -419,19 +500,19 @@ final class ScreenSaverDynamicLockScreenManager: ObservableObject {
         return content
     }
 
-    private func decodeStore(_ data: Data) throws -> Any {
+    private nonisolated func decodeStore(_ data: Data) throws -> Any {
         try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
     }
 
-    private func encodeStore(_ value: Any) throws -> Data {
+    private nonisolated func encodeStore(_ value: Any) throws -> Data {
         try PropertyListSerialization.data(fromPropertyList: value, format: .binary, options: 0)
     }
 
-    private func readStore() throws -> Any {
+    private nonisolated func readStore() throws -> Any {
         try decodeStore(Data(contentsOf: storeURL))
     }
 
-    private func writeStore(_ data: Data) throws {
+    private nonisolated func writeStore(_ data: Data) throws {
         let directory = storeURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let temporary = directory.appendingPathComponent(".Index-\(UUID().uuidString).plist")
@@ -443,12 +524,12 @@ final class ScreenSaverDynamicLockScreenManager: ObservableObject {
         }
     }
 
-    private func storeContainsMirageDesktopChoice() -> Bool {
+    private nonisolated func storeContainsMirageDesktopChoice() -> Bool {
         guard let value = try? readStore() else { return false }
         return storeContainsMirageDesktopChoice(value)
     }
 
-    private func storeContainsMirageDesktopChoice(_ value: Any) -> Bool {
+    private nonisolated func storeContainsMirageDesktopChoice(_ value: Any) -> Bool {
         if let dictionary = value as? [String: Any] {
             if let desktop = dictionary["Desktop"] as? [String: Any],
                let content = desktop["Content"] as? [String: Any],
@@ -470,7 +551,7 @@ final class ScreenSaverDynamicLockScreenManager: ObservableObject {
         return false
     }
 
-    private func restoreMirageDesktopChoices(in current: Any, from backup: Any) -> (value: Any, replacements: Int) {
+    private nonisolated func restoreMirageDesktopChoices(in current: Any, from backup: Any) -> (value: Any, replacements: Int) {
         var replacements = 0
         func visit(_ current: Any, _ backup: Any?) -> Any {
             if let currentDictionary = current as? [String: Any] {
@@ -498,7 +579,7 @@ final class ScreenSaverDynamicLockScreenManager: ObservableObject {
         return (visit(current, backup), replacements)
     }
 
-    private func isMirageDesktop(_ desktop: [String: Any]) -> Bool {
+    private nonisolated func isMirageDesktop(_ desktop: [String: Any]) -> Bool {
         guard let content = desktop["Content"] as? [String: Any],
               let choices = content["Choices"] as? [[String: Any]],
               choices.count == 1,
@@ -512,13 +593,13 @@ final class ScreenSaverDynamicLockScreenManager: ObservableObject {
         return isMirageSaverPath(path)
     }
 
-    private func isMirageSaverPath(_ path: String) -> Bool {
+    private nonisolated func isMirageSaverPath(_ path: String) -> Bool {
         guard let path = URL(string: path)?.standardizedFileURL.path else { return false }
         return path == ScreenSaverManager.shared.dynamicLockScreenInstalledURL.standardizedFileURL.path
             || path == ScreenSaverManager.shared.installedURL.standardizedFileURL.path
     }
 
-    private func digest(_ data: Data) -> String {
+    private nonisolated func digest(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
@@ -551,7 +632,7 @@ final class ScreenSaverDynamicLockScreenManager: ObservableObject {
         }
     }
 
-    private func isScreenLocked() -> Bool {
+    private nonisolated func isScreenLocked() -> Bool {
         guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
         for key in ["CGSSessionScreenIsLocked", "kCGSSessionScreenIsLocked"] {
             if let value = session[key] as? NSNumber { return value.boolValue }

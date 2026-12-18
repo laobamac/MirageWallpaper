@@ -415,7 +415,7 @@ final class MirageScreenSaverView: ScreenSaverView {
             lifecycleObservers.append(DistributedNotificationCenter.default().addObserver(
                 forName: Notification.Name(isLockScreen ? "com.apple.screenIsUnlocked" : "com.apple.screensaver.willstop"),
                 object: nil, queue: .main) { [weak self] _ in
-                    guard let self, self.configuration?.kind == "web" else { return }
+                    guard let self, self.isLockScreen || self.configuration?.kind == "web" else { return }
                     self.stopAnimation()
                 })
         }

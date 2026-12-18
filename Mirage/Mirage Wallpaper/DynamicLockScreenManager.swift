@@ -443,6 +443,7 @@ final class DynamicLockScreenManager: ObservableObject {
         previewFailure = nil
         notifyConfigurationChanged()
         cleanupDesktopFallbacks()
+        DesktopOverrideService.shared.scheduleCaptureForAllScreens()
         if sourceDisplay == nil || connectionState == .failed || activeProbe == nil {
             registerExtension()
         }

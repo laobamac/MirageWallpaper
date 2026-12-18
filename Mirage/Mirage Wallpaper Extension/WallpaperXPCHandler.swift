@@ -70,9 +70,7 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
 
     override init() {
         super.init()
-        if let remaining = Self.desktopHandoffRemaining() {
-            setPresentation(.unlocking, timeout: remaining)
-        } else if Self.currentScreenLockState() == true {
+        if Self.currentScreenLockState() == true {
             presentation = .locked
         }
         let retained = Unmanaged.passRetained(self).toOpaque()
@@ -541,10 +539,10 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
         let previous = presentation
         if needsSessionCheck, let session = Self.currentScreenLockState() {
             needsSessionCheck = false
-            if session, presentation == .desktop, Self.desktopHandoffRemaining() == nil {
+            if session, presentation == .desktop {
                 setPresentation(.locked)
             } else if !session, presentation == .locked {
-                setPresentation(.unlocking)
+                setPresentation(.desktop)
             }
         }
         var pending = false
@@ -675,10 +673,8 @@ final class MirageWallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
         if locked {
             setPresentation(.locked)
             resumePendingDisplays()
-        } else if presentation == .locked {
-            setPresentation(.unlocking)
-        } else if presentation == .desktop, let remaining = Self.desktopHandoffRemaining() {
-            setPresentation(.unlocking, timeout: remaining)
+        } else {
+            setPresentation(.desktop)
         }
     }
 
