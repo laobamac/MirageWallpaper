@@ -18,9 +18,8 @@ struct ExplorerTopBar: SubviewOfContentView {
     var body: some View {
         @Bindable var globalSettingsViewModel = globalSettingsViewModel
         HStack {
-            TextField("搜索", text: $viewModel.searchText)
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 160)
+            MirageSearchField("搜索", text: $viewModel.searchText)
+                .frame(width: 190)
             Button {
                 viewModel.isFilterReveal.toggle()
             } label: {

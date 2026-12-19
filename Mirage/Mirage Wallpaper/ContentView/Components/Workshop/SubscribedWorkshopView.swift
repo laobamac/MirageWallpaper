@@ -149,33 +149,17 @@ struct SubscribedWorkshopView: View {
     }
 
     private func subscriptionSearchField(maxWidth: CGFloat) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-            TextField("搜索已订阅壁纸...", text: $workshopViewModel.subscriptionSearchText)
-                .textFieldStyle(.plain)
-                .onSubmit {
-                    workshopViewModel.refreshSubscriptionFilters()
-                }
-            if !workshopViewModel.subscriptionSearchText.isEmpty {
-                Button {
-                    workshopViewModel.subscriptionSearchText = ""
-                    workshopViewModel.refreshSubscriptionFilters()
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
+        MirageSearchField(
+            "搜索已订阅壁纸...",
+            text: $workshopViewModel.subscriptionSearchText,
+            onSubmit: {
+                workshopViewModel.refreshSubscriptionFilters()
+            },
+            onClear: {
+                workshopViewModel.refreshSubscriptionFilters()
             }
-        }
-        .padding(6)
-        .frame(minWidth: 150, idealWidth: 220, maxWidth: maxWidth)
-        .background(Color(nsColor: NSColor.controlBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: 6))
-        .overlay(
-            RoundedRectangle(cornerRadius: 6)
-                .stroke(Color.secondary.opacity(0.3), lineWidth: 1)
         )
+        .frame(minWidth: 160, idealWidth: 220, maxWidth: maxWidth)
     }
 
     private var downloadAllButton: some View {

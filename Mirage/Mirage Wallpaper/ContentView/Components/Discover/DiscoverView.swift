@@ -42,39 +42,25 @@ struct DiscoverView: View {
 
     private var feedToolbar: some View {
         HStack(spacing: 10) {
-            HStack(spacing: 7) {
-                Image(systemName: "magnifyingglass")
-                    .font(.title3)
-                TextField("查找壁纸", text: $workshopViewModel.discoverSearchText)
-                    .textFieldStyle(.plain)
-                    .onSubmit {
-                        workshopViewModel.performDiscoverSearch()
-                    }
-                if !workshopViewModel.discoverSearchText.isEmpty {
-                    Button {
-                        workshopViewModel.clearDiscoverSearch()
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("清除搜索")
+            MirageSearchField(
+                "查找壁纸",
+                text: $workshopViewModel.discoverSearchText,
+                onSubmit: {
+                    workshopViewModel.performDiscoverSearch()
+                },
+                onClear: {
+                    workshopViewModel.clearDiscoverSearch()
                 }
-            }
-            .padding(.horizontal, 10)
-            .frame(width: 250, height: 36)
-            .background(Color.primary.opacity(0.08))
-            .clipShape(RoundedRectangle(cornerRadius: 3))
+            )
+            .frame(width: 250)
 
             Button {
                 workshopViewModel.performDiscoverSearch()
             } label: {
                 Label("查找", systemImage: "magnifyingglass")
-                    .font(.headline)
-                    .frame(height: 36)
-                    .padding(.horizontal, 9)
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(.bordered)
+            .controlSize(.regular)
             .disabled(workshopViewModel.discoverSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
             Spacer()
