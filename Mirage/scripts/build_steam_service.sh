@@ -36,12 +36,12 @@ publish_architecture() {
     local architecture="$1"
     local runtime="$2"
     local architecture_destination="$DESTINATION/$architecture"
-    local restore_options=()
     local direct_workshop_options=()
     if [ -n "$PRIVATE_ASSEMBLY" ]; then
         direct_workshop_options=(-p:MirageDirectWorkshopAssembly="$PRIVATE_ASSEMBLY")
     fi
     rm -rf "$OUTPUT/$runtime"
+    mkdir -p "$OUTPUT"
     env -u ASSEMBLY_NAME -u PRODUCT_NAME -u PROJECT_NAME -u TARGET_NAME \
         -u TARGETNAME -u EXECUTABLE_NAME -u FULL_PRODUCT_NAME -u WRAPPER_NAME \
         dotnet publish "$PROJECT" -c Release -f net10.0 -r "$runtime" \
@@ -64,8 +64,7 @@ publish_architecture() {
         -p:UseSystemResourceKeys=true \
         -p:DebugType=None \
         -p:DebugSymbols=false \
-        "${direct_workshop_options[@]}" \
-        "${restore_options[@]}" \
+        ${direct_workshop_options[@]+"${direct_workshop_options[@]}"} \
         -o "$OUTPUT/$runtime"
     mkdir -p "$architecture_destination"
     cp -f "$OUTPUT/$runtime/MirageSteamService" "$architecture_destination/MirageSteamService"
