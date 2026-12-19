@@ -34,6 +34,14 @@ if(SCENERENDERER_BUILD_ENGINE AND SCENERENDERER_BUILD_VIEWER)
             Vulkan::Vulkan
             SceneRenderer::Engine
             argparse::argparse)
+    if(UNIX AND NOT APPLE)
+        find_package(OpenGL REQUIRED)
+        target_link_libraries(SceneViewer
+            PRIVATE
+                OpenGL::GL)
+        # This is required when using brew on linux
+        include_directories(SYSTEM ${OPENGL_EGL_INCLUDE_DIRS})
+    endif()
     if(APPLE)
         target_sources(SceneViewer PRIVATE
             ../../Sources/SceneRenderer/Host/macOS/MacMetalDisplay.mm)
@@ -49,3 +57,7 @@ if(SCENERENDERER_BUILD_ENGINE AND SCENERENDERER_BUILD_VIEWER)
     endif()
     set_target_properties(SceneViewer PROPERTIES CXX_SCAN_FOR_MODULES ON)
 endif()
+
+include(GNUInstallDirs)
+install(TARGETS SceneViewer
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

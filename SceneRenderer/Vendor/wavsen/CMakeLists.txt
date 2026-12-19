@@ -1,18 +1,21 @@
 
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(WAVSEN_AVFORMAT    REQUIRED IMPORTED_TARGET libavformat>=58)
-pkg_check_modules(WAVSEN_AVCODEC     REQUIRED IMPORTED_TARGET libavcodec>=58)
-pkg_check_modules(WAVSEN_AVUTIL      REQUIRED IMPORTED_TARGET libavutil>=56)
-pkg_check_modules(WAVSEN_SWSCALE     REQUIRED IMPORTED_TARGET libswscale>=5)
-pkg_check_modules(WAVSEN_SWRESAMPLE           IMPORTED_TARGET libswresample>=3)
+# The FFI uses AVVulkanDeviceQueueFamily and modern Vulkan frame flags, both
+# introduced with FFmpeg 7. Keep the minimums aligned with those headers
+# instead of allowing an older FFmpeg to fail in C++ module compilation.
+pkg_check_modules(WAVSEN_AVFORMAT    REQUIRED IMPORTED_TARGET libavformat>=61)
+pkg_check_modules(WAVSEN_AVCODEC     REQUIRED IMPORTED_TARGET libavcodec>=61)
+pkg_check_modules(WAVSEN_AVUTIL      REQUIRED IMPORTED_TARGET libavutil>=59)
+pkg_check_modules(WAVSEN_SWSCALE     REQUIRED IMPORTED_TARGET libswscale>=8)
+pkg_check_modules(WAVSEN_SWRESAMPLE  REQUIRED IMPORTED_TARGET libswresample>=5)
 # Optional: VAAPI hardware decode for non-Apple builds. macOS uses the
 # Core Audio path and should not probe Linux DRM/VAAPI pkg-config modules.
 if(NOT APPLE)
     pkg_check_modules(WAVSEN_LIBVA            IMPORTED_TARGET libva libva-drm)
 endif()
 
-set(WAVSEN_AUDIO_BACKEND "pulse" CACHE STRING
-    "Audio backend for wavsen::audio (pulse|pipewire|coreaudio|stub)")
+set(WAVSEN_AUDIO_BACKEND "pipewire" CACHE STRING
+    "Audio backend for wavsen::audio (pipewire|pulse|coreaudio|stub)")
 set_property(CACHE WAVSEN_AUDIO_BACKEND PROPERTY STRINGS pulse pipewire coreaudio stub)
 
 if(WAVSEN_AUDIO_BACKEND STREQUAL "pulse")

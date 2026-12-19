@@ -4,16 +4,14 @@ module;
 #include "Utils/StringUtil.h"
 
 module sr.pkg.parse;
+import sr.core;
 import sr.json;
+import sr.scene;
 import rstd.cppstd;
 import rstd.log;
 import :shader_lex;
 
 // WE shader annotation collector. Walks the source line by line and pulls
-// `// [COMBO]` / `uniform NAME; // {json}` annotations into WPShaderInfo.
-// Collection is unconditional — #if/#endif dead-branch stripping is glslang's
-// job downstream, and gating here creates chicken-and-egg cycles (texture
-// combo flag inside `#if MASK == 1` depends on its own annotation).
 
 namespace sr
 {
@@ -25,11 +23,6 @@ using shader_lex::Cursor;
 using shader_lex::LineWalker;
 
 // Highest addressable `g_TextureN` sampler slot. Mirrors WE_GLTEX_NAMES in
-// sr.spec_texs (g_Texture0..g_Texture12); duplicated as a file-local constant
-// so this translation unit needs no extra import. A slot beyond this range can
-// never be bound by the renderer, but the parsed index is used downstream to
-// size the material's texture vector (SceneCompiler's defTexs loop), so a
-// hostile `uniform sampler2D g_Texture999999999;` must be rejected here.
 constexpr i32 kMaxShaderTextureSlots = 13;
 
 bool TryParseAnnotationJson(std::string_view source, Json& result) {
@@ -158,12 +151,6 @@ void HandleUniformLine(WPShaderInfo* info, std::span<const WPShaderTexInfo> texi
         i32 index { 0 };
         STRTONUM(name.substr(9), index);
         // `index` is parsed out of the uniform's own name, i.e. out of
-        // shader text that ships inside the wallpaper package. Reject
-        // out-of-range slots before the value escapes into defTexs, where it
-        // is used to size vectors, or indexes `texinfos`. Only the
-        // slot-dependent work is skipped: shaders declare a high-numbered
-        // sampler purely to gate a `#define`, so dropping the uniform (and
-        // with it its combo) would fail the compile instead of hardening it.
         const bool slot_ok = index >= 0 && index < kMaxShaderTextureSlots;
         if (! slot_ok) {
             rstd_error("shader texture uniform '{}' slot {} out of range [0,{})",
