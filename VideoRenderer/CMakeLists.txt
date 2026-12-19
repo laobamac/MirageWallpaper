@@ -1,25 +1,47 @@
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.28)
 
-project(VideoRenderer
-    VERSION 0.1.0
-    LANGUAGES CXX OBJCXX)
+if(APPLE)
+    project(VideoRenderer VERSION 0.1.0 LANGUAGES CXX OBJC OBJCXX)
+else()
+    project(VideoRenderer VERSION 0.1.0 LANGUAGES C CXX)
+endif()
 
 set(VIDEORENDERER_VERSION 0.1.0)
-
-set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "macOS deployment target" FORCE)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-set(CMAKE_OBJCXX_STANDARD 20)
-set(CMAKE_OBJCXX_EXTENSIONS OFF)
+
+if(APPLE)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "macOS deployment target" FORCE)
+    set(CMAKE_OBJCXX_STANDARD 20)
+    set(CMAKE_OBJCXX_EXTENSIONS OFF)
+else()
+    # Linux video wallpapers display exclusively through the mirage-display
+    # protocol (the repository-maintained MirageLinuxDisplay library); there is no native X11 host.
+    find_package(Threads REQUIRED)
+
+    # MirageLinuxDisplay is maintained as a top-level repository component.
+    set(MIRAGE_DISPLAY_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/../MirageLinuxDisplay")
+    set(MIRAGE_DISPLAY_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(MIRAGE_DISPLAY_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(MIRAGE_DISPLAY_PLUGIN_QML OFF CACHE BOOL "" FORCE)
+    set(MIRAGE_DISPLAY_WITH_EGL OFF CACHE BOOL "" FORCE)
+    set(MIRAGE_DISPLAY_WITH_VULKAN ON CACHE BOOL "" FORCE)
+    add_subdirectory("${MIRAGE_DISPLAY_SOURCE_DIR}"
+        "${CMAKE_CURRENT_BINARY_DIR}/MirageLinuxDisplay")
+
+    # Linux use nlohmann json as JSON library
+    add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../SceneRenderer/Vendor/nlohmann_json "${CMAKE_CURRENT_BINARY_DIR}/nlohmann_json")
+endif()
 
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 endif()
 
-add_compile_options($<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
-add_link_options($<$<LINK_LANGUAGE:OBJCXX>:-fobjc-arc>)
+if(APPLE)
+    add_compile_options($<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+    add_link_options($<$<LINK_LANGUAGE:OBJCXX>:-fobjc-arc>)
 
 find_library(COCOA_FRAMEWORK        Cocoa        REQUIRED)
 find_library(AVFOUNDATION_FRAMEWORK AVFoundation REQUIRED)
@@ -62,49 +84,59 @@ set(VR_FFMPEG_LIBS
     PkgConfig::VR_AVUTIL
     PkgConfig::VR_SWSCALE
     PkgConfig::VR_SWRESAMPLE)
+endif()
 
 add_subdirectory(Sources/VideoRenderer)
 
 option(VIDEORENDERER_BUILD_VIEWER    "Build the standalone VideoViewer window" ON)
 option(VIDEORENDERER_BUILD_WALLPAPER "Build the VideoWallpaper desktop host" ON)
+option(VIDEORENDERER_BUILD_TESTS "Build video layout regression tests" OFF)
 
 if(VIDEORENDERER_BUILD_VIEWER)
     add_subdirectory(Tools/VideoViewer)
 endif()
 if(VIDEORENDERER_BUILD_WALLPAPER)
     add_subdirectory(Tools/VideoWallpaper)
-    add_subdirectory(Tools/VideoBaker)
+    # VideoBaker uses AVFoundation and the macOS-only VRTranscoder; Linux
+    # builds provide the mirage-display wallpaper host without offline baking.
+    if(APPLE)
+        add_subdirectory(Tools/VideoBaker)
+    endif()
 endif()
 
-option(VIDEORENDERER_BUILD_TESTS "Build video layout regression tests" OFF)
 if(VIDEORENDERER_BUILD_TESTS)
-    enable_testing()
-    add_executable(VideoLayoutRegression Tests/VideoLayoutRegression.mm)
-    target_include_directories(VideoLayoutRegression PRIVATE Sources/VideoRenderer)
-    target_link_libraries(VideoLayoutRegression PRIVATE ${COREGRAPHICS_FRAMEWORK})
-    add_test(NAME VideoLayoutRegression COMMAND VideoLayoutRegression)
-    find_package(Python3 COMPONENTS Interpreter QUIET)
-    find_program(VR_FFMPEG_EXECUTABLE ffmpeg)
-    if(Python3_Interpreter_FOUND AND VR_FFMPEG_EXECUTABLE)
-        add_executable(VideoPositionIntegration Tests/VideoPositionIntegration.mm)
-        target_link_libraries(VideoPositionIntegration PRIVATE VideoRendererEngine)
-        target_compile_options(VideoPositionIntegration PRIVATE -Wno-deprecated-declarations)
-        add_test(NAME VideoPositionIntegration COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/Tests/VideoPositionIntegration.py
-            $<TARGET_FILE:VideoPositionIntegration> ${VR_FFMPEG_EXECUTABLE})
-        set_tests_properties(VideoPositionIntegration PROPERTIES TIMEOUT 75)
-        add_executable(SharedVideoPresentationRegression Tests/SharedVideoPresentationRegression.mm)
-        target_link_libraries(SharedVideoPresentationRegression PRIVATE VideoRendererEngine)
-        target_compile_options(SharedVideoPresentationRegression PRIVATE -Wno-deprecated-declarations)
-        add_test(NAME SharedVideoPresentationRegression COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/Tests/VideoPositionIntegration.py
-            $<TARGET_FILE:SharedVideoPresentationRegression> ${VR_FFMPEG_EXECUTABLE})
-        set_tests_properties(SharedVideoPresentationRegression PROPERTIES TIMEOUT 45)
-        if(VIDEORENDERER_BUILD_WALLPAPER)
-            add_test(NAME SharedVideoPlaybackIntegration COMMAND ${Python3_EXECUTABLE}
-                ${CMAKE_CURRENT_SOURCE_DIR}/Tests/SharedVideoPlaybackIntegration.py
-                $<TARGET_FILE:VideoWallpaper> ${VR_FFMPEG_EXECUTABLE})
-            set_tests_properties(SharedVideoPlaybackIntegration PROPERTIES TIMEOUT 120)
+    include(CTest)
+    if(BUILD_TESTING)
+        add_subdirectory(Tests)
+        if(APPLE)
+            add_executable(VideoLayoutRegression Tests/VideoLayoutRegression.mm)
+            target_include_directories(VideoLayoutRegression PRIVATE Sources/VideoRenderer)
+            target_link_libraries(VideoLayoutRegression PRIVATE ${COREGRAPHICS_FRAMEWORK})
+            add_test(NAME VideoLayoutRegression COMMAND VideoLayoutRegression)
+            find_package(Python3 COMPONENTS Interpreter QUIET)
+            find_program(VR_FFMPEG_EXECUTABLE ffmpeg)
+            if(Python3_Interpreter_FOUND AND VR_FFMPEG_EXECUTABLE)
+                add_executable(VideoPositionIntegration Tests/VideoPositionIntegration.mm)
+                target_link_libraries(VideoPositionIntegration PRIVATE VideoRendererEngine)
+                target_compile_options(VideoPositionIntegration PRIVATE -Wno-deprecated-declarations)
+                add_test(NAME VideoPositionIntegration COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/Tests/VideoPositionIntegration.py
+                    $<TARGET_FILE:VideoPositionIntegration> ${VR_FFMPEG_EXECUTABLE})
+                set_tests_properties(VideoPositionIntegration PROPERTIES TIMEOUT 75)
+                add_executable(SharedVideoPresentationRegression Tests/SharedVideoPresentationRegression.mm)
+                target_link_libraries(SharedVideoPresentationRegression PRIVATE VideoRendererEngine)
+                target_compile_options(SharedVideoPresentationRegression PRIVATE -Wno-deprecated-declarations)
+                add_test(NAME SharedVideoPresentationRegression COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/Tests/VideoPositionIntegration.py
+                    $<TARGET_FILE:SharedVideoPresentationRegression> ${VR_FFMPEG_EXECUTABLE})
+                set_tests_properties(SharedVideoPresentationRegression PROPERTIES TIMEOUT 45)
+                if(VIDEORENDERER_BUILD_WALLPAPER)
+                    add_test(NAME SharedVideoPlaybackIntegration COMMAND ${Python3_EXECUTABLE}
+                        ${CMAKE_CURRENT_SOURCE_DIR}/Tests/SharedVideoPlaybackIntegration.py
+                        $<TARGET_FILE:VideoWallpaper> ${VR_FFMPEG_EXECUTABLE})
+                    set_tests_properties(SharedVideoPlaybackIntegration PROPERTIES TIMEOUT 120)
+                endif()
+            endif()
         endif()
     endif()
 endif()

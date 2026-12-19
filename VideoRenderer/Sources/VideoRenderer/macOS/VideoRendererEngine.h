@@ -3,37 +3,15 @@
 #import <AppKit/AppKit.h>
 #import <AVFoundation/AVFoundation.h>
 
-#import "VideoManifest.h"
+#include "VideoRendererTypes.h"
+
+@class VRVideoManifest;
 
 NS_ASSUME_NONNULL_BEGIN
 
 FOUNDATION_EXPORT NSString *const VRVideoEngineErrorDomain;
 
-typedef NS_ENUM(NSInteger, VRVideoFillMode) {
-    VRVideoFillModeCover = 0,
-    VRVideoFillModeContain = 1,
-    VRVideoFillModeStretch = 2,
-};
-
-typedef struct {
-    float brightness;
-    float contrast;
-    float saturation;
-} VRColorAdjustment;
-
 FOUNDATION_EXPORT VRColorAdjustment VRColorAdjustmentFromDictionary(NSDictionary * _Nullable dictionary);
-
-typedef struct {
-    VRColorAdjustment colorAdjustment;
-    VRVideoFillMode fillMode;
-    double positionX;
-    double positionY;
-    float initialVolume;
-    BOOL muted;
-    BOOL autoplay;
-    BOOL loadFromMemory;
-    BOOL hdrEnabled;
-} VRVideoEngineConfig;
 
 @interface VRVideoRendererEngine : NSView
 
