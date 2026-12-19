@@ -2,6 +2,7 @@ module;
 #include <rstd/macro.hpp>
 
 module sr.pkg.parse;
+import eigen;
 import sr.json;
 import sr.spec_texs;
 import sr.core;
@@ -46,9 +47,6 @@ constexpr uint32_t mdls_offset_trans_entry_size = (3 + 16) * 4;
 constexpr uint64_t min_variable_record_bytes = 16;
 
 // Rejects an element count that cannot possibly be backed by the bytes left
-// in the stream. Untrusted models declare these counts, and MemBinaryStream
-// zero-fills reads past EOF, so nothing downstream ever notices a bogus count
-// — except the multi-GiB resize() it asks for first.
 bool CountFitsInStream(const fs::IBinaryStream& f, uint64_t count, uint64_t element_size) {
     if (element_size == 0) return count == 0;
     const idx   pos  = f.Tell();
@@ -189,10 +187,7 @@ bool UsesUint32Indices(const WPMdlHeader& header, uint32_t vertex_num) {
     return header.mdlv >= 23 && vertex_num > std::numeric_limits<uint16_t>::max();
 }
 
-// hexpat Mesh<MdlV, TopFlag, SinglePuppet>:
-//   CStr mat_json × skin_count + u32 flag_a + (if flag_a==2: u32) + (if MdlV>=17: aabb)
-//   + (if MdlV>14: u32 mesh_flag) + u32 vertex_size + Vertex[]
-//   + u32 indices_size + Triangle[] + (if MdlV>=21: Parts) + (if MdlV>21: Masks)
+// hexpat Mesh<MdlV, TopFlag, SinglePuppet>
 bool ParseMesh(fs::MemBinaryStream& f, const WPMdlHeader& header, WPMdl::Mesh& mesh,
                std::string_view path) {
     mesh.mat_json_files.resize(header.skin_count);
@@ -475,13 +470,6 @@ bool ParseMDLS(fs::MemBinaryStream& f, WPMdl& mdl, std::string_view path) {
             (void)pair1;
 
             // extras_flag==2 means an IK config block follows. The hexpat
-            // schema is verified against only one corpus sample and breaks
-            // for other puppets (3669680904's rw_puppet reads 992K of garbage
-            // before tripping a downstream bone curve assert). The trailer
-            // (has_offset_trans / has_index / has_depth) sits past the IK
-            // block but isn't consumed render-side, so when IK is present we
-            // skip the whole MDLS body and let the end_offset rescue at the
-            // bottom of this function position the cursor for MDAT/MDLA.
             if (extras_flag == 2) {
                 f.SeekSet(end_offset);
             } else if (extras_flag != 0) {
@@ -969,11 +957,6 @@ bool ParseMDLE(fs::MemBinaryStream& f, WPMdl& mdl, std::string_view tag) {
 }
 
 // MDLS v3+ vertex-centroid offsets per bone. MDLV21 puppets need the bind
-// chain flattened and the centroid_offset bracketed around scale/rotation
-// in genFrame (bones are world-anchored, sprite lives at bind.t + vco), while
-// animation still follows the file parent chain via parent skin deltas.
-// MDLV22+ keeps file_parent intact for chain LBS; `vertex_centroid_offset`
-// is still computed but not consumed by the chain path.
 void ApplyMDLS3CentroidPivot(WPMdl& mdl) {
     if (mdl.meshes.empty()) return;
     if (mdl.puppet->world_anchored_bones) {
@@ -990,9 +973,6 @@ void ApplyMDLS3CentroidPivot(WPMdl& mdl) {
     };
 
     // Multi-mesh puppets (mesh_count > 1) may distribute skin data across
-    // sub-meshes; accumulate centroid contributions from every mesh that has
-    // bone indices. Meshes that only carry SKIN_BLEND (no SKIN_WEIGHT) follow
-    // the WE 1-bone rigid convention: implicit weight 1.0 on slot 0.
     auto contribute = [&](const WPMdl::Mesh& m) {
         if (m.blend_indices.empty()) return;
         const bool has_w  = ! m.blend_weights.empty();
@@ -1112,10 +1092,6 @@ bool WPMdlParser::Parse(std::string_view path, fs::VFS& vfs, WPMdl& mdl) {
     if (peek_block_magic(f, "MDLA")) {
         std::string tag = consume_tag();
         // MDLA body's verified schema doesn't cover every puppet (rw_puppet
-        // in 3669680904 trips a garbage BoneFrameCurve byte_size). Treat a
-        // failure as fatal-to-animation only: clear any partially populated
-        // anims so the puppet stays at bind pose, then jump to MDLA end via
-        // the rescue inside ParseMDLA. Bones + mesh are still usable.
         if (! ParseMDLA(f, mdl, tag, str_path)) {
             if (mdl.puppet) mdl.puppet->anims.clear();
             rstd_info("MDLA parse aborted for {}; puppet keeps bind pose only", str_path);
@@ -1298,9 +1274,6 @@ void WPMdlParser::GenMeshFromMdl(SceneMesh::Submesh& submesh, const WPMdl::Mesh&
     submesh.index_arrays.emplace_back(SceneIndexArray(std::span<const uint32_t>(indices)));
 
     // V21 parts[] enumerates index sub-ranges in artist-chosen z-order. We
-    // issue one DrawIndexed per range so each "part" is drawn as a separate
-    // primitive batch, which lets later parts overdraw earlier ones (eyelid
-    // covering pupil at peak blink) and leaves headroom for per-part state.
     if (! src.parts.empty()) {
         submesh.draw_ranges.reserve(src.parts.size());
         for (const auto& p : src.parts) {
@@ -1329,9 +1302,6 @@ void WPMdlParser::AddPuppetShaderInfo(WPShaderInfo& info, const WPMdl& mdl) {
     info.combos[std::string(WE_CB_SKINNING)]  = "1";
     info.combos[std::string(WE_CB_BONECOUNT)] = std::to_string(mdl.puppet->bones.size());
     // Only when the puppet ships a real opacity envelope: the WE shaders gate
-    // the g_BonesAlpha uniform on `#ifdef SKINNING_ALPHA`, so defining it at
-    // all (even as 0) would declare an array we then have to feed. Puppets with
-    // flat 1.0 curves keep their existing permutation.
     if (mdl.puppet->hasAlphaCurves()) {
         info.combos[std::string(WE_CB_SKINNING_ALPHA)] = "1";
     }

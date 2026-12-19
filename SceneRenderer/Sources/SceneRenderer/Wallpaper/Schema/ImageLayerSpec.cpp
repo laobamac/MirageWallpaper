@@ -5,6 +5,7 @@ module;
 module sr.pkg.scene_obj;
 import rstd.log;
 import rstd.cppstd;
+import sr.fs;
 import sr.json;
 
 using namespace sr::wpscene;
@@ -353,9 +354,6 @@ bool ImageObject::FromJson(const sr::Json& json, fs::VFS& vfs, SceneVersion v) {
             for (const auto& jE : **array) {
                 ImageEffect wpeff;
                 // An effect can be unavailable in a Workshop package (or be
-                // unsupported by this renderer). Do not retain a half-parsed
-                // placeholder: later code would treat it as a real pass and
-                // suppress the otherwise valid base image.
                 if (wpeff.FromJson(jE, vfs, v)) effects.push_back(std::move(wpeff));
             }
         }
