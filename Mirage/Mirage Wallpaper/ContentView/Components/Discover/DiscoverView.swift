@@ -190,90 +190,80 @@ struct DiscoverView: View {
     }
 
     private func browseContent(_ browse: DiscoverBrowseState) -> some View {
-        ScrollViewReader { proxy in
-            ZStack(alignment: .bottom) {
-                if browse.isLoading && browse.items.isEmpty {
-                    loadingState
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let error = browse.error, browse.items.isEmpty {
-                    errorState(error)
+        ZStack(alignment: .bottom) {
+            if browse.isLoading && browse.items.isEmpty {
+                loadingState
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if browse.items.isEmpty {
-                    emptyState
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ScrollView {
-                        Color.clear
-                            .frame(height: 0)
-                            .id("discoverBrowseTop")
+            } else if let error = browse.error, browse.items.isEmpty {
+                errorState(error)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if browse.items.isEmpty {
+                emptyState
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVGrid(
+                        columns: [GridItem(.adaptive(
+                            minimum: viewModel.explorerIconSize,
+                            maximum: viewModel.explorerIconSize * 2
+                        ), spacing: 14)],
+                        alignment: .leading,
+                        spacing: 14
+                    ) {
+                        ForEach(browse.items) { item in
+                            WorkshopItemCard(
+                                item: item,
 
-                        LazyVGrid(
-                            columns: [GridItem(.adaptive(
-                                minimum: viewModel.explorerIconSize,
-                                maximum: viewModel.explorerIconSize * 2
-                            ), spacing: 14)],
-                            alignment: .leading,
-                            spacing: 14
-                        ) {
-                            ForEach(browse.items) { item in
-                                WorkshopItemCard(
-                                    item: item,
-
-                                    isSelected: workshopViewModel.discoverSelectedItemID == item.id,
-                                    isDownloaded: workshopViewModel.isInstalled(item.publishedFileId),
-                                    presetNeedsDependency: workshopViewModel.presetNeedsDependency(item.publishedFileId),
-                                    downloadTask: workshopViewModel.downloadTask(for: item.publishedFileId),
-                                    isFavorite: workshopViewModel.isWorkshopFavorite(item.publishedFileId),
-                                    isActive: isActive,
-                                    animatedPreviewMode: globalSettingsViewModel.animatedPreviewPlaybackMode
-                                )
-                                .onTapGesture {
-                                    workshopViewModel.selectDiscoverItem(item)
-                                }
-                                .contextMenu {
-                                    if let wallpaper = workshopViewModel.cachedInstalledWallpapers[item.publishedFileId] {
-                                        ExplorerItemMenu(
-                                            contentViewModel: viewModel,
-                                            wallpaperViewModel: wallpaperViewModel,
-                                            workshopViewModel: workshopViewModel,
-                                            current: wallpaper
-                                        )
-                                        ExplorerGlobalMenu(
-                                            contentViewModel: viewModel,
-                                            wallpaperViewModel: wallpaperViewModel
-                                        )
-                                    } else {
-                                        WorkshopCardContextMenu(
-                                            item: item,
-                                            workshopViewModel: workshopViewModel
-                                        )
-                                        WallpaperGridViewMenu(viewModel: viewModel)
-                                    }
+                                isSelected: workshopViewModel.discoverSelectedItemID == item.id,
+                                isDownloaded: workshopViewModel.isInstalled(item.publishedFileId),
+                                presetNeedsDependency: workshopViewModel.presetNeedsDependency(item.publishedFileId),
+                                downloadTask: workshopViewModel.downloadTask(for: item.publishedFileId),
+                                isFavorite: workshopViewModel.isWorkshopFavorite(item.publishedFileId),
+                                isActive: isActive,
+                                animatedPreviewMode: globalSettingsViewModel.animatedPreviewPlaybackMode
+                            )
+                            .onTapGesture {
+                                workshopViewModel.selectDiscoverItem(item)
+                            }
+                            .contextMenu {
+                                if let wallpaper = workshopViewModel.cachedInstalledWallpapers[item.publishedFileId] {
+                                    ExplorerItemMenu(
+                                        contentViewModel: viewModel,
+                                        wallpaperViewModel: wallpaperViewModel,
+                                        workshopViewModel: workshopViewModel,
+                                        current: wallpaper
+                                    )
+                                    ExplorerGlobalMenu(
+                                        contentViewModel: viewModel,
+                                        wallpaperViewModel: wallpaperViewModel
+                                    )
+                                } else {
+                                    WorkshopCardContextMenu(
+                                        item: item,
+                                        workshopViewModel: workshopViewModel
+                                    )
+                                    WallpaperGridViewMenu(viewModel: viewModel)
                                 }
                             }
                         }
-                        .id(browse.items.map(\.id))
-                        .padding(18)
+                    }
+                    .id(browse.items.map(\.id))
+                    .padding(18)
 
-                        if browse.totalPages > 1 {
-                            Color.clear.frame(height: 58)
-                        }
+                    if browse.totalPages > 1 {
+                        Color.clear.frame(height: 58)
                     }
                 }
-
-                if browse.totalPages > 1 {
-                    PageNavigator(
-                        currentPage: browse.page,
-                        pageCount: browse.totalPages,
-                        onSelect: workshopViewModel.goToDiscoverBrowsePage
-                    )
-                    .padding(.bottom, 12)
-                }
+                .id(browse.page)
             }
-            .onChange(of: browse.page) { _, _ in
-                withAnimation(.easeOut(duration: 0.2)) {
-                    proxy.scrollTo("discoverBrowseTop", anchor: .top)
-                }
+
+            if browse.totalPages > 1 {
+                PageNavigator(
+                    currentPage: browse.page,
+                    pageCount: browse.totalPages,
+                    onSelect: workshopViewModel.goToDiscoverBrowsePage
+                )
+                .padding(.bottom, 12)
             }
         }
     }

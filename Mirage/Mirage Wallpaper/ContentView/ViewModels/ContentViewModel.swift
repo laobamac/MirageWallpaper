@@ -453,13 +453,14 @@ class ContentViewModel: DropDelegate {
 
     struct WallpaperPage {
         let items: [WEWallpaper]
+        let number: Int
         let pageCount: Int
     }
 
     // Cached, background-computed result of the search/filter/sort/paginate
     // pipeline. Recomputed only when a genuine input changes, never per frame
     // inside a view body.
-    private(set) var wallpaperPage = WallpaperPage(items: [], pageCount: 1)
+    private(set) var wallpaperPage = WallpaperPage(items: [], number: 1, pageCount: 1)
 
     private var recomputeScheduled = false
     private let pagePipeline = LatestValueWorker<PipelineInput, WallpaperPage>(
@@ -549,7 +550,7 @@ class ContentViewModel: DropDelegate {
                 guard let self else { return }
                 let sameItems = self.wallpaperPage.items.count == page.items.count &&
                     zip(self.wallpaperPage.items, page.items).allSatisfy { $0.hasSamePresentation(as: $1) }
-                if !sameItems || self.wallpaperPage.pageCount != page.pageCount {
+                if !sameItems || self.wallpaperPage.number != page.number || self.wallpaperPage.pageCount != page.pageCount {
                     self.wallpaperPage = page
                 }
             }
@@ -567,16 +568,16 @@ class ContentViewModel: DropDelegate {
         let sorted = sorted(filtered, input)
 
         guard input.wallpapersPerPage > 0 else {
-            return WallpaperPage(items: sorted, pageCount: 1)
+            return WallpaperPage(items: sorted, number: 1, pageCount: 1)
         }
         let pageCount = max(1, Int(ceil(Double(sorted.count) / Double(input.wallpapersPerPage))))
         let page = min(max(input.currentPage, 1), pageCount)
         let startIndex = (page - 1) * input.wallpapersPerPage
         guard startIndex < sorted.count else {
-            return WallpaperPage(items: [], pageCount: pageCount)
+            return WallpaperPage(items: [], number: page, pageCount: pageCount)
         }
         let endIndex = min(startIndex + input.wallpapersPerPage, sorted.count)
-        return WallpaperPage(items: Array(sorted[startIndex..<endIndex]), pageCount: pageCount)
+        return WallpaperPage(items: Array(sorted[startIndex..<endIndex]), number: page, pageCount: pageCount)
     }
 
     private static func searched(_ input: PipelineInput) -> [WEWallpaper] {

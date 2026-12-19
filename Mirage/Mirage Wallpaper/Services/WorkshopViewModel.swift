@@ -62,6 +62,7 @@ class WorkshopViewModel {
         didSet { UserDefaults.standard.set(miscResolution.rawValue, forKey: "WorkshopMiscResolution") }
     }
     var currentPage: Int = 1
+    private(set) var loadedPage = 1
     var totalItems: Int = 0
     var isLoading: Bool = false
     var error: String?
@@ -77,6 +78,7 @@ class WorkshopViewModel {
     var isLoadingCreatorItems = false
     var creatorItemsError: String?
     var creatorItemsPage = 1
+    private(set) var loadedCreatorPage = 1
     var creatorItemsTotal = 0
     var creatorItemsPerPage: Int {
         let stored = UserDefaults.standard.integer(forKey: "CreatorPerPage")
@@ -262,6 +264,7 @@ class WorkshopViewModel {
     private var pendingCreatorPresetApplication: (presetID: String, dependencyID: String)?
     private var backgroundAutoApplyIDs: Set<String> = []
     private var searchTask: Task<Void, Never>?
+    private var creatorItemsTask: Task<Void, Never>?
     private var discoverTask: Task<Void, Never>?
     private var discoverRowTasks: [String: Task<Void, Never>] = [:]
     private var discoverRowRequestIDs: [String: UUID] = [:]
@@ -274,7 +277,6 @@ class WorkshopViewModel {
     private var commentGeneration = 0
     private var commentAuthorTask: Task<Void, Never>?
     private var selectionGeneration = 0
-    private var loadedPage = 1
     private let commentsPageSize = 20
     private var subscriptionPageSize: Int {
         let value = UserDefaults.standard.integer(forKey: "WallpapersPerPage")
@@ -686,7 +688,7 @@ class WorkshopViewModel {
 
     // MARK: - Search
 
-    func search() {
+    func search(isPageNavigation: Bool = false) {
         searchTask?.cancel()
         searchGeneration += 1
         let generation = searchGeneration
@@ -785,6 +787,9 @@ class WorkshopViewModel {
                 self.steamServiceStatus.browsingAPI = .available(L("Steam Web API 可用"))
             } catch {
                 guard !Task.isCancelled, generation == self.searchGeneration else { return }
+                if isPageNavigation, !self.items.isEmpty {
+                    self.currentPage = self.loadedPage
+                }
                 self.error = error.localizedDescription
                 self.isLoading = false
                 self.steamServiceStatus.browsingAPI = .unavailable(error.localizedDescription)
@@ -835,6 +840,7 @@ class WorkshopViewModel {
         showCustomization = false
         creatorItems = []
         creatorItemsPage = 1
+        loadedCreatorPage = 1
         creatorItemsTotal = 0
         creatorItemsError = nil
         loadCreatorItems(for: creator)
@@ -845,35 +851,42 @@ class WorkshopViewModel {
         openCreatorWorkshop(creator)
     }
 
-    func loadCreatorItems(for creator: WorkshopCreator) {
-        guard !isLoadingCreatorItems else { return }
+    func loadCreatorItems(for creator: WorkshopCreator, isPageNavigation: Bool = false) {
+        creatorItemsTask?.cancel()
+        let requestPage = creatorItemsPage
+        let pageSize = creatorItemsPerPage
         isLoadingCreatorItems = true
         creatorItemsError = nil
-        Task { @MainActor [weak self] in
-            guard let self else { return }
+        creatorItemsTask = Task { @MainActor [weak self] in
+            guard !Task.isCancelled else { return }
             do {
                 let result = try await SteamWebAPI.shared.getUserFiles(
                     steamId: creator.steamId,
-                    page: self.creatorItemsPage,
-                    perPage: self.creatorItemsPerPage
+                    page: requestPage,
+                    perPage: pageSize
                 )
+                guard let self, !Task.isCancelled else { return }
                 self.creatorItems = result.items
                 self.creatorItemsTotal = result.total
+                self.loadedCreatorPage = requestPage
                 self.rememberCreators(in: result.items)
                 self.refreshSubscriptionStates(for: result.items)
             } catch {
+                guard let self, !Task.isCancelled else { return }
+                if isPageNavigation {
+                    self.creatorItemsPage = self.loadedCreatorPage
+                }
                 self.creatorItemsError = error.localizedDescription
             }
-            self.isLoadingCreatorItems = false
+            self?.isLoadingCreatorItems = false
         }
     }
 
     func goToCreatorPage(_ page: Int) {
         let clamped = max(1, min(page, creatorTotalPages))
-        guard clamped != creatorItemsPage else { return }
+        guard clamped != creatorItemsPage, let creator = selectedCreator else { return }
         creatorItemsPage = clamped
-        guard let creator = selectedCreator else { return }
-        loadCreatorItems(for: creator)
+        loadCreatorItems(for: creator, isPageNavigation: true)
     }
 
     func downloadWorkshopID(_ workshopID: String, completion: ((Bool) -> Void)? = nil) {
@@ -895,22 +908,18 @@ class WorkshopViewModel {
     }
 
     func loadNextPage() {
-        guard currentPage < totalPages else { return }
-        currentPage += 1
-        search()
+        goToPage(currentPage + 1)
     }
 
     func loadPreviousPage() {
-        guard currentPage > 1 else { return }
-        currentPage -= 1
-        search()
+        goToPage(currentPage - 1)
     }
 
     func goToPage(_ page: Int) {
         let clamped = max(1, min(page, totalPages))
         guard clamped != currentPage else { return }
         currentPage = clamped
-        search()
+        search(isPageNavigation: true)
     }
 
     private static func updatedTypeSelection(

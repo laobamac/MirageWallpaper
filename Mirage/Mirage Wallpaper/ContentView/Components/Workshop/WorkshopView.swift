@@ -174,137 +174,129 @@ struct WorkshopView: View {
                 let selectedItems = isMultiSelectActive
                     ? workshopViewModel.items.filter { multiSelect.selectedIDs.contains($0.id) }
                     : []
-                ScrollViewReader { proxy in
-                    ZStack(alignment: .bottom) {
-                        ScrollView {
-                            Color.clear
-                                .frame(height: 0)
-                                .id("workshopTop")
-
-                            LazyVGrid(
-                                columns: [GridItem(.adaptive(
-                                    minimum: viewModel.explorerIconSize,
-                                    maximum: viewModel.explorerIconSize * 2
-                                ), spacing: 14)],
-                                alignment: .leading,
-                                spacing: 14
-                            ) {
-                                ForEach(workshopViewModel.items) { item in
-                                    WorkshopItemCard(
-                                        item: item,
-                                        isSelected: workshopViewModel.selectedItem?.id == item.id,
-                                        isDownloaded: workshopViewModel.isInstalled(item.publishedFileId),
-                                        presetNeedsDependency: workshopViewModel.presetNeedsDependency(item.publishedFileId),
-                                        downloadTask: workshopViewModel.downloadTask(for: item.publishedFileId),
-                                        isFavorite: workshopViewModel.isWorkshopFavorite(item.publishedFileId),
-                                        isActive: isActive,
-                                        animatedPreviewMode: globalSettingsViewModel.animatedPreviewPlaybackMode,
-                                        isMultiSelectMode: isMultiSelectActive,
-                                        isMultiSelected: multiSelect.isSelected(item.id)
+                ZStack(alignment: .bottom) {
+                    ScrollView {
+                        LazyVGrid(
+                            columns: [GridItem(.adaptive(
+                                minimum: viewModel.explorerIconSize,
+                                maximum: viewModel.explorerIconSize * 2
+                            ), spacing: 14)],
+                            alignment: .leading,
+                            spacing: 14
+                        ) {
+                            ForEach(workshopViewModel.items) { item in
+                                WorkshopItemCard(
+                                    item: item,
+                                    isSelected: workshopViewModel.selectedItem?.id == item.id,
+                                    isDownloaded: workshopViewModel.isInstalled(item.publishedFileId),
+                                    presetNeedsDependency: workshopViewModel.presetNeedsDependency(item.publishedFileId),
+                                    downloadTask: workshopViewModel.downloadTask(for: item.publishedFileId),
+                                    isFavorite: workshopViewModel.isWorkshopFavorite(item.publishedFileId),
+                                    isActive: isActive,
+                                    animatedPreviewMode: globalSettingsViewModel.animatedPreviewPlaybackMode,
+                                    isMultiSelectMode: isMultiSelectActive,
+                                    isMultiSelected: multiSelect.isSelected(item.id)
+                                )
+                                .background(
+                                    GridCellFrameReporter(
+                                        id: item.id,
+                                        coordinateSpace: Self.gridCoordinateSpace,
+                                        tracker: frameTracker
                                     )
-                                    .background(
-                                        GridCellFrameReporter(
-                                            id: item.id,
-                                            coordinateSpace: Self.gridCoordinateSpace,
-                                            tracker: frameTracker
+                                )
+                                .onTapGesture {
+                                    guard !isMultiSelectActive else { return }
+                                    workshopViewModel.selectWorkshopItem(item)
+                                }
+                                .contextMenu {
+                                    if let wallpaper = workshopViewModel.cachedInstalledWallpapers[item.publishedFileId] {
+                                        ExplorerItemMenu(
+                                            contentViewModel: viewModel,
+                                            wallpaperViewModel: wallpaperViewModel,
+                                            workshopViewModel: workshopViewModel,
+                                            current: wallpaper
                                         )
-                                    )
-                                    .onTapGesture {
-                                        guard !isMultiSelectActive else { return }
-                                        workshopViewModel.selectWorkshopItem(item)
-                                    }
-                                    .contextMenu {
-                                        if let wallpaper = workshopViewModel.cachedInstalledWallpapers[item.publishedFileId] {
-                                            ExplorerItemMenu(
-                                                contentViewModel: viewModel,
-                                                wallpaperViewModel: wallpaperViewModel,
-                                                workshopViewModel: workshopViewModel,
-                                                current: wallpaper
-                                            )
-                                            ExplorerGlobalMenu(
-                                                contentViewModel: viewModel,
-                                                wallpaperViewModel: wallpaperViewModel
-                                            )
-                                        } else {
-                                            WorkshopCardContextMenu(
-                                                item: item,
-                                                workshopViewModel: workshopViewModel
-                                            )
-                                            WallpaperGridViewMenu(viewModel: viewModel)
-                                        }
+                                        ExplorerGlobalMenu(
+                                            contentViewModel: viewModel,
+                                            wallpaperViewModel: wallpaperViewModel
+                                        )
+                                    } else {
+                                        WorkshopCardContextMenu(
+                                            item: item,
+                                            workshopViewModel: workshopViewModel
+                                        )
+                                        WallpaperGridViewMenu(viewModel: viewModel)
                                     }
                                 }
                             }
-                            .coordinateSpace(name: Self.gridCoordinateSpace)
-                            .background(
-                                GridDragSelectAnchor(
-                                    controller: multiSelect,
-                                    tracker: frameTracker,
-                                    orderedIDs: orderedIDs,
-                                    isEnabled: isActive && !workshopViewModel.items.isEmpty
-                                )
-                            )
-                            .id(orderedIDs)
-                            #if arch(arm64)
-                            .padding(.trailing)
-                            #endif
-
-                            if workshopViewModel.isLoading {
-                                ProgressView()
-                                    .padding()
-                            }
-
-                            if isMultiSelectActive {
-                                Color.clear.frame(height: 118)
-                            } else if workshopViewModel.totalPages > 1 {
-                                Color.clear.frame(height: 58)
-                            }
                         }
-                        .contextMenu {
-                            WallpaperGridViewMenu(viewModel: viewModel)
+                        .coordinateSpace(name: Self.gridCoordinateSpace)
+                        .background(
+                            GridDragSelectAnchor(
+                                controller: multiSelect,
+                                tracker: frameTracker,
+                                orderedIDs: orderedIDs,
+                                isEnabled: isActive && !workshopViewModel.items.isEmpty
+                            )
+                        )
+                        .id(orderedIDs)
+                        #if arch(arm64)
+                        .padding(.trailing)
+                        #endif
+
+                        if workshopViewModel.isLoading {
+                            ProgressView()
+                                .padding()
                         }
 
                         if isMultiSelectActive {
-                            WorkshopBatchDownloadBar(
-                                selectedItems: selectedItems,
-                                orderedIDs: orderedIDs,
-                                multiSelect: multiSelect,
-                                workshopViewModel: workshopViewModel
-                            )
-                            .padding(.horizontal, 12)
-                            .padding(.bottom, 12)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                            Color.clear.frame(height: 118)
                         } else if workshopViewModel.totalPages > 1 {
-                            PageNavigator(
-                                currentPage: workshopViewModel.currentPage,
-                                pageCount: workshopViewModel.totalPages,
-                                onSelect: workshopViewModel.goToPage
-                            )
-                            .padding(.bottom, 12)
+                            Color.clear.frame(height: 58)
                         }
                     }
-                    .animation(.spring(response: 0.28, dampingFraction: 0.85), value: isMultiSelectActive)
-                    .onChange(of: workshopViewModel.currentPage) { _, _ in
+                    .id(workshopViewModel.loadedPage)
+                    .contextMenu {
+                        WallpaperGridViewMenu(viewModel: viewModel)
+                    }
+
+                    if isMultiSelectActive {
+                        WorkshopBatchDownloadBar(
+                            selectedItems: selectedItems,
+                            orderedIDs: orderedIDs,
+                            multiSelect: multiSelect,
+                            workshopViewModel: workshopViewModel
+                        )
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 12)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    } else if workshopViewModel.totalPages > 1 {
+                        PageNavigator(
+                            currentPage: workshopViewModel.currentPage,
+                            pageCount: workshopViewModel.totalPages,
+                            onSelect: workshopViewModel.goToPage
+                        )
+                        .padding(.bottom, 12)
+                    }
+                }
+                .animation(.spring(response: 0.28, dampingFraction: 0.85), value: isMultiSelectActive)
+                .onChange(of: workshopViewModel.currentPage) { _, _ in
+                    multiSelect.exit()
+                }
+                .onChange(of: orderedIDs) { _, newIDs in
+                    multiSelect.reconcile(validIDs: newIDs)
+                }
+                .onChange(of: isActive) { _, active in
+                    if !active {
                         multiSelect.exit()
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            proxy.scrollTo("workshopTop", anchor: .top)
-                        }
                     }
-                    .onChange(of: orderedIDs) { _, newIDs in
-                        multiSelect.reconcile(validIDs: newIDs)
-                    }
-                    .onChange(of: isActive) { _, active in
-                        if !active {
-                            multiSelect.exit()
-                        }
-                    }
-                    .onChange(of: isMultiSelectActive) { _, active in
-                        viewModel.isGridMultiSelectActive = active
-                    }
-                    .onDisappear {
-                        multiSelect.exit()
-                        viewModel.isGridMultiSelectActive = false
-                    }
+                }
+                .onChange(of: isMultiSelectActive) { _, active in
+                    viewModel.isGridMultiSelectActive = active
+                }
+                .onDisappear {
+                    multiSelect.exit()
+                    viewModel.isGridMultiSelectActive = false
                 }
             }
         }
