@@ -60,11 +60,6 @@ static BOOL WREncodeSnapshot(CGImageRef image, NSString *path) {
 }
 
 // A deferred WKWebView must be silent before any wallpaper script runs. Volume
-// alone is not a WebKit master mute: an ordinary HTMLMediaElement can ignore the
-// WE "audio" property, and WebAudio does not use it at all. Install this guard
-// in every frame at document-start so both existing and future media stay
-// blocked until Mirage replays the authoritative mute/pause state after the
-// window has been activated.
 static NSString *const kStrictAudioGuardJS = @"\
 (function(){\
   if(window.__mirage_audio_guard_installed)return;\
@@ -198,14 +193,6 @@ static NSString *WRStrictAudioGuardScript(BOOL initiallyMuted, BOOL nativeMuted)
 }
 
 // WE JS API shim, installed at document-start (≈ CEF OnContextCreated).
-// Engine entrypoints (called via evaluateJavaScript):
-//   __wr_applyProps(obj)   → wallpaperPropertyListener.applyUserProperties
-//   __wr_setPaused(bool)   → wallpaperPropertyListener.setPaused + state
-//   __wr_setFps(int)       → requestAnimationFrame throttle
-//   __wr_applyMute(bool)   → strict all-frame HTML media + WebAudio guard
-//   __wr_pauseStreams()    → registered audio streams .pause()
-//   __wr_resumeStreams()   → resume streams the host paused
-//   __wr_pushAudio([128])  → wallpaperRegisterAudioListener callbacks
 static NSString *const kShimJS = @"\
 (function(){\
   if (window.__wr_installed) return;\
@@ -553,18 +540,7 @@ static NSString *const kBlockExternalRules = @"["
 
 static NSString *const kBlockRuleListIdentifier = @"MirageWebRendererBlockExternal";
 
-// WRNetworkPolicyObserve. A WKContentRuleList CANNOT report without blocking:
-// its only actions are block, block-cookies, css-display-none,
-// ignore-previous-rules and make-https — there is no "report" action, and
-// WKWebView exposes no public per-resource load delegate. So observation is
-// done from inside the page instead: PerformanceObserver('resource') yields an
-// entry for every subresource actually fetched (img/script/css/font/xhr/fetch)
-// with its absolute URL and without affecting the load, and WebSocket and
-// sendBeacon — which resource timing does not cover — are wrapped directly.
-// Limits, stated honestly: requests that fail before producing a timing entry
-// (DNS/TLS failure, blocked-by-CSP) are not reported, and a page that deletes
-// PerformanceObserver before its own requests cannot be observed this way.
-// This is auditing, not enforcement; use --network-policy=block for that.
+// WRNetworkPolicyObserve. A WKContentRuleList CANNOT report without blocking
 static NSString *const kNetworkObserverJS = @"\
 (function(){\
   if (window.__wr_netobs) return;\
@@ -619,10 +595,6 @@ static NSString *const kDefaultUserAgent =
      "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
 // Script-message bodies come from untrusted wallpaper JS: any page can
-// postMessage() an arbitrary JSON value to every registered handler. Checking
-// only the container is not enough — {"count":null} arrives as NSNull and
-// -[NSNull integerValue] (or -[NSNumber UTF8String]) is an unrecognized
-// selector that aborts the process. Every value is coerced through these.
 static NSDictionary *WRDictionaryValue(id value) {
     return [value isKindOfClass:[NSDictionary class]] ? (NSDictionary *)value : nil;
 }
@@ -636,11 +608,6 @@ static NSString *WRStringValue(id value) {
 }
 
 // WKUserContentController retains its script message handlers STRONGLY, so
-// registering the engine itself closed the cycle
-// ucc → engine → webView → configuration → ucc. Nothing ever broke it: the
-// engine, its WRAudioTap (hence a live system-wide audio tap) and the
-// WKWebView were immortal. Register this weak forwarder instead and drop the
-// names in -[WebRendererEngine dealloc].
 @interface WRWeakScriptMessageHandler : NSObject <WKScriptMessageHandler>
 @property (nonatomic, weak) id<WKScriptMessageHandler> target;
 @end
@@ -801,9 +768,6 @@ static NSString *WRColorScript(NSDictionary *value) {
     _messageHandlerProxy = [WRWeakScriptMessageHandler new];
     _messageHandlerProxy.target = self;
     // Two of these registrations are conditional, so -dealloc cannot just
-    // remove a hardcoded list: removing a name that was never added only
-    // happens to be a no-op in current WebKit. Record exactly what was
-    // registered and remove exactly that, so the two lists cannot drift.
     _scriptHandlerNames = [NSMutableSet set];
     WRWeakScriptMessageHandler *proxy = _messageHandlerProxy;
     NSMutableSet<NSString *> *handlerNames = _scriptHandlerNames;
@@ -839,9 +803,6 @@ static NSString *WRColorScript(NSDictionary *value) {
     [cfg setURLSchemeHandler:_schemeHandler forURLScheme:@"we-wallpaper"];
 
     // Untrusted Workshop content must not get on-disk cookies/localStorage/
-    // IndexedDB/cache shared with every other wallpaper. This has to be set on
-    // the configuration BEFORE the web view is created: -[WKWebView
-    // configuration] returns a COPY, so assigning it afterwards is a no-op.
     cfg.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
 
     _webView = [[WKWebView alloc] initWithFrame:frame configuration:cfg];
@@ -900,10 +861,6 @@ static NSString *WRColorScript(NSDictionary *value) {
 #pragma mark - Network policy
 
 // Rule-list compilation is ASYNCHRONOUS, so -openWallpaper: defers the page
-// load until the list is actually installed on the (shared) user content
-// controller. Note that -[WKWebView configuration] hands back a copy, so the
-// list must be added to the controller instance we kept, not to
-// webView.configuration.userContentController.
 - (void)installNetworkRuleList {
     WKContentRuleListStore *store = [WKContentRuleListStore defaultStore];
     if (store == nil) {
@@ -1202,12 +1159,6 @@ static NSString *WRColorScript(NSDictionary *value) {
             fprintf(stderr, "WebRenderer: audio spectrum tap running\n");
         }
         // The timer block must capture weakSelf, not the strong `s`: the run
-        // loop retains the timer and the timer retains the block, so a strong
-        // capture made engine and timer keep each other alive forever.
-        // -timerWithTimeInterval: is unscheduled, so the addTimer: below is the
-        // one and only registration. -scheduledTimerWithTimeInterval: had
-        // already scheduled it in the default mode, which made the addTimer:
-        // register the same timer twice instead of upgrading it to common modes.
         NSTimer *timer = [NSTimer timerWithTimeInterval:1.0/30.0 repeats:YES
             block:^(NSTimer *t) { (void)t; [weakSelf tickAudio]; }];
         s->_audioTimer = timer;
@@ -1253,10 +1204,6 @@ static NSString *WRColorScript(NSDictionary *value) {
     // audio once it does.
     if (!_didFinishLoad) return;
     // Pass the samples as a structured argument rather than serialising them to
-    // JSON and pasting that into a freshly built ~800-character source string
-    // 30 times a second — roughly 3900 NSString allocations per second, plus a
-    // full parse/compile of a new script for each frame. The body is constant
-    // now; only the argument changes.
     static NSString *const kPushAudioBody = @"window.__wr_pushAudio(d);";
     [_webView callAsyncJavaScript:kPushAudioBody
                         arguments:@{ @"d": spectrum }
@@ -1413,9 +1360,6 @@ static NSString *WRColorScript(NSDictionary *value) {
     };
     if (_desiredHostMediaPlaybackSuspended) {
         // Suspending the initially empty WKWebView before navigation closes the
-        // startup race, but a navigation creates a new page. Reassert the host
-        // barrier for that concrete document and do not publish `prepared`
-        // until WebKit acknowledges it.
         [self setHostMediaPlaybackSuspended:YES completion:beginReadinessProbe];
     } else {
         beginReadinessProbe();
@@ -1428,22 +1372,11 @@ static NSString *WRColorScript(NSDictionary *value) {
     (void)webView;
     NSString *scheme = navigationAction.request.URL.scheme.lowercaseString;
     // Allow our scheme + about: only; cancel external page-level nav so a
-    // wallpaper can't yank the window off to the web. Sub-resources unaffected.
-    // file: and data: are deliberately NOT allowed in the MAIN frame: a
-    // top-level navigation to either hands untrusted page script a document on
-    // a different security origin than the we-wallpaper: sandbox it is
-    // supposed to stay inside.
     if ([scheme isEqualToString:@"we-wallpaper"] || [scheme isEqualToString:@"about"]) {
         decisionHandler(WKNavigationActionPolicyAllow);
         return;
     }
     // This delegate also fires for IFRAME navigations, and Wallpaper Engine web
-    // wallpapers routinely isolate widgets in <iframe src="data:text/html,...">
-    // — blocking those just leaves the widget blank without buying anything,
-    // since the sub-frame document does not become the wallpaper's own origin.
-    // targetFrame is nil for a navigation that would open a new window, which
-    // is explicitly NOT a sub-frame and stays denied. file: is denied in every
-    // frame: it would reach the real filesystem outside the wallpaper dir.
     WKFrameInfo *targetFrame = navigationAction.targetFrame;
     BOOL isSubframe = (targetFrame != nil && !targetFrame.isMainFrame);
     if (isSubframe && ([scheme isEqualToString:@"data"] || [scheme isEqualToString:@"blob"])) {

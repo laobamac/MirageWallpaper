@@ -5,13 +5,6 @@
 NS_ASSUME_NONNULL_BEGIN
 
 // System-audio spectrum capture for audio-reactive web wallpapers.
-// Counterpart to OWE's wavsen capture + BrowserHost::PushAudioData: the page
-// registers wallpaperRegisterAudioListener(cb); the engine polls this tap
-// ~30 Hz and feeds a 128-float array (64 L + 64 R) via __wr_pushAudio.
-//
-// Uses AVAudioEngine (microphone input) + Accelerate/vDSP FFT. Microphone
-// permission (TCC) is prompted on first start; deny it and the wallpaper
-// still renders, only audio-listener callbacks go quiet.
 @interface WRAudioTap : NSObject
 
 @property (nonatomic, readonly) NSUInteger binCount; // always 64

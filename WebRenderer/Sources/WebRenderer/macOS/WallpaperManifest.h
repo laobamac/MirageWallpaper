@@ -5,9 +5,6 @@
 NS_ASSUME_NONNULL_BEGIN
 
 // Wallpaper Engine "web" wallpaper manifest, parsed from project.json.
-// Mirrors OWE's weweb::WebManifest: validates type == "web" (case-insensitive),
-// exposes entry HTML, title, and general.properties (verbatim, for the page's
-// wallpaperPropertyListener.applyUserProperties).
 @interface WRManifest : NSObject
 
 @property (nonatomic, copy, readonly) NSString *workshopDir;

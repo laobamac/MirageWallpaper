@@ -54,10 +54,6 @@ static NSString *MIMEForExtension(NSString *ext) {
         _baseDirectory = [[baseDirectory stringByStandardizingPath] copy];
         _overlayDirectories = @[];
         // Serial, not concurrent: the old unbounded concurrent queue spawned a
-        // thread per in-flight resource and parked every one of them on the
-        // main queue. Chunks are now handed over asynchronously (see below), so
-        // reading the next chunk overlaps the main thread consuming the last
-        // one and serialising costs little.
         _ioQueue = dispatch_queue_create("WebRenderer.schemeHandler", DISPATCH_QUEUE_SERIAL);
         _taskStates = [NSMutableDictionary dictionary];
         _memoryCache = [NSMutableDictionary dictionary];
@@ -218,12 +214,6 @@ static NSString *MIMEForExtension(NSString *ext) {
                     memoryModificationTime = self.memoryModificationTimes[filePath];
                     if (memoryData == nil) {
                         // Mapped, not read into anonymous memory: the previous
-                        // NSDataReadingUncached told the kernel it may never
-                        // reclaim these pages, so a wallpaper shipping 2 GB of
-                        // assets held 2 GB of RSS for its whole lifetime — with
-                        // the total dictated entirely by untrusted content.
-                        // Mapped pages fault in on demand and evict under
-                        // pressure while still satisfying every range request.
                         memoryData = [NSData dataWithContentsOfFile:filePath
                                                            options:NSDataReadingMappedIfSafe
                                                              error:nil];
@@ -353,10 +343,6 @@ static NSString *MIMEForExtension(NSString *ext) {
             NSUInteger remaining = length;
             static const NSUInteger kMemoryChunkSize = 256 * 1024;
             // Hand each chunk over asynchronously: a 200 MB asset used to make
-            // ~800 synchronous round trips into the main queue while the main
-            // thread was busy driving the render loop. Going fully unbounded
-            // would just move the cost — the whole file would queue up as
-            // pending blocks — so the semaphore caps how much is in flight.
             dispatch_semaphore_t budget = dispatch_semaphore_create(kWRInFlightChunks);
             while (remaining > 0 && [self isTaskActive:task]) {
                 @autoreleasepool {

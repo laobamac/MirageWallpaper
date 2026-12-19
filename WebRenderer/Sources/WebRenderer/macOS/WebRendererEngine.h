@@ -9,9 +9,6 @@ NS_ASSUME_NONNULL_BEGIN
 @class WRAudioTap;
 
 // Egress policy for the untrusted wallpaper page. The navigation delegate only
-// gates NAVIGATIONS; fetch/XMLHttpRequest/WebSocket/<img src>/<script src> to
-// arbitrary hosts are otherwise completely unrestricted, so a Workshop
-// wallpaper can exfiltrate anything it can read.
 typedef NS_ENUM(NSInteger, WRNetworkPolicy) {
     // Default. Does not block — logs every remote request to stderr so the
     // wallpaper corpus can be audited before the default is tightened.
@@ -40,15 +37,6 @@ typedef struct {
 } WREngineConfig;
 
 // Owns a WKWebView and implements the Wallpaper Engine web-wallpaper host
-// contract. The WKWebView counterpart to OWE's weweb::BrowserHost: where OWE
-// drives CEF (Init/OpenWallpaper/ApplyUserProperty/SetPaused/SetFrameRate/
-// ApplyVolume/PushAudioData), this drives WKWebView. WKWebView renders
-// straight to its CoreAnimation layer, so no CEF OSR / DMA-BUF / Vulkan
-// presenter — the host just embeds `webView` in a window.
-//
-// WE JS APIs are installed as a WKUserScript at document-start (≈ CEF
-// OnContextCreated) and driven via evaluateJavaScript: (≈ ExecuteJavaScript);
-// initial properties inject on didFinishNavigation: (≈ OnLoadEnd).
 @interface WebRendererEngine : NSObject <WKNavigationDelegate>
 
 + (WREngineConfig)defaultConfig;
@@ -96,9 +84,6 @@ typedef struct {
 - (void)pushAudioSpectrum:(NSArray<NSNumber *> *)spectrum;
 
 // Writes a still of what the page currently shows to `path` (HEIC, falling back
-// to JPEG where no HEVC encoder exists). Mirage.app installs it as the system
-// desktop picture so the menu bar and Dock tint match the wallpaper.
-// `completion` runs on the main thread exactly once.
 - (void)takeSnapshotToPath:(NSString *)path
                 completion:(void (^)(BOOL ok))completion;
 

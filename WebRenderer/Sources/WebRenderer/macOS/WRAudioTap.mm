@@ -8,23 +8,6 @@
 #import <os/lock.h>
 
 // System-audio spectrum capture via the macOS 14.2+ Core Audio process-tap API.
-//
-// A global process tap (CATapDescription + AudioHardwareCreateProcessTap)
-// captures the full system output mix; we wrap that tap in a private aggregate
-// device and read its input via an IO proc. Pure Core Audio — no Screen
-// Recording permission (vs ScreenCaptureKit) and no microphone. This is the
-// same mechanism wavsen uses for SceneRenderer's audio response.
-//
-// Pipeline:
-//   aggregate IO proc → inInputData (tapped system mix) → downmix mono float
-//     → ring buffer (most recent FFT_N samples)
-//   copySpectrum: (polled ~30 Hz) → Hann window → vDSP real DFT
-//     → |bin| → group → 64 bins → log-compress + smooth (0..1)
-//
-// FFT_N=1024 ⇒ ~21 ms window at 48 kHz; grouped 8:1 ⇒ 64 bins spanning
-// ~0..24 kHz, matching WE's 64-bin audio-listener contract. The engine
-// duplicates the mono spectrum into both halves of the 128-float (L+R) array
-// the page expects.
 
 static const vDSP_Length kFFT_N     = 1024;
 static const NSUInteger  kBinCount  = 64;

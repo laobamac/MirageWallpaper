@@ -2,10 +2,7 @@
 
 #import <CoreGraphics/CoreGraphics.h>
 
-// Full mouse gesture forwarding: monitors LeftMouseDown, LeftMouseDragged,
-// LeftMouseUp, and MouseMoved. On the desktop we synthesize mousedown ->
-// mousemove (with buttons:1) -> mouseup + click so web wallpapers that rely
-// on drag gestures (e.g. gallery) work correctly.
+// Full mouse gesture forwarding: monitors LeftMouseDown, LeftMouseDragged
 
 @implementation WRDesktopInputForwarder {
     WKWebView *_webView;
