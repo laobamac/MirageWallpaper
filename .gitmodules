@@ -1,0 +1,3 @@
+[submodule "MirageLinuxDisplay"]
+	path = MirageLinuxDisplay
+	url = https://github.com/elysia-best/MirageLinuxDisplay.git
