@@ -3,37 +3,15 @@
 #import <AppKit/AppKit.h>
 #import <AVFoundation/AVFoundation.h>
 
-#import "VideoManifest.h"
+#include "VideoRendererTypes.h"
+
+@class VRVideoManifest;
 
 NS_ASSUME_NONNULL_BEGIN
 
 FOUNDATION_EXPORT NSString *const VRVideoEngineErrorDomain;
 
-typedef NS_ENUM(NSInteger, VRVideoFillMode) {
-    VRVideoFillModeCover = 0,
-    VRVideoFillModeContain = 1,
-    VRVideoFillModeStretch = 2,
-};
-
-typedef struct {
-    float brightness;
-    float contrast;
-    float saturation;
-} VRColorAdjustment;
-
 FOUNDATION_EXPORT VRColorAdjustment VRColorAdjustmentFromDictionary(NSDictionary * _Nullable dictionary);
-
-typedef struct {
-    VRColorAdjustment colorAdjustment;
-    VRVideoFillMode fillMode;
-    double positionX;
-    double positionY;
-    float initialVolume;
-    BOOL muted;
-    BOOL autoplay;
-    BOOL loadFromMemory;
-    BOOL hdrEnabled;
-} VRVideoEngineConfig;
 
 @interface VRVideoRendererEngine : NSView
 
@@ -61,19 +39,6 @@ typedef struct {
 - (void)updateDynamicRangeForScreen:(nullable NSScreen *)screen;
 
 // Writes a still of the frame currently on screen to `path` (HEIC, falling back
-// to JPEG where no HEVC encoder exists). Mirage.app installs it as the system
-// desktop picture so the menu bar and Dock tint match the wallpaper.
-//
-// AVPlayerLayer is a protected compositing path and cannot be read back, so the
-// frame comes from an AVPlayerItemVideoOutput attached to the current item —
-// which also means it reflects whatever transcode or in-memory loading the
-// played asset went through, unlike re-decoding the source file.
-//
-// Asynchronous because attaching that output only makes the decoder start
-// vending pixel buffers a frame or two later; the first attempt after attach
-// legitimately has nothing yet, so this retries briefly before giving up.
-// `completion` runs on the main thread exactly once; NO means no frame was
-// available (still starting up, or paused before the first frame).
 - (void)takeSnapshotToPath:(NSString *)path
                 completion:(void (^)(BOOL ok))completion;
 
@@ -85,9 +50,6 @@ typedef struct {
 @property (nonatomic, copy, nullable) void (^firstFrameReadyBlock)(void);
 
 // Called on the main thread the first time playback of the current wallpaper
-// fails. -openWallpaper:error: cannot detect an undecodable file — queueing
-// only validates queue constraints — so without this a malformed video is a
-// permanently black desktop with no diagnostic anywhere.
 @property (nonatomic, copy, nullable) void (^videoDidFailBlock)(NSString *message);
 
 // Called on the main thread while a wallpaper AVFoundation cannot decode is

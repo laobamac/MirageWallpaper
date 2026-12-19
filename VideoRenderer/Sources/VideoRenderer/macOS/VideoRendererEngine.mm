@@ -1,4 +1,6 @@
 #import "VideoRendererEngine.h"
+
+#import "VideoManifest.h"
 #import "VRMemoryAssetLoader.h"
 #import "VRTranscoder.h"
 #import "VRVideoLayout.h"
@@ -17,14 +19,6 @@ enum {
 };
 
 // KVO contexts. -canInsertItem:afterItem: only validates queue constraints, so
-// a truncated/garbage/unsupported file queues fine and then never produces a
-// frame — the wallpaper reports success and the user gets a permanently black
-// desktop with nothing on stderr or the control channel. These are the two
-// signals that actually report decode failure: AVPlayerLooper fails when it
-// cannot load the template asset (the common case for a bad file), and the
-// current AVPlayerItem fails for anything that survives to enqueue. Note the
-// looper plays COPIES of the template item, so observing the template's own
-// status would never fire.
 static void *kVRLooperStatusContext = &kVRLooperStatusContext;
 static void *kVRCurrentItemStatusContext = &kVRCurrentItemStatusContext;
 static void *kVRPresentationSizeContext = &kVRPresentationSizeContext;
@@ -35,10 +29,6 @@ static void *kVRPresentationSizeContext = &kVRPresentationSizeContext;
 static const CFTimeInterval kVRMinItemEndInterval = 0.5;
 
 // Neither status probe above catches a track with no decoder on this Mac: the
-// container parses, the looper reports Ready and the play head advances, yet
-// not one frame is ever produced. Undecodable files are normally rewritten
-// before playback starts, so reaching this watchdog means something the probe
-// passed still renders nothing — report it instead of showing black forever.
 static const NSTimeInterval kVRFirstFrameTimeout = 10.0;
 
 // A snapshot attempt fails benignly until the decoder starts vending into the
@@ -68,13 +58,6 @@ static AVLayerVideoGravity VRLayerGravityForFillMode(VRVideoFillMode mode) {
     case VRVideoFillModeCover:
     default: return AVLayerVideoGravityResizeAspectFill;
     }
-}
-
-static float VRClampVolume(float value) {
-    if (!isfinite(value)) return 1.0f;
-    if (value < 0.0f) return 0.0f;
-    if (value > 1.0f) return 1.0f;
-    return value;
 }
 
 static float VRClampPlaybackRate(float value) {
@@ -255,17 +238,7 @@ static CIContext *VRColorContext() {
 @implementation VRVideoRendererEngine
 
 + (VRVideoEngineConfig)defaultConfig {
-    VRVideoEngineConfig config;
-    config.fillMode = VRVideoFillModeCover;
-    config.colorAdjustment = { 1, 1, 1 };
-    config.positionX = 0.5;
-    config.positionY = 0.5;
-    config.initialVolume = 1.0f;
-    config.muted = NO;
-    config.autoplay = YES;
-    config.loadFromMemory = NO;
-    config.hdrEnabled = NO;
-    return config;
+    return VRDefaultVideoEngineConfig();
 }
 
 - (instancetype)initWithFrame:(NSRect)frameRect config:(VRVideoEngineConfig)config {
@@ -287,7 +260,7 @@ static CIContext *VRColorContext() {
         if (!owner) {
             _player.actionAtItemEnd = AVPlayerActionAtItemEndNone;
             _player.automaticallyWaitsToMinimizeStalling = YES;
-            _player.volume = VRClampVolume(config.initialVolume);
+            _player.volume = VRClampVideoVolume(config.initialVolume);
             _player.muted = config.muted;
         }
 
@@ -895,14 +868,6 @@ static CIContext *VRColorContext() {
     self.loaded = YES;
 
     // Initial delivery arms the fallback end-of-item observer immediately and
-    // reports a looper that has already failed; the Ready transition then
-    // re-scopes the observers to the items the looper actually plays.
-    // NSKeyValueObservingOptionInitial delivers SYNCHRONOUSLY from inside
-    // -addObserver:, so the flag has to be set first: an already-failed looper
-    // reports the failure from that call, and a handler that re-enters
-    // -openWallpaper: would otherwise reach -detachLooperObserver with the flag
-    // still NO, skip the removal, and leave the looper deallocating with a live
-    // KVO registration.
     self.looperObserved = YES;
     [self.looper addObserver:self
                   forKeyPath:@"status"
@@ -955,10 +920,6 @@ static CIContext *VRColorContext() {
 }
 
 // Polls rather than sampling once, and attaches the output to the item the looper
-// is actually playing — a copy of the template, which is also why the probe
-// cannot be installed up front. hasNewPixelBufferForItemTime: reads false for a
-// moment after each loop restart too, so only an entire window without a single
-// frame counts as failure.
 - (void)armFirstFrameWatchdogForGeneration:(uint64_t)generation
                                   deadline:(NSDate *)deadline {
     __weak __typeof__(self) weakSelf = self;
@@ -1016,11 +977,6 @@ static CIContext *VRColorContext() {
 }
 
 // No NSProcessInfo activity assertion: this is background desktop decoration.
-// Holding one for the whole playback lifetime raised the process to
-// UserInitiated QoS and disabled App Nap, timer coalescing and automatic
-// termination. AVPlayer already takes the assertions it actually needs while
-// it has frames to present, and a wallpaper that gets throttled while it is
-// fully occluded is the desired behaviour, not a bug.
 - (void)play {
     self.hostPaused = NO;
     [self applyPlaybackState];
@@ -1065,7 +1021,7 @@ static CIContext *VRColorContext() {
 }
 
 - (void)setVolume:(float)volume {
-    _volume = VRClampVolume(volume);
+    _volume = VRClampVideoVolume(volume);
     self.player.volume = _volume;
 }
 

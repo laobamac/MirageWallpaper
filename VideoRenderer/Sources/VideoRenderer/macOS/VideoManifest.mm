@@ -45,12 +45,6 @@ static NSSet<NSString *> *VRVideoExtensions(void) {
 }
 
 // Resolve a manifest-supplied relative path inside `directory`, or nil if it
-// escapes. project.json is untrusted Workshop content, so a "file" entry of
-// "../../../../Users/you/Movies/private.mov" must not end up playing on the
-// desktop. Same containment pattern as WRURLSchemeHandler
-// -safePathForRelative:inDirectory:: canonicalize BOTH sides (standardize and
-// resolve symlinks, since a symlinked entry inside the directory can point
-// anywhere) and require equality with the root or a "<root>/" prefix.
 static NSString *VRContainedPath(NSString *relative, NSString *directory) {
     if (relative.length == 0) return nil;
     while (relative.length > 0 && [relative characterAtIndex:0] == '/') {

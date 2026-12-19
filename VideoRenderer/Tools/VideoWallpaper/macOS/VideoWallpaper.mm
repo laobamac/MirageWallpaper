@@ -1,8 +1,4 @@
 // VideoWallpaper — desktop wallpaper host for Wallpaper Engine video wallpapers.
-//
-// Usage:
-//   VideoWallpaper <wallpaper-dir> [--screen N] [--volume 0..1] [--muted]
-//                  [--fill cover|contain|stretch] [--run-seconds N]
 
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CGWindowLevel.h>
@@ -41,10 +37,6 @@ struct WallpaperArgs {
 };
 
 // Orphan guard: if Mirage.app crashes or is force-quit, a renderer left behind
-// keeps drawing a full-screen desktop-level window the user cannot close.
-// EVFILT_PROC/NOTE_EXIT on the parent is the reliable macOS signal; the
-// getppid() poll afterwards covers the case where kqueue registration fails
-// (e.g. the parent already exited) and doubles as the fallback.
 static void *MirageParentWatchdogMain(void *context) {
     pid_t parent = (pid_t)(intptr_t)context;
     int kq = kqueue();
@@ -85,14 +77,6 @@ static void MirageStartParentWatchdog(void) {
 }
 
 // Events are emitted from the main thread. With a blocking stdout a parent that
-// stops draining the pipe fills the 64 KiB buffer and freezes playback, so the
-// descriptor is switched to non-blocking and events are DROPPED rather than
-// allowed to stall the renderer. The all-or-nothing guarantee for such a write
-// only holds up to PIPE_BUF — 512 bytes on Darwin, NOT the 64 KiB pipe
-// capacity. A longer line (video-error carries AVFoundation's error text, which
-// runs past 400 bytes once an NSOSStatusErrorDomain string is folded in) can
-// come back SHORT, and a truncated JSON line desyncs the parent's line parser
-// for every event after it. Payloads are therefore clamped below PIPE_BUF.
 static const size_t kMirageMaxEventLine = PIPE_BUF; // 512 on Darwin
 static const NSUInteger kMirageMaxEventStringBytes = 256;
 
@@ -179,22 +163,6 @@ static void PrintUsage(const char *argv0) {
         argv0);
 }
 
-static BOOL ParseFillMode(const char *value, VRVideoFillMode &out) {
-    if (strcmp(value, "cover") == 0) {
-        out = VRVideoFillModeCover;
-        return YES;
-    }
-    if (strcmp(value, "contain") == 0 || strcmp(value, "fit") == 0) {
-        out = VRVideoFillModeContain;
-        return YES;
-    }
-    if (strcmp(value, "stretch") == 0) {
-        out = VRVideoFillModeStretch;
-        return YES;
-    }
-    return NO;
-}
-
 static BOOL ParseArgs(int argc, char **argv, WallpaperArgs &out) {
     for (int i = 1; i < argc; ++i) {
         const char *arg = argv[i];
@@ -232,7 +200,7 @@ static BOOL ParseArgs(int argc, char **argv, WallpaperArgs &out) {
         } else if (strcmp(arg, "--muted") == 0) {
             out.muted = YES;
         } else if (strcmp(arg, "--fill") == 0) {
-            const char *v = take(i, arg); if (!v || !ParseFillMode(v, out.fillMode)) return NO;
+            const char *v = take(i, arg); if (!v || !VRParseVideoFillMode(v, out.fillMode)) return NO;
         } else if (strcmp(arg, "--position-x") == 0 || strcmp(arg, "--position-y") == 0) {
             const char *v = take(i, arg); if (!v) return NO;
             char *end = nullptr;
@@ -1121,7 +1089,7 @@ int main(int argc, char *argv[]) {
                     } else if ([name isEqualToString:@"fillmode"]) {
                         if ([value isKindOfClass:[NSString class]]) {
                             VRVideoFillMode mode;
-                            if (ParseFillMode([value UTF8String], mode)) [eng setFillMode:mode];
+                            if (VRParseVideoFillMode([value UTF8String], mode)) [eng setFillMode:mode];
                         }
                     } else if ([name isEqualToString:@"colorAdjustment"]) {
                         [eng setColorAdjustment:VRColorAdjustmentFromDictionary(value)];
