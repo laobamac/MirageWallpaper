@@ -18,10 +18,6 @@ import rstd.cppstd;
 import sr.types;
 
 // Vulkan FFI: wavsen::ffi::vulkan exposes the full Vk symbol surface as
-// a comprehensive FFI module. Re-exported so downstream consumers
-// (sr.vulkan_render etc.) that `import sr.vulkan;` still see
-// every Vk type / enumerator / PFN_* without needing their own
-// `import vulkan;`.
 export import vulkan;
 
 // Re-export the host-only shader compile API. This keeps the render
@@ -133,9 +129,6 @@ private:
 };
 
 // Producer-side abstraction over the offscreen swapchain.
-//   - LocalVmaExSwapchain: self-allocates 3 Metal-exportable VkImages via
-//     the Vulkan TextureCache; the standalone viewer consumes `eatFrame()`
-//     / `snapshot_all_slots()` after submit.
 class ExSwapchain {
 public:
     virtual ~ExSwapchain() = default;
@@ -149,7 +142,7 @@ public:
 
     virtual bool acquireRenderTarget(vulkan::ImageParameters& out) = 0;
 
-    virtual void submitRendered(int sync_marker) = 0;
+    virtual void submitRendered(VkSemaphore acquire_semaphore) = 0;
 
     virtual ExHandle*                eatFrame() { return nullptr; }
     virtual std::array<ExHandle*, 3> snapshot_all_slots() { return { nullptr, nullptr, nullptr }; }
@@ -270,9 +263,6 @@ struct VmaImageParameters : NoCopy {
 };
 
 // `ImageParameters` itself is global-attached (defined in classic
-// Swapchain/ExSwapchain.hpp). This free helper replaces the conversion
-// ctor that used to live on it — that ctor needed module-attached
-// Vma types which can't be visible in classic purview.
 inline ImageParameters ToImageParameters(const VmaImageParameters& o) noexcept {
     ImageParameters out;
     out.handle       = *o.handle;
@@ -313,10 +303,6 @@ class Swapchain {
 public:
     static bool                      Create(Device&, VkSurfaceKHR, VkExtent2D, Swapchain&);
     // Rebuild against the surface's current capabilities, handing the live
-    // VkSwapchainKHR to the driver as `oldSwapchain`. Returns false when the
-    // surface is momentarily unusable (0x0 extent while a display is being
-    // reconfigured); the caller skips the frame and retries. The caller must
-    // have waited for device idle.
     static bool                      Recreate(Device&, VkSurfaceKHR, VkExtent2D, Swapchain&);
     void                             Destroy();
     const vvk::SwapchainKHR&         handle() const;
@@ -497,14 +483,9 @@ public:
                          VkSurfaceKHR surface);
 
     void Destroy(bool wait_idle = true);
+    bool RecreateSwapchain(VkSurfaceKHR surface, VkExtent2D extent);
 
     // Rebuild the surface swapchain (VK_ERROR_OUT_OF_DATE_KHR, resolution
-    // change, display hot-plug). Waits for device idle before touching the old
-    // objects. Returns false when the surface can't back a swapchain yet, in
-    // which case the swapchain handle is left null and the caller must keep
-    // skipping frames. The render extent (out_extent) is intentionally not
-    // changed: render targets are sized independently and blitted to the
-    // swapchain by FinPass.
     bool recreateSwapchain(VkSurfaceKHR surface);
 
     const auto&                  graphics_queue() const { return m_graphics_queue; }
@@ -668,10 +649,6 @@ private:
 // ---------- MeshCache.hpp ----------
 
 // Key identifying one mesh data block (vertex array or index array). We key
-// by pointer because SceneVertexArray/SceneIndexArray addresses are stable
-// across the owning SceneMesh's lifetime, and SceneMesh::ChangeMeshDataFrom
-// shares the underlying arrays via shared_ptr — so identical content shows
-// up as the same pointer automatically.
 struct MeshCacheKey {
     const void* array_ptr { nullptr };
     uint64_t    generation { 0 };
@@ -881,7 +858,7 @@ public:
         return true;
     }
 
-    void submitRendered(int) override { this->renderFrame(); }
+    void submitRendered(VkSemaphore) override { this->renderFrame(); }
 
     ::sr::ExHandle* eatFrame() override {
         return this->TripleSwapchain<::sr::ExHandle>::eatFrame();

@@ -236,9 +236,6 @@ bool ParseFloatList(std::string_view s, std::vector<float>& out) {
 }
 
 // Local wall-clock time of day as a 0..1 fraction (0 = midnight, 0.5 = noon).
-// Wallpaper Engine's `engine.timeOfDay` is exactly this: scripts multiply by
-// 24 to recover the hour. Uses the host's local timezone via localtime so
-// day/night scenes track the user's actual clock.
 float LocalTimeOfDay() {
     const std::time_t now = std::time(nullptr);
     static std::time_t s_cached_second { -1 };
@@ -749,9 +746,6 @@ void ApplyUserPropertyToImageAlpha(Scene& scene, const std::string& key, const J
 }
 
 // Drive text layers whose `text` field was authored as `{user:"<key>"}`.
-// The string value is taken verbatim (no float coercion) so custom text —
-// including CJK / emoji — reaches the layouter unchanged. Runs on the render
-// thread; the registered closures rebuild the glyph atlas + compose quad.
 void ApplyUserPropertyToText(Scene& scene, const std::string& key, const Json& prop) {
     auto it = scene.text_user_index.find(key);
     if (it == scene.text_user_index.end()) return;
@@ -814,10 +808,6 @@ void ApplyUserPropertyToTextAlpha(Scene& scene, const std::string& key,
 }
 
 // Push a user-property value into every particle subsystem whose
-// instanceoverride was authored as `{user:"<key>", value:...}` for one of
-// its fields. The override sits behind a shared_ptr; mutating it through the
-// scene-wide binding index is observed by every initializer / operator
-// closure on next emission.
 void ApplyUserPropertyToParticles(Scene& scene, const std::string& key, const Json& prop) {
     auto it = scene.particle_user_var_index.find(key);
     if (it == scene.particle_user_var_index.end()) return;
@@ -1231,9 +1221,6 @@ public:
     void setMousePos(double x, double y) { m_mouse_pos.store(std::array { (float)x, (float)y }); }
 
     // Edge-events for the cursor button stream. Each call from the input
-    // thread sets/clears the held bit and records the edge so the next
-    // TickSceneScripts can fire cursorDown/Up. fetch_or guards against
-    // press-release-press coalescing between ticks (rare).
     void setMouseButton(int button, bool down) {
         if (button < 0 || button > 31) return;
         const uint32_t mask = 1u << button;
@@ -1274,9 +1261,6 @@ public:
     }
 
     // Drop every Sender clone owned by this handler so the render channel
-    // can disconnect at shutdown. The swapchain callback's sender is held
-    // through `m_swapchain_tx` (strong) + a weak_ptr in the lambda — clearing
-    // the strong ref turns the lambda into a no-op.
     void clearSenders() {
         m_swapchain_tx.reset();
         m_render_tx.reset();
@@ -1391,11 +1375,6 @@ void SceneRenderController::on(RenderDraw&&) {
         }
         m_scene->shaderValueUpdater->FrameBegin();
         // Drive any per-Scene scenescripts before particle emission.
-        // Scripts mutate SceneNode transforms (scale/origin/angles) so
-        // they need to run before the matrix-derivation in the
-        // shaderValueUpdater's per-frame uniform pass — that's already
-        // what FrameBegin set up; UpdateUniforms runs inside drawFrame.
-        // The runtime is a no-op when no ScriptScene is installed.
         {
             sr::script::FrameInputs fi;
             fi.frametime   = static_cast<float>(m_scene->frameTime);
@@ -1437,10 +1416,6 @@ void SceneRenderController::on(RenderDraw&&) {
                 }
             }
             // Treat as silence if wavsen hasn't published recently. Without
-            // this, a disconnected sink / suspended pipeline leaves the
-            // last snapshot frozen and bars stick at the last live value.
-            // 250 ms grace covers worst-case backend batching (quantum
-            // ~21 ms + FFT trigger half-window) by ~10×.
             constexpr std::int64_t kStaleMs = 250;
             const auto             now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                                 std::chrono::steady_clock::now().time_since_epoch())
@@ -1463,12 +1438,6 @@ void SceneRenderController::on(RenderDraw&&) {
             fi.audio_right   = spec.right;
             fi.audio_average = spec.average;
             // Feed system-audio loopback into Scene::audioAverage (the
-            // 16-bin particle audio-response signal). WPSoundParser also
-            // writes this array from a scene's own embedded BGM; the two
-            // coexist (max-with-decay), so audio-reactive particles respond
-            // to whichever source is active. Dropping this overlay leaves
-            // audioAverage at zero for scenes without embedded sound, so
-            // audio bars stop moving.
             for (std::size_t bin = 0; bin < m_scene->audioAverage.size(); ++bin) {
                 const auto begin = bin * fi.audio_average.size() / m_scene->audioAverage.size();
                 const auto end = (bin + 1) * fi.audio_average.size() / m_scene->audioAverage.size();
@@ -1686,6 +1655,9 @@ void SceneRenderController::on(RenderSetScene&& m) {
     rebuildRenderGraph(vulkan::RenderGraphResourceRetention::ReleaseSceneTextures, true);
     if (m_scene && m_media_status) applyMediaStatus(*m_media_status);
     m_scene_ready.store(m_scene != nullptr && m_render->readyToDraw(), std::memory_order_release);
+    if (! m_stopped && renderInited() && m_rg && m_render->exSwapchain() == nullptr) {
+        frame_timer.Run();
+    }
 }
 
 bool SceneRenderController::updateColorAdjustment() {
@@ -1838,10 +1810,6 @@ void SceneRenderController::on(RenderSetUserProperty&& m) {
         return;
     }
     // Text / pointsize edits resize the per-layer RT via SetLayoutDirty, which
-    // queues a *mesh* dirty event (not a material one). Drain it here too, or
-    // the GPU RT keeps its old size — enlarged text clips and the stale target
-    // ghosts. The per-frame loop drains this for scripted text; live user-prop
-    // edits need it explicitly.
     if (renderInited() && m_rg) {
         refreshPreparedMeshDirtyEvents();
         refreshPreparedMaterialDirtyEvents();
@@ -1901,12 +1869,6 @@ void SceneRenderController::on(RenderInit&& m) {
     const bool initialized = m_render->init(std::move(*m.info));
 
     // Subscribe to ExSwapchain ready/extent/format changes. The
-    // callback runs on the render thread (sync for Local, from
-    // drainPendingDirective for Bridge); we just relay it as a
-    // RenderSwapchainReady message back to ourselves so the actual
-    // handling happens through the normal loop path. Format reaches
-    // VulkanRender via ExSwapchain::format() directly; no need to
-    // round-trip it through this message.
     if (auto* sw = m_render->exSwapchain()) {
         if (m_render_tx) {
             m_swapchain_tx                   = std::make_shared<RenderSender>(*m_render_tx);
@@ -1965,9 +1927,6 @@ void SceneRenderController::on(RenderResetScriptStorage&&) {
 
 void SceneRuntimeController::on(MainLoadScene&&) {
     // This message is emitted only after VulkanRender::init succeeds. Keep a
-    // main-loop-owned readiness bit instead of reading VulkanRender::m_inited
-    // across threads, then publish a scene that may already have finished CPU
-    // preparation in parallel.
     m_render_ready = true;
     publishPreparedScene();
 }
@@ -2270,9 +2229,6 @@ void SceneRuntimeController::loadScene() {
         // when at least one stream exists and playback has not been paused.
         if (! m_playback_paused) m_sound_manager->play();
         // Apply initial bindings while the parsed Scene is still private to
-        // this preparation loop. The VFS must be attached first for shader
-        // combo and text asset resolution. Doing this before RenderSetScene
-        // keeps the initial render graph to a single build.
         scene->vfs.reset(pVfs.release());
         m_user_properties.iter().for_each([&](auto entry) {
             auto [entry_key, entry_value] = entry;
@@ -2360,18 +2316,6 @@ SceneRuntimeController::SceneRuntimeController()
 
 SceneRuntimeController::~SceneRuntimeController() {
     // Orderly shutdown: drain both loops *before* SceneRenderController dies, so
-    // m_render->destroy() doesn't race with an in-flight RenderDraw.
-    //
-    //   1. Stop the frame timer (joins its thread → no more Draw posts).
-    //   2. Replace the timer callback with a no-op so the captured render
-    //      Sender clone is released.
-    //   3. Drop every Sender clone the render handler holds, including the
-    //      strong ref the swapchain callback weak-captures.
-    //   4. Stop the render loop — drops engine sender, recv() returns Err
-    //      after the in-flight handler returns, thread joins.
-    //   5. Same for the main loop.
-    //   6. Default member destruction then runs SceneRenderController's dtor with
-    //      the render thread already gone, so destroy() is single-threaded.
     if (m_render_controller) {
         m_render_controller->frame_timer.Stop();
         m_render_controller->frame_timer.SetCallback([] {

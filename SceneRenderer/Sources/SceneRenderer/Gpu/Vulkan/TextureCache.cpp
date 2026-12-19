@@ -1,6 +1,13 @@
 module;
 
+#include <vector>
+
+#if defined(__APPLE__)
 #define VK_USE_PLATFORM_METAL_EXT
+#define SCENERENDERER_ENABLE_METAL_EXPORT 1
+#else
+#define SCENERENDERER_ENABLE_METAL_EXPORT 0
+#endif
 #include <vulkan/vulkan.h>
 #include <rstd/macro.hpp>
 #include "vk_mem_alloc.h"
@@ -129,6 +136,7 @@ CreateImage(const Device& device, VkExtent3D extent, u32 miplevel, VkFormat form
             if ((usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) == 0)
                 usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
         }
+#if SCENERENDERER_ENABLE_METAL_EXPORT
         const bool metal_export =
             device.supportExt("VK_EXT_metal_objects") &&
             (usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) == 0;
@@ -137,9 +145,16 @@ CreateImage(const Device& device, VkExtent3D extent, u32 miplevel, VkFormat form
             .pNext            = nullptr,
             .exportObjectType = VK_EXPORT_METAL_OBJECT_TYPE_METAL_TEXTURE_BIT_EXT,
         };
+#else
+        const bool metal_export = false;
+#endif
         VkImageCreateInfo info {
             .sType                 = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+#if SCENERENDERER_ENABLE_METAL_EXPORT
             .pNext                = metal_export ? &metal_image_export : nullptr,
+#else
+            .pNext                = nullptr,
+#endif
             .imageType             = VK_IMAGE_TYPE_2D,
             .format                = format,
             .extent                = extent,
@@ -161,14 +176,20 @@ CreateImage(const Device& device, VkExtent3D extent, u32 miplevel, VkFormat form
         image.mipmap_level = miplevel;
         {
             const bool depth_usage = (usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0;
+#if SCENERENDERER_ENABLE_METAL_EXPORT
             VkExportMetalObjectCreateInfoEXT metal_view_export {
                 .sType            = VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECT_CREATE_INFO_EXT,
                 .pNext            = nullptr,
                 .exportObjectType = VK_EXPORT_METAL_OBJECT_TYPE_METAL_TEXTURE_BIT_EXT,
             };
+#endif
             VkImageViewCreateInfo createinfo {
                 .sType    = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+#if SCENERENDERER_ENABLE_METAL_EXPORT
                 .pNext    = metal_export ? &metal_view_export : nullptr,
+#else
+                .pNext    = nullptr,
+#endif
                 .image    = *image.handle,
                 .viewType = VK_IMAGE_VIEW_TYPE_2D,
                 .format   = format,
@@ -450,14 +471,6 @@ ImageSlotsRef TextureCache::CreateTex(Image& image,
         }
 
         // One staging allocation per texture instead of one per mip level.
-        // Each level used to pay its own VMA create + map + memcpy + unmap,
-        // which a texture-heavy scene ran into the thousands. The levels are
-        // packed into a single buffer and addressed through the buffer_offset
-        // that PendingImageUpload already carried.
-        //
-        // 16 bytes is at least as large as any block-compressed texel block
-        // and is a multiple of 4, satisfying vkCmdCopyBufferToImage's
-        // bufferOffset alignment rules for every format handled here.
         constexpr VkDeviceSize    upload_alignment = 16;
         std::vector<VkDeviceSize> mip_offsets(image_slot.mipmaps.size(), 0);
         VkDeviceSize              staging_size = 0;
@@ -542,9 +555,6 @@ std::optional<VmaImageParameters> TextureCache::CreateTex(TextureKey tex_key) {
             break;
 
         // Defer the transition into the first frame command buffer. All graph
-        // resources are prepared before that buffer is recorded, so this
-        // removes one queue submit + vkDeviceWaitIdle per render target while
-        // preserving the exact layout expected by the first pass.
         const VkImageLayout initial_layout =
             depth_usage ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
             : tex_key.samples == VK_SAMPLE_COUNT_1_BIT
@@ -1386,9 +1396,6 @@ void TextureCache::RetainImportedTextures(std::span<const std::string> keys) {
 
 void TextureCache::ClearTransientGraphResources() {
     // Pending transitions store non-owning VkImage handles. Remove only those
-    // belonging to transient render targets before their VmaImage owners are
-    // destroyed; imported texture/video initializations remain valid across a
-    // graph-only rebuild.
     std::unordered_set<VkImage> transient_images;
     transient_images.reserve(m_query_texs.size());
     for (const auto& query : m_query_texs) {

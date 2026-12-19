@@ -17,6 +17,12 @@ namespace mirage {
 
 namespace {
 
+// WINDOW_STATE flag bits (mirage-display protocol): 0x1 covered, 0x2 focus
+// lost, 0x4 maximized, 0x8 fullscreen. Playback pauses while focus is lost or
+// a fullscreen window covers the wallpaper.
+constexpr std::uint32_t kWindowFocusLost = 0x2u;
+constexpr std::uint32_t kWindowFullscreen = 0x8u;
+
 // Maps the wire fill-mode name (matching WE / the other renderers' vocabulary)
 // to sr::FillMode. cover→ASPECTCROP, contain/fit→ASPECTFIT, stretch→STRETCH.
 bool ParseFillMode(const std::string& s, sr::FillMode& out) {
@@ -116,10 +122,6 @@ void SceneControlChannel::dispatchLine(const char* line) {
         m_wallpaper.play();
     } else if (cmd == "power") {
         // The app is the sole judge of occlusion, lock, sleep, battery and
-        // thermal state — this renderer's window is deliberately never reported
-        // as occluded, so it cannot observe any of that itself. Here we only
-        // obey the final state: "pause" stops the frame timer outright,
-        // "run"/"throttle" differ solely in the frame rate carried alongside.
         auto state = msg.get("state");
         if (state.is_none() || ! (*state)->is_string()) return;
         const std::string power = rstd::cppstd::to_string(*(*state)->as_str());

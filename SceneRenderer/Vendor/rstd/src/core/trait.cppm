@@ -9,10 +9,7 @@ namespace rstd
 export template<auto... Api>
 struct TraitFuncs {};
 
-/// The trait implementation specialization point.
-/// Users specialize this struct to implement trait T for type A.
-/// \tparam T The trait type to implement.
-/// \tparam A The concrete type implementing the trait.
+// / The trait implementation specialization point.
 export template<typename T, typename A>
 struct Impl;
 namespace mtp
@@ -61,27 +58,27 @@ struct default_tag {};
 export template<typename T>
 struct in_class_default_tag {};
 
-struct in_class_tag {};
+export struct in_class_tag {};
 
-struct dyn_tag {};
+export struct dyn_tag {};
 
 namespace mtp
 {
 
-struct ImplHelper;
+export struct ImplHelper;
 
-struct api_check_tag {};
+export struct api_check_tag {};
 
-template<typename Ret>
+export template<typename Ret>
 [[noreturn]]
 auto trait_check_return() -> Ret {
     __builtin_unreachable();
 }
 
-template<typename T>
+export template<typename T>
 struct TraitFuncsHelper;
 
-template<auto... Api>
+export template<auto... Api>
 struct TraitFuncsHelper<TraitFuncs<Api...>> {
     template<template<class...> typename T>
     consteval static auto make() {
@@ -99,7 +96,7 @@ struct TraitFuncsHelper<TraitFuncs<Api...>> {
     using type_at = decltype(get<I>());
 };
 
-template<typename T>
+export template<typename T>
 struct ImplWithPtr {
     usizeptr ptr_;
 
@@ -113,28 +110,28 @@ protected:
     constexpr auto self() const noexcept -> T const& { return *rstd::bit_cast<T const*>(ptr_); }
 };
 
-template<template<typename, typename> class T, typename A, typename B>
+export template<template<typename, typename> class T, typename A, typename B>
 struct TraitApiTraits<T<A, B>> {
     using type          = A;
     using delegate_type = B;
 };
 
-template<typename Trait, typename A, typename Delegate = void>
+export template<typename Trait, typename A, typename Delegate = void>
 using TraitApi = typename Trait::template Api<A, Delegate>;
 
-template<typename Trait, typename A>
+export template<typename Trait, typename A>
 using TraitCheckApi = TraitApi<Trait, A, api_check_tag>;
 
-template<typename Trait, typename A>
+export template<typename Trait, typename A>
 using TraitFuncs = typename Trait::template Funcs<A>;
 
-template<typename Trait, typename A>
+export template<typename Trait, typename A>
 using TraitApiHelper = TraitFuncsHelper<TraitFuncs<Trait, A>>;
 
-template<typename F>
+export template<typename F>
 using trait_func_return_t = typename mtp::func_traits<mtp::rm_cv<F>>::ret;
 
-template<usize I, typename Trait, typename A>
+export template<usize I, typename Trait, typename A>
 using trait_api_return_t =
     trait_func_return_t<decltype(TraitApiHelper<Trait, A>::template get<I>())>;
 
@@ -150,11 +147,11 @@ constexpr bool trait_member_primary_compatible =
      (trait_allows_const_member_impl<Trait> && ! mtp::is_const<mtp::rm_ref<Expected>> &&
       mtp::is_const<mtp::rm_ref<Actual>>));
 
-template<typename... Api, template<class...> typename Tuple>
+export template<typename... Api, template<class...> typename Tuple>
 consteval auto to_dyn(Tuple<Api...>) {
     return Tuple { (typename mtp::func_traits<Api>::to_dyn)(nullptr)... };
 }
-struct DynHelper {
+export struct DynHelper {
     template<typename TDyn>
     static auto get_self(TDyn* t) noexcept {
         return t->p;
@@ -166,7 +163,7 @@ struct DynHelper {
     }
 };
 
-struct ImplHelper {
+export struct ImplHelper {
     template<typename T>
     static auto& get_self(T* t) noexcept {
         return t->self();
@@ -176,7 +173,7 @@ struct ImplHelper {
 template<typename...>
 constexpr bool dependent_false = false;
 
-enum class trait_impl_kind
+export enum class trait_impl_kind
 {
     None,
     Dyn,
@@ -198,32 +195,32 @@ enum class trait_impl_failure_reason
 template<typename Trait, typename A>
 using external_trait_impl_t = Impl<Trait, A>;
 
-template<typename T>
+export template<typename T>
 constexpr bool trait_default_tag_v = false;
 
-template<typename T>
+export template<typename T>
 constexpr bool trait_default_tag_v<default_tag<T>> = true;
 
-template<typename T>
+export template<typename T>
 constexpr bool trait_default_tag_v<in_class_default_tag<T>> = true;
 
-template<typename T>
+export template<typename T>
 concept trait_default_tag = trait_default_tag_v<T>;
 
-template<typename T>
+export template<typename T>
 struct trait_default_self;
 
-template<typename T>
+export template<typename T>
 struct trait_default_self<default_tag<T>> {
     using type = T;
 };
 
-template<typename T>
+export template<typename T>
 struct trait_default_self<in_class_default_tag<T>> {
     using type = T;
 };
 
-template<typename T>
+export template<typename T>
 using trait_default_self_t = typename trait_default_self<T>::type;
 
 template<typename Trait, typename A>
@@ -301,11 +298,7 @@ consteval bool check_apis() {
     return check_apis_match<true, Trait, ExpectedApi, ToCheck>();
 }
 
-/// Validates that ToCheck correctly implements all API methods for trait T with type A.
-/// \tparam T The trait type.
-/// \tparam A The type parameter for the trait API.
-/// \tparam ToCheck The type whose API methods are validated.
-/// \return true if the APIs match.
+// / Validates that ToCheck correctly implements all API methods for trait T with type A.
 export template<typename T, typename A, typename ToCheck>
 consteval bool check_trait_apis() {
     static_assert(mtp::has_trait_api<T>);
@@ -393,7 +386,7 @@ struct trait_impl_source_for<Trait, A, trait_impl_kind::None> {
     static constexpr auto reason = trait_impl_failure_reason::NoImpl;
 };
 
-template<typename Trait, typename A>
+export template<typename Trait, typename A>
 struct trait_impl_source : trait_impl_source_for<Trait, A, select_trait_impl_kind<Trait, A>()> {};
 
 template<typename Trait, typename A, trait_impl_failure_reason Reason>
@@ -434,7 +427,7 @@ struct trait_impl_failure<Trait, A, trait_impl_failure_reason::DirectApiMismatch
     static constexpr bool value = false;
 };
 
-template<typename Trait, typename A>
+export template<typename Trait, typename A>
 consteval bool check_trait_or_diagnose() {
     using source = trait_impl_source<Trait, A>;
     if constexpr (source::value) {
@@ -444,10 +437,7 @@ consteval bool check_trait_or_diagnose() {
     }
 }
 
-/// Checks whether type A implements trait T, either directly or via Impl.
-/// \tparam T The trait type.
-/// \tparam A The type to check.
-/// \return true if A implements T.
+// / Checks whether type A implements trait T, either directly or via Impl.
 export template<typename T, typename A>
 consteval bool check_trait() {
     return trait_impl_source<T, A>::value;
@@ -498,13 +488,7 @@ using DefaultInImpl = Impl<T, default_tag<Self>>;
 export template<typename T, typename A>
 struct LinkClassMethod : mtp::ImplWithPtr<A>, mtp::rm_cv<T>::template Api<A, in_class_tag> {};
 
-/// Dispatches a trait method call to the appropriate Impl, handling static, dynamic, and in-class
-/// dispatch.
-/// \tparam I The index of the method in the trait's API function list.
-/// \tparam TApi The trait API type (deduced from self).
-/// \param self Pointer to the trait API object.
-/// \param args Arguments forwarded to the trait method.
-/// \return The result of the dispatched method call.
+// / Dispatches a trait method call to the appropriate Impl, handling static, dynamic, and in-class
 export template<usize I, typename TApi, typename... Args>
     requires mtp::is_trait_api<mtp::rm_cv<TApi>>
 [[gnu::always_inline]]
@@ -539,11 +523,7 @@ inline constexpr decltype(auto) trait_call(TApi* self, Args&&... args) {
     }
 }
 
-/// Dispatches a static (non-member) trait method call to the appropriate Impl.
-/// \tparam I The index of the method in the trait's API function list.
-/// \tparam TApi The trait API type.
-/// \param args Arguments forwarded to the static trait method.
-/// \return The result of the dispatched method call.
+// / Dispatches a static (non-member) trait method call to the appropriate Impl.
 export template<usize I, typename TApi, typename... Args>
     requires mtp::is_trait_api<mtp::rm_cv<TApi>>
 [[gnu::always_inline]]
@@ -563,12 +543,7 @@ inline constexpr decltype(auto) trait_static_call(Args&&... args) {
     }
 }
 
-/// Casts an lvalue reference to a trait view, returning the Impl wrapper for trait T.
-/// Only accepts lvalues to prevent stack-use-after-scope.
-/// \tparam T The trait type to cast to.
-/// \tparam A The concrete type (deduced).
-/// \param t The object to view as the trait.
-/// \return A trait Impl wrapper, or a reference to t for direct and in-class implementations.
+// / Casts an lvalue reference to a trait view, returning the Impl wrapper for trait T.
 export template<typename T, typename A>
 [[gnu::always_inline]]
 inline constexpr decltype(auto) as(A& t) noexcept {
