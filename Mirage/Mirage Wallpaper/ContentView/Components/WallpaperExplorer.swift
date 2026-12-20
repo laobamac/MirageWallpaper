@@ -40,7 +40,7 @@ struct WallpaperExplorer: SubviewOfContentView {
         ZStack(alignment: .bottom) {
             ScrollViewReader { scrollProxy in
                 ScrollView {
-                    Color.clear.frame(height: 0).id("top")
+                    VStack(spacing: 0) {
                     if page.items.isEmpty {
                         HStack {
                             Spacer()
@@ -113,6 +113,8 @@ struct WallpaperExplorer: SubviewOfContentView {
                     } else if page.pageCount > 1 {
                         Color.clear.frame(height: 58)
                     }
+                    }
+                    .id("top")
                 }
                 .onChange(of: page.number) { _, _ in
                     scrollProxy.scrollTo("top", anchor: .top)

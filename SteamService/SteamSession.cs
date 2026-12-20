@@ -22,6 +22,7 @@ internal sealed partial class SteamSession : IAsyncDisposable
 
     private readonly ProtocolWriter writer;
     private readonly SteamClient client;
+    private static int debugLogAttached;
     private readonly CallbackManager callbacks;
     private readonly SteamUser user;
     private readonly SteamApps apps;
@@ -67,6 +68,7 @@ internal sealed partial class SteamSession : IAsyncDisposable
     public SteamSession(ProtocolWriter writer)
     {
         this.writer = writer;
+        AttachDebugLog();
         var configuration = SteamConfiguration.Create(builder => builder.WithHttpClientFactory(_ =>
         {
             var sockets = new SocketsHttpHandler
@@ -836,6 +838,22 @@ internal sealed partial class SteamSession : IAsyncDisposable
         if (result.Result != EResult.OK) throw new ServiceException("AUTH_FAILED", result.Result.ToString());
         SteamId = result.ClientSteamID?.ConvertToUInt64().ToString() ?? "";
         IsLoggedIn = true;
+    }
+
+    private static void AttachDebugLog()
+    {
+        if (Interlocked.Exchange(ref debugLogAttached, 1) != 0) return;
+        DebugLog.Enabled = true;
+        DebugLog.AddListener((category, message) =>
+        {
+            if (string.IsNullOrEmpty(message)) return;
+            if (message.Contains("Exception", StringComparison.OrdinalIgnoreCase) ||
+                message.Contains("Error", StringComparison.OrdinalIgnoreCase) ||
+                message.Contains("Time out", StringComparison.OrdinalIgnoreCase))
+            {
+                Console.Error.WriteLine($"[SteamKit2/{category}] {message}");
+            }
+        });
     }
 
     private static void EnsureSuccess(EResult result, string code)

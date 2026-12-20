@@ -54,6 +54,8 @@ publish_architecture() {
         -p:IncludeNativeLibrariesForSelfExtract=false \
         -p:PublishTrimmed=true \
         -p:TrimMode=partial \
+        -p:_DefaultValueAttributeSupport=true \
+        -p:_AggressiveAttributeTrimming=false \
         -p:JsonSerializerIsReflectionEnabledByDefault=true \
         -p:DebuggerSupport=false \
         -p:EnableUnsafeBinaryFormatterSerialization=false \
@@ -61,7 +63,7 @@ publish_architecture() {
         -p:HttpActivityPropagationSupport=false \
         -p:MetadataUpdaterSupport=false \
         -p:MetricsSupport=false \
-        -p:UseSystemResourceKeys=true \
+        -p:UseSystemResourceKeys=false \
         -p:DebugType=None \
         -p:DebugSymbols=false \
         ${direct_workshop_options[@]+"${direct_workshop_options[@]}"} \
@@ -73,6 +75,12 @@ publish_architecture() {
         echo "[steam-service] MirageSteamService architecture does not match $architecture" >&2
         exit 1
     }
+    if [ "$(uname -m)" = "$architecture" ]; then
+        DOTNET_EnableDiagnostics=0 "$architecture_destination/MirageSteamService" --self-check || {
+            echo "[steam-service] MirageSteamService self-check failed for $architecture" >&2
+            exit 1
+        }
+    fi
 }
 
 published=0

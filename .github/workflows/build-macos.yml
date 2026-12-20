@@ -346,6 +346,7 @@ jobs:
           test -f "$app/Contents/Resources/SteamService/Licenses/dotnet-ThirdPartyNotices.txt"
           file "$service/MirageSteamService" | grep -q '${{ matrix.arch }}'
           codesign -dvv "$service/MirageSteamService" 2>&1 | grep -q 'flags=.*runtime'
+          DOTNET_EnableDiagnostics=0 "$service/MirageSteamService" --self-check
           ipc_log="$RUNNER_TEMP/mirage-steam-service.jsonl"
           printf '%s\n' \
             '{"command":"hello","requestId":"hello-ci"}' \

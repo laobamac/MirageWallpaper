@@ -867,7 +867,7 @@ struct CreatorProfileView: View {
     private var creatorScrollView: some View {
         ScrollViewReader { scrollProxy in
             ScrollView {
-                Color.clear.frame(height: 0).id("top")
+                VStack(spacing: 0) {
                 LazyVGrid(columns: gridColumns, spacing: 10) {
                     ForEach(workshopViewModel.creatorItems) { item in
                         WorkshopItemCard(
@@ -944,6 +944,8 @@ struct CreatorProfileView: View {
                     )
                     .padding(.bottom, 12)
                 }
+                }
+                .id("top")
             }
             .onChange(of: workshopViewModel.loadedCreatorPage) { _, _ in
                 scrollProxy.scrollTo("top", anchor: .top)
