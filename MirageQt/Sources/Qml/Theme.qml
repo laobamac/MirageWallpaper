@@ -48,10 +48,19 @@ QtObject {
         propertyTranslations = ({ });
         if (locale !== "en") {
             const propertyLocale = locale === "zh-Hant" ? "zh-cht" : "zh-chs";
+            const propertyUrl = "qrc:/MirageQt/Resources/ui_" + propertyLocale + ".json";
             const propertyRequest = new XMLHttpRequest();
-            propertyRequest.open("GET", "qrc:/MirageQt/Resources/ui_" + propertyLocale + ".json", false);
+            propertyRequest.open("GET", propertyUrl, false);
             propertyRequest.send();
-            propertyTranslations = JSON.parse(propertyRequest.responseText);
+            if (propertyRequest.responseText) {
+                try {
+                    propertyTranslations = JSON.parse(propertyRequest.responseText);
+                } catch (e) {
+                    console.warn("Failed to parse", propertyUrl, ":", e);
+                }
+            } else {
+                console.warn("Empty or missing translation resource:", propertyUrl);
+            }
         }
     }
     // Returns a translated UI string, falling back to the source key when absent.
