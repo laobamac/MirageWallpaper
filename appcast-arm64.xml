@@ -7,6 +7,24 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         <title>Mirage</title>
         <item>
             <title>1.1.6</title>
+            <pubDate>Sun, 20 Dec 2026 06:07:12 +0000</pubDate>
+            <link>https://github.com/laobamac/MirageWallpaper</link>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>616</sparkle:version>
+            <sparkle:shortVersionString>1.1.6</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.2</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="plain-text"><![CDATA[Commit: a7119e680bf45a7a40bb040a73300bbe10af9771
+Channel: beta
+
+fix(steam): preserve DefaultValueAttribute metadata under trimming
+
+
+]]></description>
+            <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-616-a7119e680bf4-macOS-arm64.zip" length="59724498" type="application/octet-stream" sparkle:edSignature="SaSyN5/T2T7l2CIeEai3sekQClCfzuhmgLsPVtDg6sY+mCgSGuGJ9y4vw7BIwOngWKpYi6BnjX9F7YKzrpHvDw=="/>
+        </item>
+        <item>
+            <title>1.1.6</title>
             <pubDate>Sun, 20 Dec 2026 04:44:55 +0000</pubDate>
             <link>https://github.com/laobamac/MirageWallpaper</link>
             <sparkle:channel>beta</sparkle:channel>
@@ -94,24 +112,6 @@ fix(lockscreen): speed up lock screen setup and preserve wallpaper across reboot
 
 ]]></description>
             <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-608-918ac763df3d-macOS-arm64.zip" length="110349972" type="application/octet-stream" sparkle:edSignature="ty978XzdUrcXJEZ8FNeFQ741+D5430ZvvFmFm26A0BDEIMZdiOGv+xeeAwxdfvHM1VuF1Q48IukDtEbT+VCKCQ=="/>
-        </item>
-        <item>
-            <title>1.1.6</title>
-            <pubDate>Thu, 17 Dec 2026 16:33:55 +0000</pubDate>
-            <link>https://github.com/laobamac/MirageWallpaper</link>
-            <sparkle:channel>beta</sparkle:channel>
-            <sparkle:version>607</sparkle:version>
-            <sparkle:shortVersionString>1.1.6</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.2</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="plain-text"><![CDATA[Commit: 7ca1536c5322938893f59d6850e654cfaa10eb9a
-Channel: beta
-
-fix(wallpaper): resolve per-Space desktops when only the screen saver is shared
-
-
-]]></description>
-            <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-607-7ca1536c5322-macOS-arm64.zip" length="110337222" type="application/octet-stream" sparkle:edSignature="IhrdVTs8jGa5C7FamPc5WHrQpUFM374Jgei3B5MJmXAfJMjNg4tV5/LSVxosOYtZK5D8/w9a1K/dwL5DFQ18BQ=="/>
         </item>
         <item>
             <title>1.1.6</title>
@@ -626,6 +626,6 @@ Builds use ad-hoc signing; macOS may require “Open Anyway” under System Sett
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: DHdtnUS7D2n2nkNPmKCQyohKII48c7wnCke7O2anayckhZxyUhWPNfBt8oSCJYovzQXSESAsFUPaqxWJhK5ZDg==
-length: 49868
+edSignature: FDgzCP1ex3e8SE8a9xpkuc/gMd4mCU5x+M+zr54QgswEJXKguucmH8r28lameViocYQo226TV1JIHgHbIvb/Cg==
+length: 49854
 -->
