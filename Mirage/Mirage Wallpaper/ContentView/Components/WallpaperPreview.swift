@@ -80,7 +80,6 @@ struct WallpaperPreview: SubviewOfContentView {
         VStack {
             ScrollViewReader { scrollProxy in
                 ScrollView {
-                    Color.clear.frame(height: 0).id("top")
                     LazyVStack(spacing: 16) {
                         HStack {
                             Image(systemName: "display")
@@ -350,6 +349,7 @@ struct WallpaperPreview: SubviewOfContentView {
                     .disabled(isInvalid ||
                               previewWallpaper.id != wallpaperViewModel.currentWallpaper.id)
                     .padding([.horizontal, .top])
+                    .id("top")
                 }
                 .onChange(of: "\(displayKey.rawValue):\(previewWallpaper.id)") { _, _ in
                     scrollProxy.scrollTo("top", anchor: .top)

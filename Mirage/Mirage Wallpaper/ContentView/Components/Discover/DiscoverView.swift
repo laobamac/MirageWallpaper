@@ -189,7 +189,7 @@ struct DiscoverView: View {
             } else {
                 ScrollViewReader { scrollProxy in
                     ScrollView {
-                        Color.clear.frame(height: 0).id("top")
+                        VStack(spacing: 0) {
                         LazyVGrid(
                             columns: [GridItem(.adaptive(
                                 minimum: viewModel.explorerIconSize,
@@ -239,6 +239,8 @@ struct DiscoverView: View {
                         if browse.totalPages > 1 {
                             Color.clear.frame(height: 58)
                         }
+                        }
+                        .id("top")
                     }
                     .onChange(of: browse.page) { _, _ in
                         scrollProxy.scrollTo("top", anchor: .top)

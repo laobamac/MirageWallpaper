@@ -177,7 +177,7 @@ struct WorkshopView: View {
                 ZStack(alignment: .bottom) {
                     ScrollViewReader { scrollProxy in
                         ScrollView {
-                            Color.clear.frame(height: 0).id("top")
+                            VStack(spacing: 0) {
                             LazyVGrid(
                                 columns: [GridItem(.adaptive(
                                     minimum: viewModel.explorerIconSize,
@@ -255,6 +255,8 @@ struct WorkshopView: View {
                             } else if workshopViewModel.totalPages > 1 {
                                 Color.clear.frame(height: 58)
                             }
+                            }
+                            .id("top")
                         }
                         .onChange(of: workshopViewModel.loadedPage) { _, _ in
                             scrollProxy.scrollTo("top", anchor: .top)
