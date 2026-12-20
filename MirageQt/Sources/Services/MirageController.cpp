@@ -79,6 +79,7 @@ MirageController::MirageController(QObject* parent)
     , m_favorites(this)
     , m_library(&m_settings, this)
     , m_steamService(this)
+    , m_directWorkshop(this)
     , m_steamAPI(&m_settings, this)
     , m_workshop(&m_steamAPI, &m_steamService, &m_library, this)
     , m_displayModel(this)
@@ -89,6 +90,9 @@ MirageController::MirageController(QObject* parent)
     , m_steamSetup(&m_steamService, this)
     , m_playback(&m_settings, &m_renderer, &m_runtimeStore, &m_playlist, this) {
     m_firstLaunch = QSettings().value(QStringLiteral("IsFirstLaunch"), true).toBool();
+    m_workshop.setDirectWorkshopService(&m_directWorkshop);
+    connect(&m_directWorkshop, &DirectWorkshopService::stateChanged,
+            this, &MirageController::directWorkshopChanged);
     m_renderer.setWallpaperTrustChecker([this](const Wallpaper& item) {
         return m_trusted.isTrusted(item.id());
     });
@@ -315,6 +319,21 @@ QVariantList MirageController::bakeTasks() const {
 }
 
 bool MirageController::steamReady() const { return m_workshop.steamSetupState() == SteamSetupState::Ready; }
+bool MirageController::directWorkshopAvailable() const { return m_directWorkshop.isAvailable(); }
+bool MirageController::directWorkshopEnabled() const { return m_directWorkshop.isEnabled(); }
+bool MirageController::directWorkshopActivated() const { return m_directWorkshop.isActivated(); }
+bool MirageController::directWorkshopChecking() const { return m_directWorkshop.isChecking(); }
+bool MirageController::directWorkshopReady() const { return m_directWorkshop.isReady(); }
+QString MirageController::directWorkshopDeviceCode() const { return m_directWorkshop.deviceCode(); }
+QString MirageController::directWorkshopError() const { return m_directWorkshop.errorMessage(); }
+QString MirageController::directWorkshopExpiresAt() const {
+    const QDateTime dt = m_directWorkshop.expiresAt();
+    return dt.isValid() ? dt.toLocalTime().toString(QStringLiteral("yyyy-MM-dd")) : QString();
+}
+void MirageController::refreshDirectWorkshop() { m_directWorkshop.refresh(); }
+void MirageController::activateDirectWorkshop(const QString& code) { m_directWorkshop.activate(code); }
+void MirageController::setDirectWorkshopEnabled(bool enabled) { m_directWorkshop.setEnabled(enabled); }
+void MirageController::removeDirectWorkshopActivation() { m_directWorkshop.removeActivation(); }
 QString MirageController::steamSetupSummary() const { return m_workshop.steamSetupSummary(); }
 QString MirageController::steamUsername() const { return m_steamService.accountName(); }
 bool MirageController::steamLoggedIn() const { return m_steamService.isLoggedIn(); }

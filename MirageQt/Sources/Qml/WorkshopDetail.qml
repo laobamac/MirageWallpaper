@@ -72,13 +72,14 @@ Rectangle {
                     }
                 }
                 MButton {
-                    text: Theme.t("订阅并下载")
+                    text: Theme.t(controller.directWorkshopReady ? "下载壁纸" : "订阅并下载")
                     symbol: "download"
                     prominent: true
                     Layout.fillWidth: true
-                    enabled: Store.steamConnected && !!detail.item.id
+                    enabled: (Store.steamConnected || controller.directWorkshopReady) && !!detail.item.id
                     onClicked: {
-                        controller.subscribeWorkshopItem(detail.item.id);
+                        if (!controller.directWorkshopReady)
+                            controller.subscribeWorkshopItem(detail.item.id);
                         controller.downloadWorkshopItem(detail.item.id);
                     }
                 }

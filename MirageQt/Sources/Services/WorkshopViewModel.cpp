@@ -1,5 +1,6 @@
 #include "Services/WorkshopViewModel.h"
 
+#include "Services/DirectWorkshopService.h"
 #include "Services/Paths.h"
 #include "Services/SteamServiceManager.h"
 
@@ -103,6 +104,19 @@ WorkshopViewModel::WorkshopViewModel(SteamWebAPI* api,
     });
     refreshSteamSetupState();
     refreshInstalledState();
+}
+
+void WorkshopViewModel::setDirectWorkshopService(DirectWorkshopService* service) {
+    if (m_directWorkshop == service) return;
+    if (m_directWorkshop) disconnect(m_directWorkshop, nullptr, this, nullptr);
+    m_directWorkshop = service;
+    if (m_directWorkshop) {
+        connect(m_directWorkshop, &DirectWorkshopService::stateChanged, this, [this] {
+            refreshSteamSetupState();
+            processDownloadQueue();
+        });
+    }
+    refreshSteamSetupState();
 }
 
 const QVector<WorkshopItem>& WorkshopViewModel::items() const { return m_items; }
@@ -396,7 +410,9 @@ void WorkshopViewModel::checkSteamSetup() {
 }
 
 void WorkshopViewModel::refreshSteamSetupState() {
-    if (! m_steamService->isRunning()) {
+    if (m_directWorkshop && m_directWorkshop->isReady()) {
+        m_steamSetupState = SteamSetupState::Ready;
+    } else if (! m_steamService->isRunning()) {
         m_steamSetupState = SteamSetupState::NeedsLogin;
     } else if (! m_steamService->isLoggedIn()) {
         m_steamSetupState = SteamSetupState::NeedsLogin;
@@ -516,9 +532,19 @@ void WorkshopViewModel::processDownloadQueue() {
         task.startedAt = QDateTime::currentDateTime();
         emit downloadQueueChanged();
         // taskId 用 workshopId 生成，方便队列按壁纸 ID 匹配进度事件。
-        m_steamService->downloadItem(task.workshopItem.publishedFileId,
-                                     task.workshopItem.publishedFileId,
-                                     Paths::importedDir());
+        const QString workshopId = task.workshopItem.publishedFileId;
+        if (m_directWorkshop && m_directWorkshop->isReady()) {
+            task.state.message = QStringLiteral("正在使用免登录下载…");
+            m_directWorkshop->download(
+                workshopId, workshopId, Paths::importedDir(),
+                [this, workshopId](const DownloadState& state) {
+                    handleDownloadState(workshopId, state.kind, state.bytesReceived,
+                                        state.totalBytes, state.bytesPerSecond,
+                                        state.outputPath, state.message);
+                });
+        } else {
+            m_steamService->downloadItem(workshopId, workshopId, Paths::importedDir());
+        }
         return;
     }
 }
@@ -953,6 +979,7 @@ void WorkshopViewModel::cancelDownload(const QString& workshopId) {
             emit downloadQueueChanged();
             processDownloadQueue();
         } else {
+            if (m_directWorkshop) m_directWorkshop->cancel(workshopId);
             m_steamService->cancelDownload(workshopId);
         }
         return;

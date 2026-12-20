@@ -388,12 +388,6 @@ Window {
                             title: "创意工坊"
                             symbol: "cloud"
                             SettingRow {
-                                label: "免登录下载"
-                                setting: "directDownload"
-                                kind: "check"
-                                supported: false
-                            }
-                            SettingRow {
                                 label: "Steam API 线路"
                                 setting: "apiEndpoint"
                                 choices: ["Steam 官方 Web API", "SteamCF 镜像"]
@@ -402,6 +396,153 @@ Window {
                                 text: Theme.t("登录 Steam")
                                 symbol: "person"
                                 onClicked: settings.loginRequested()
+                            }
+                        }
+                        FormSection {
+                            id: directSection
+                            property bool accepted: false
+                            property bool copiedDevice: false
+                            property bool copiedGroup: false
+                            property bool confirmingRemoval: false
+                            title: "免登录工坊下载"
+                            symbol: "download"
+                            Component.onCompleted: controller.refreshDirectWorkshop()
+                            MCheck {
+                                text: Theme.t("免登录下载")
+                                checked: controller.directWorkshopEnabled
+                                enabled: controller.directWorkshopActivated && !controller.directWorkshopChecking && controller.directWorkshopAvailable
+                                onToggled: controller.setDirectWorkshopEnabled(checked)
+                            }
+                            MText {
+                                text: Theme.t("无需登录 Steam 或拥有 Wallpaper Engine，即可下载公开壁纸。此模式仅支持下载，不支持 Steam 订阅、收藏或评论。")
+                                font.pixelSize: 11
+                                color: Theme.secondary
+                                Layout.fillWidth: true
+                            }
+                            MText {
+                                text: Theme.t("为控制资源使用，本功能限量开放。QQ群 2160040437 不定期发放激活资格，领取时请提供下方设备码。激活码一机一码，仅适用于本机。")
+                                font.pixelSize: 11
+                                color: Theme.secondary
+                                Layout.fillWidth: true
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                MButton {
+                                    text: Theme.t(directSection.copiedGroup ? "已复制群号" : "复制QQ群号")
+                                    symbol: "copy"
+                                    onClicked: {
+                                        bridge.copyText("2160040437");
+                                        directSection.copiedGroup = true;
+                                    }
+                                }
+                                MButton {
+                                    visible: controller.directWorkshopDeviceCode !== ""
+                                    text: Theme.t(directSection.copiedDevice ? "已复制设备码" : "复制设备码")
+                                    symbol: "copy"
+                                    onClicked: {
+                                        bridge.copyText(controller.directWorkshopDeviceCode);
+                                        directSection.copiedDevice = true;
+                                    }
+                                }
+                                Item {
+                                    Layout.fillWidth: true
+                                }
+                                BusyIndicator {
+                                    running: controller.directWorkshopChecking
+                                    visible: running
+                                    implicitWidth: 18
+                                    implicitHeight: 18
+                                }
+                            }
+                            MText {
+                                visible: controller.directWorkshopDeviceCode !== ""
+                                text: controller.directWorkshopDeviceCode
+                                font.pixelSize: 11
+                                font.family: "monospace"
+                                Layout.fillWidth: true
+                            }
+                            RowLayout {
+                                visible: controller.directWorkshopActivated
+                                Layout.fillWidth: true
+                                MText {
+                                    text: Theme.t("本机已激活")
+                                    color: "#34c759"
+                                    font.bold: true
+                                    Layout.fillWidth: true
+                                }
+                                MButton {
+                                    visible: !directSection.confirmingRemoval
+                                    text: Theme.t("移除激活")
+                                    destructive: true
+                                    onClicked: directSection.confirmingRemoval = true
+                                }
+                                MButton {
+                                    visible: directSection.confirmingRemoval
+                                    text: Theme.t("取消")
+                                    onClicked: directSection.confirmingRemoval = false
+                                }
+                                MButton {
+                                    visible: directSection.confirmingRemoval
+                                    text: Theme.t("确认移除")
+                                    destructive: true
+                                    prominent: true
+                                    onClicked: {
+                                        directSection.confirmingRemoval = false;
+                                        controller.removeDirectWorkshopActivation();
+                                    }
+                                }
+                            }
+                            MText {
+                                visible: controller.directWorkshopActivated && controller.directWorkshopExpiresAt !== ""
+                                text: Theme.t("有效期至") + " " + controller.directWorkshopExpiresAt
+                                font.pixelSize: 11
+                                color: Theme.secondary
+                                Layout.fillWidth: true
+                            }
+                            ColumnLayout {
+                                visible: !controller.directWorkshopActivated && controller.directWorkshopAvailable
+                                Layout.fillWidth: true
+                                spacing: 8
+                                MField {
+                                    id: activationCodeField
+                                    Layout.fillWidth: true
+                                    placeholderText: Theme.t("输入本机激活码")
+                                    echoMode: TextInput.Password
+                                }
+                                MText {
+                                    text: Theme.t("免登录下载使用第三方服务，作品标识和网络信息会发送给相关服务。服务可能失效，激活不代表获得 Steam 许可证，也不保证符合平台条款。")
+                                    font.pixelSize: 11
+                                    color: Theme.secondary
+                                    Layout.fillWidth: true
+                                }
+                                MCheck {
+                                    text: Theme.t("我已了解并接受上述限制与风险")
+                                    checked: directSection.accepted
+                                    onToggled: directSection.accepted = checked
+                                }
+                                MButton {
+                                    text: Theme.t("激活并开启")
+                                    prominent: true
+                                    enabled: directSection.accepted && activationCodeField.text.trim() !== "" && !controller.directWorkshopChecking
+                                    onClicked: {
+                                        controller.activateDirectWorkshop(activationCodeField.text);
+                                        activationCodeField.text = "";
+                                    }
+                                }
+                            }
+                            MText {
+                                visible: controller.directWorkshopError !== ""
+                                text: Theme.t(controller.directWorkshopError)
+                                font.pixelSize: 11
+                                color: Theme.red
+                                Layout.fillWidth: true
+                            }
+                            MText {
+                                text: Theme.t("更改立即生效；关闭此模式会取消正在进行的免登录下载。")
+                                font.pixelSize: 11
+                                color: Theme.secondary
+                                Layout.fillWidth: true
                             }
                         }
                         FormSection {

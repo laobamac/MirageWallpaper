@@ -14,6 +14,7 @@
 namespace Mirage {
 
 class SteamServiceManager;
+class DirectWorkshopService;
 
 enum class DiscoverCollection {
     Trending,
@@ -52,6 +53,8 @@ public:
                                SteamServiceManager* service,
                                WallpaperLibrary* library,
                                QObject* parent = nullptr);
+
+    void setDirectWorkshopService(DirectWorkshopService* service);
 
     const QVector<WorkshopItem>& items() const;
     const QVector<WorkshopItem>& discoverItems(DiscoverCollection collection) const;
@@ -221,6 +224,7 @@ private:
 
     SteamWebAPI* m_api = nullptr;
     SteamServiceManager* m_steamService = nullptr;
+    DirectWorkshopService* m_directWorkshop = nullptr;
     WallpaperLibrary* m_library = nullptr;
 
     QVector<WorkshopItem> m_items;

@@ -2,6 +2,7 @@
 
 #include "Services/FavoritesManager.h"
 #include "Services/DisplayOutputModel.h"
+#include "Services/DirectWorkshopService.h"
 #include "Services/GlobalSettingsService.h"
 #include "Services/PlaybackController.h"
 #include "Services/PlaylistManager.h"
@@ -80,6 +81,14 @@ class MirageController : public QObject {
     Q_PROPERTY(QVariantList downloadQueue READ downloadQueue NOTIFY workshopStateChanged)
     Q_PROPERTY(QVariantList bakeTasks READ bakeTasks NOTIFY bakeTasksChanged)
     Q_PROPERTY(bool steamReady READ steamReady NOTIFY workshopStateChanged)
+    Q_PROPERTY(bool directWorkshopAvailable READ directWorkshopAvailable NOTIFY directWorkshopChanged)
+    Q_PROPERTY(bool directWorkshopEnabled READ directWorkshopEnabled NOTIFY directWorkshopChanged)
+    Q_PROPERTY(bool directWorkshopActivated READ directWorkshopActivated NOTIFY directWorkshopChanged)
+    Q_PROPERTY(bool directWorkshopChecking READ directWorkshopChecking NOTIFY directWorkshopChanged)
+    Q_PROPERTY(bool directWorkshopReady READ directWorkshopReady NOTIFY directWorkshopChanged)
+    Q_PROPERTY(QString directWorkshopDeviceCode READ directWorkshopDeviceCode NOTIFY directWorkshopChanged)
+    Q_PROPERTY(QString directWorkshopError READ directWorkshopError NOTIFY directWorkshopChanged)
+    Q_PROPERTY(QString directWorkshopExpiresAt READ directWorkshopExpiresAt NOTIFY directWorkshopChanged)
     Q_PROPERTY(QString steamSetupSummary READ steamSetupSummary NOTIFY workshopStateChanged)
     Q_PROPERTY(QString steamUsername READ steamUsername NOTIFY steamChanged)
     Q_PROPERTY(bool steamLoggedIn READ steamLoggedIn NOTIFY steamChanged)
@@ -145,6 +154,19 @@ public:
     QVariantList downloadQueue() const;
     QVariantList bakeTasks() const;
     bool steamReady() const;
+    bool directWorkshopAvailable() const;
+    bool directWorkshopEnabled() const;
+    bool directWorkshopActivated() const;
+    bool directWorkshopChecking() const;
+    bool directWorkshopReady() const;
+    QString directWorkshopDeviceCode() const;
+    QString directWorkshopError() const;
+    QString directWorkshopExpiresAt() const;
+
+    Q_INVOKABLE void refreshDirectWorkshop();
+    Q_INVOKABLE void activateDirectWorkshop(const QString& code);
+    Q_INVOKABLE void setDirectWorkshopEnabled(bool enabled);
+    Q_INVOKABLE void removeDirectWorkshopActivation();
     QString steamSetupSummary() const;
     QString steamUsername() const;
     bool steamLoggedIn() const;
@@ -313,6 +335,7 @@ signals:
     void playlistsSavedChanged();
     void displaysChanged();
     void steamChanged();
+    void directWorkshopChanged();
     void subscriptionsChanged();
     void wallpaperAssignmentChanged();
     void showOnStartChanged();
@@ -350,6 +373,7 @@ private:
     FavoritesManager m_favorites;
     WallpaperLibrary m_library;
     SteamServiceManager m_steamService;
+    DirectWorkshopService m_directWorkshop;
     SteamWebAPI m_steamAPI;
     WorkshopViewModel m_workshop;
     DisplayOutputModel m_displayModel;
