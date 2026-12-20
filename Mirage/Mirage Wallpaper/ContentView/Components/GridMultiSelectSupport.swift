@@ -162,6 +162,13 @@ final class GridFrameTracker {
 
     func update(id: String, frame: CGRect) {
         guard frame.width > 0, frame.height > 0 else { return }
+        if let existing = frames[id],
+           abs(existing.origin.x - frame.origin.x) < 0.5,
+           abs(existing.origin.y - frame.origin.y) < 0.5,
+           abs(existing.size.width - frame.size.width) < 0.5,
+           abs(existing.size.height - frame.size.height) < 0.5 {
+            return
+        }
         frames[id] = frame
     }
 

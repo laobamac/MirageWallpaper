@@ -12,7 +12,7 @@ struct SubscribedWorkshopFilterSidebar: View {
     var body: some View {
         VStack {
             ScrollView {
-                VStack(spacing: 30) {
+                LazyVStack(spacing: 30) {
                     Button {
                         workshopViewModel.clearSubscriptionFilters()
                     } label: {
@@ -157,7 +157,7 @@ struct SubscribedWorkshopFilterSidebar: View {
                             }
                             .buttonStyle(.link)
 
-                            VStack(alignment: .leading, spacing: 8) {
+                            LazyVStack(alignment: .leading, spacing: 8) {
                                 ForEach(WorkshopTag.allCases) { tag in
                                     Toggle(tag.displayName, isOn: Binding(
                                         get: {

@@ -89,8 +89,7 @@ struct ExplorerItem: View {
                 )
         )
         .scaleEffect(isMultiSelectMode && isMultiSelected ? 0.97 : 1.0)
-        .shadow(color: .black.opacity(hovering ? 0.25 : 0), radius: hovering ? 8 : 0, y: 2)
-        .animation(.easeOut(duration: 0.15), value: hovering)
+        .animation(.easeOut(duration: 0.14), value: hovering)
         .animation(.spring(response: 0.22, dampingFraction: 0.8), value: isMultiSelected)
         .onTapGesture {
             guard !isMultiSelectMode else { return }

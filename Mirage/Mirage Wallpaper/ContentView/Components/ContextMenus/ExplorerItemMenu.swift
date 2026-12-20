@@ -11,8 +11,8 @@ struct ExplorerItemMenu: SubviewOfContentView {
     @Bindable var viewModel: ContentViewModel
     @Bindable var wallpaperViewModel: WallpaperViewModel
     @Bindable var workshopViewModel: WorkshopViewModel
-    @ObservedObject var mobileDevicesViewModel: MobileDevicesViewModel
-    @ObservedObject var peerSyncService: MirageSyncService
+    private let mobileDevicesViewModel: MobileDevicesViewModel
+    private let peerSyncService: MirageSyncService
 
     var hoveredWallpaper: WEWallpaper
 
@@ -202,80 +202,12 @@ struct ExplorerItemMenu: SubviewOfContentView {
     }
 
     private var mobileTransferMenu: some View {
-        Menu {
-            let syncPeers = peerSyncService.onlineTrustedPeers
-            if !syncPeers.isEmpty {
-                Section("Mirage 互传（原版壁纸）") {
-                    ForEach(syncPeers) { peer in
-                        Button {
-                            peerSyncService.send(wallpaper: hoveredWallpaper, to: peer)
-                        } label: {
-                            Label(L("发送至 %@", peer.name), systemImage: peer.platformSymbolName)
-                        }
-                        .disabled(!canSendOriginalToPeer)
-                    }
-                }
-            }
-
-            let connectedDevices = mobileDevicesViewModel.devices.filter(\.isConnected)
-            if !connectedDevices.isEmpty {
-                Section("官方 Wallpaper Engine (MPKG)") {
-                    ForEach(connectedDevices) { device in
-                        Button {
-                            sendToMobileDevice(device)
-                        } label: {
-                            Label(L("发送至 %@", device.name), systemImage: "iphone")
-                        }
-                        .disabled(!canExportToMobile)
-                    }
-                }
-            }
-
-            if !syncPeers.isEmpty || !connectedDevices.isEmpty { Divider() }
-
-            Button(action: exportMPKG) {
-                Label("导出 .mpkg 文件", systemImage: "arrow.down.doc")
-            }
-            .disabled(!canExportToMobile)
-
-            Button {
-                AppDelegate.shared.navigationModel.isMobileDevicesPresented = true
-            } label: {
-                Label("管理设备与配对", systemImage: "iphone.badge.plus")
-            }
-        } label: {
-            Label("发送到移动设备", systemImage: "iphone.radiowaves.left.and.right")
-        }
-    }
-
-    private var canExportToMobile: Bool {
-        hoveredWallpaper.supportsMobileMPKGExport
-    }
-
-    private var canSendOriginalToPeer: Bool {
-        hoveredWallpaper.supportsMiragePeerSync
-    }
-
-    private func sendToMobileDevice(_ device: MobileDevice) {
-        if hoveredWallpaper.kind == .scene {
-            viewModel.pendingSceneMobileExport = SceneMobileExportRequest(
-                wallpaper: hoveredWallpaper,
-                destination: .device(device)
-            )
-        } else {
-            mobileDevicesViewModel.send(wallpaper: hoveredWallpaper, to: device) { _ in }
-        }
-    }
-
-    private func exportMPKG() {
-        if hoveredWallpaper.kind == .scene {
-            viewModel.pendingSceneMobileExport = SceneMobileExportRequest(
-                wallpaper: hoveredWallpaper,
-                destination: .file
-            )
-        } else {
-            viewModel.presentMobileMPKGSavePanel(for: hoveredWallpaper)
-        }
+        MobileTransferSubmenu(
+            viewModel: viewModel,
+            mobileDevicesViewModel: mobileDevicesViewModel,
+            peerSyncService: peerSyncService,
+            hoveredWallpaper: hoveredWallpaper
+        )
     }
 
     private var canApply: Bool {
@@ -469,6 +401,90 @@ struct ExplorerItemMenu: SubviewOfContentView {
         else { return true }
         viewModel.warningUnsafeWallpaperModal(which: hoveredWallpaper, action: .setAsDynamicLockScreen(configure))
         return false
+    }
+}
+
+private struct MobileTransferSubmenu: View {
+    var viewModel: ContentViewModel
+    @ObservedObject var mobileDevicesViewModel: MobileDevicesViewModel
+    @ObservedObject var peerSyncService: MirageSyncService
+    let hoveredWallpaper: WEWallpaper
+
+    private var canExportToMobile: Bool {
+        hoveredWallpaper.supportsMobileMPKGExport
+    }
+
+    private var canSendOriginalToPeer: Bool {
+        hoveredWallpaper.supportsMiragePeerSync
+    }
+
+    var body: some View {
+        Menu {
+            let syncPeers = peerSyncService.onlineTrustedPeers
+            if !syncPeers.isEmpty {
+                Section("Mirage 互传（原版壁纸）") {
+                    ForEach(syncPeers) { peer in
+                        Button {
+                            peerSyncService.send(wallpaper: hoveredWallpaper, to: peer)
+                        } label: {
+                            Label(L("发送至 %@", peer.name), systemImage: peer.platformSymbolName)
+                        }
+                        .disabled(!canSendOriginalToPeer)
+                    }
+                }
+            }
+
+            let connectedDevices = mobileDevicesViewModel.devices.filter(\.isConnected)
+            if !connectedDevices.isEmpty {
+                Section("官方 Wallpaper Engine (MPKG)") {
+                    ForEach(connectedDevices) { device in
+                        Button {
+                            sendToMobileDevice(device)
+                        } label: {
+                            Label(L("发送至 %@", device.name), systemImage: "iphone")
+                        }
+                        .disabled(!canExportToMobile)
+                    }
+                }
+            }
+
+            if !syncPeers.isEmpty || !connectedDevices.isEmpty { Divider() }
+
+            Button(action: exportMPKG) {
+                Label("导出 .mpkg 文件", systemImage: "arrow.down.doc")
+            }
+            .disabled(!canExportToMobile)
+
+            Button {
+                AppDelegate.shared.navigationModel.isMobileDevicesPresented = true
+            } label: {
+                Label("管理设备与配对", systemImage: "iphone.badge.plus")
+            }
+        } label: {
+            Label("发送到移动设备", systemImage: "iphone.radiowaves.left.and.right")
+        }
+    }
+
+    private func sendToMobileDevice(_ device: MobileDevice) {
+        if hoveredWallpaper.kind == .scene {
+            viewModel.pendingSceneMobileExport = SceneMobileExportRequest(
+                wallpaper: hoveredWallpaper,
+                destination: .device(device)
+            )
+        } else {
+            mobileDevicesViewModel.send(wallpaper: hoveredWallpaper, to: device) { _ in }
+        }
+    }
+
+    private func exportMPKG() {
+        if hoveredWallpaper.kind == .scene {
+            viewModel.pendingSceneMobileExport = SceneMobileExportRequest(
+                wallpaper: hoveredWallpaper,
+                destination: .file
+            )
+        } else {
+            viewModel.presentMobileMPKGSavePanel(for: hoveredWallpaper)
+        }
     }
 }
 

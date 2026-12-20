@@ -77,7 +77,7 @@ final class MainWindowBackgroundView: NSView {
                 effect.autoresizingMask = [.width, .height]
                 effect.material = .underWindowBackground
                 effect.blendingMode = .behindWindow
-                effect.state = .active
+                effect.state = .followsWindowActiveState
                 addSubview(effect, positioned: .below, relativeTo: hostedView)
                 effectView = effect
 
@@ -99,9 +99,21 @@ final class MainWindowBackgroundView: NSView {
 }
 
 private final class MainWindowTintView: NSView {
-    override func draw(_ dirtyRect: NSRect) {
-        NSColor.windowBackgroundColor.withAlphaComponent(0.12).setFill()
-        dirtyRect.fill()
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = NSColor.windowBackgroundColor.withAlphaComponent(0.12).cgColor
+        }
     }
 
     override func viewDidChangeEffectiveAppearance() {

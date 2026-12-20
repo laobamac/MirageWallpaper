@@ -884,25 +884,30 @@ class GlobalSettingsViewModel {
     }
 
     func refreshLoginItemStatus(persist: Bool = false) {
-        let status = Self.loginItemService.status
-        if loginItemStatus != status {
-            loginItemStatus = status
-        }
-        let enabled: Bool
-        switch status {
-        case .enabled, .requiresApproval:
-            enabled = true
-        case .notRegistered, .notFound:
-            enabled = false
-        @unknown default:
-            enabled = false
-        }
-        if settings.autoStart != enabled {
-            let wasUpdating = isUpdatingLoginItem
-            isUpdatingLoginItem = true
-            settings.autoStart = enabled
-            isUpdatingLoginItem = wasUpdating
-            if persist { save() }
+        policyQueue.async { [weak self] in
+            let status = Self.loginItemService.status
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.loginItemStatus != status {
+                    self.loginItemStatus = status
+                }
+                let enabled: Bool
+                switch status {
+                case .enabled, .requiresApproval:
+                    enabled = true
+                case .notRegistered, .notFound:
+                    enabled = false
+                @unknown default:
+                    enabled = false
+                }
+                if self.settings.autoStart != enabled {
+                    let wasUpdating = self.isUpdatingLoginItem
+                    self.isUpdatingLoginItem = true
+                    self.settings.autoStart = enabled
+                    self.isUpdatingLoginItem = wasUpdating
+                    if persist { self.save() }
+                }
+            }
         }
     }
 

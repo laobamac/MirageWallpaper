@@ -14,7 +14,6 @@ struct WorkshopItemCard: View {
     var presetNeedsDependency: Bool
     var downloadTask: DownloadTask?
 
-    private var downloadState: DownloadState? { isActive ? downloadTask?.state : nil }
     var isFavorite: Bool = false
     var isActive: Bool = true
     var animatedPreviewMode: GSAnimatedPreviewPlayback = .hover
@@ -36,13 +35,10 @@ struct WorkshopItemCard: View {
         }
         .aspectRatio(1.0, contentMode: .fit)
         .frame(maxWidth: .infinity)
-        .overlay {
-            GeometryReader { proxy in
-                topBadges
-                    .frame(width: max(0, proxy.size.width - 16), alignment: .leading)
-                    .padding(8)
-            }
-            .allowsHitTesting(false)
+        .overlay(alignment: .top) {
+            topBadges
+                .padding(8)
+                .allowsHitTesting(false)
         }
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(alignment: .topTrailing) {
@@ -56,8 +52,8 @@ struct WorkshopItemCard: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(
                     isMultiSelectMode
-                        ? (isMultiSelected ? Color.accentColor : Color.white.opacity(isHovered ? 0.32 : 0.06))
-                        : (isSelected ? Color.accentColor : Color.white.opacity(isHovered ? 0.32 : 0.06)),
+                        ? (isMultiSelected ? Color.accentColor : Color.white.opacity(isHovered ? 0.45 : 0.08))
+                        : (isSelected ? Color.accentColor : Color.white.opacity(isHovered ? 0.45 : 0.08)),
                     lineWidth: isMultiSelectMode
                         ? (isMultiSelected ? 3 : 1)
                         : (isSelected ? 2 : 1)
@@ -65,10 +61,8 @@ struct WorkshopItemCard: View {
                 .allowsHitTesting(false)
         )
         .scaleEffect(isMultiSelectMode && isMultiSelected ? 0.97 : 1.0)
-        .shadow(color: .black.opacity(isHovered ? 0.30 : 0.12),
-                radius: isHovered ? 12 : 4, y: isHovered ? 6 : 2)
         .onHover { isHovered = $0 }
-        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: isHovered)
+        .animation(.easeOut(duration: 0.14), value: isHovered)
         .animation(.spring(response: 0.22, dampingFraction: 0.8), value: isMultiSelected)
     }
 
@@ -119,26 +113,19 @@ struct WorkshopItemCard: View {
     }
 
     private var topBadges: some View {
-        VStack {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: 6) {
-                    leadingBadges
-                    Spacer(minLength: 6)
-                    if !isMultiSelectMode {
-                        statusBadge
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                }
-                VStack(alignment: .leading, spacing: 5) {
-                    leadingBadges
-                    if !isMultiSelectMode {
-                        statusBadge
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
+        HStack(alignment: .top, spacing: 6) {
+            leadingBadges
+            Spacer(minLength: 4)
+            if !isMultiSelectMode {
+                WorkshopCardStatusBadge(
+                    downloadTask: downloadTask,
+                    isActive: isActive,
+                    isDownloaded: isDownloaded,
+                    presetNeedsDependency: presetNeedsDependency
+                )
             }
-            Spacer(minLength: 0)
         }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
     private var leadingBadges: some View {
@@ -157,8 +144,6 @@ struct WorkshopItemCard: View {
         }
     }
 
-    /// Only restricted ratings are called out; badging every all-ages wallpaper
-    /// would mark almost the whole grid.
     @ViewBuilder
     private var ageRatingBadge: some View {
         if let rating = item.ageRating, rating != .everyone {
@@ -173,9 +158,25 @@ struct WorkshopItemCard: View {
         }
     }
 
-    @ViewBuilder
-    private var statusBadge: some View {
-        if let state = downloadState, !(presetNeedsDependency && state == .completed) {
+    private var kindColor: Color {
+        switch item.kind {
+        case .scene: return .purple
+        case .web: return .orange
+        case .video: return .blue
+        case .unsupported: return .gray
+        }
+    }
+}
+
+private struct WorkshopCardStatusBadge: View {
+    var downloadTask: DownloadTask?
+    let isActive: Bool
+    let isDownloaded: Bool
+    let presetNeedsDependency: Bool
+
+    var body: some View {
+        if let state = isActive ? downloadTask?.state : nil,
+           !(presetNeedsDependency && state == .completed) {
             downloadBadge(state)
                 .fixedSize()
         } else if isDownloaded {
@@ -189,17 +190,8 @@ struct WorkshopItemCard: View {
             .padding(.vertical, 3)
             .background(presetNeedsDependency ? .orange : .green, in: Capsule())
             .foregroundStyle(.white)
-            .lineLimit(2)
+            .lineLimit(1)
             .minimumScaleFactor(0.75)
-        }
-    }
-
-    private var kindColor: Color {
-        switch item.kind {
-        case .scene: return .purple
-        case .web: return .orange
-        case .video: return .blue
-        case .unsupported: return .gray
         }
     }
 

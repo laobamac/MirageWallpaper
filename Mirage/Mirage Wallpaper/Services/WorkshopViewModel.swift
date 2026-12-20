@@ -105,7 +105,15 @@ class WorkshopViewModel {
 
     // MARK: - Download State
 
-    var downloadQueue: [DownloadTask] = []
+    var downloadQueue: [DownloadTask] = [] {
+        didSet {
+            downloadTasksByID = Dictionary(
+                downloadQueue.map { ($0.id, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+        }
+    }
+    @ObservationIgnored private var downloadTasksByID: [String: DownloadTask] = [:]
     var downloadHistory: [DownloadTask] = []
     var presetDependencyPrompt: PresetDependencyPrompt?
 
@@ -2043,7 +2051,8 @@ class WorkshopViewModel {
     }
 
     func downloadTask(for workshopId: String) -> DownloadTask? {
-        downloadQueue.first(where: { $0.id == workshopId })
+        _ = downloadQueue.count
+        return downloadTasksByID[workshopId]
     }
 
     func downloadState(for workshopId: String) -> DownloadState? {

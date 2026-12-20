@@ -86,7 +86,7 @@ struct FilterResults: View {
     var body: some View {
         VStack {
             ScrollView {
-                VStack(spacing: 30) {
+                LazyVStack(spacing: 30) {
                     Button {
                         viewModel.reset()
                     } label: {
@@ -106,7 +106,7 @@ struct FilterResults: View {
                         }
                     }
 
-                    VStack(spacing: 15) {
+                    LazyVStack(spacing: 15) {
                         FilterSection("类型", id: "library.type", alignment: .leading) {
                             ForEach(Array(zip(FRType.allOptions.indices, FRType.allOptions)), id: \.0) { (i, option) in
                                 Toggle(LocalizedStringKey(option), isOn: Binding<Bool>(get: {
@@ -117,7 +117,6 @@ struct FilterResults: View {
                                     } else {
                                         viewModel.type.remove(FRType(rawValue: 1 << i))
                                     }
-                                    print(String(describing: viewModel.type))
                                 }))
                             }
                         }
@@ -131,7 +130,6 @@ struct FilterResults: View {
                                     } else {
                                         viewModel.ageRating.remove(FRAgeRating(rawValue: 1 << i))
                                     }
-                                    print(String(describing: viewModel.ageRating))
                                 }))
                             }
                         }
@@ -185,7 +183,7 @@ struct FilterResults: View {
                                 }
                             }
                             .buttonStyle(.link)
-                            Group {
+                            LazyVStack(alignment: .leading, spacing: 8) {
                                 ForEach(Array(zip(FRTag.allOptions.indices, FRTag.allOptions)), id: \.0) { (i, option) in
                                     Toggle(LocalizedStringKey(option), isOn: Binding<Bool>(get: {
                                         viewModel.tag.contains(FRTag(rawValue: 1 << i))

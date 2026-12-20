@@ -187,60 +187,63 @@ struct DiscoverView: View {
                 emptyState
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollView {
-                    LazyVGrid(
-                        columns: [GridItem(.adaptive(
-                            minimum: viewModel.explorerIconSize,
-                            maximum: viewModel.explorerIconSize * 2
-                        ), spacing: 14)],
-                        alignment: .leading,
-                        spacing: 14
-                    ) {
-                        ForEach(browse.items) { item in
-                            WorkshopItemCard(
-                                item: item,
-
-                                isSelected: workshopViewModel.discoverSelectedItemID == item.id,
-                                isDownloaded: workshopViewModel.isInstalled(item.publishedFileId),
-                                presetNeedsDependency: workshopViewModel.presetNeedsDependency(item.publishedFileId),
-                                downloadTask: workshopViewModel.downloadTask(for: item.publishedFileId),
-                                isFavorite: workshopViewModel.isWorkshopFavorite(item.publishedFileId),
-                                isActive: isActive,
-                                animatedPreviewMode: globalSettingsViewModel.animatedPreviewPlaybackMode
-                            )
-                            .onTapGesture {
-                                workshopViewModel.selectDiscoverItem(item)
-                            }
-                            .contextMenu {
-                                if let wallpaper = workshopViewModel.cachedInstalledWallpapers[item.publishedFileId] {
-                                    ExplorerItemMenu(
-                                        contentViewModel: viewModel,
-                                        wallpaperViewModel: wallpaperViewModel,
-                                        workshopViewModel: workshopViewModel,
-                                        current: wallpaper
-                                    )
-                                    ExplorerGlobalMenu(
-                                        contentViewModel: viewModel,
-                                        wallpaperViewModel: wallpaperViewModel
-                                    )
-                                } else {
-                                    WorkshopCardContextMenu(
-                                        item: item,
-                                        workshopViewModel: workshopViewModel
-                                    )
-                                    WallpaperGridViewMenu(viewModel: viewModel)
+                ScrollViewReader { scrollProxy in
+                    ScrollView {
+                        Color.clear.frame(height: 0).id("top")
+                        LazyVGrid(
+                            columns: [GridItem(.adaptive(
+                                minimum: viewModel.explorerIconSize,
+                                maximum: viewModel.explorerIconSize * 2
+                            ), spacing: 14)],
+                            alignment: .leading,
+                            spacing: 14
+                        ) {
+                            ForEach(browse.items) { item in
+                                WorkshopItemCard(
+                                    item: item,
+                                    isSelected: workshopViewModel.discoverSelectedItemID == item.id,
+                                    isDownloaded: workshopViewModel.isInstalled(item.publishedFileId),
+                                    presetNeedsDependency: workshopViewModel.presetNeedsDependency(item.publishedFileId),
+                                    downloadTask: workshopViewModel.downloadTask(for: item.publishedFileId),
+                                    isFavorite: workshopViewModel.isWorkshopFavorite(item.publishedFileId),
+                                    isActive: isActive,
+                                    animatedPreviewMode: globalSettingsViewModel.animatedPreviewPlaybackMode
+                                )
+                                .onTapGesture {
+                                    workshopViewModel.selectDiscoverItem(item)
+                                }
+                                .contextMenu {
+                                    if let wallpaper = workshopViewModel.cachedInstalledWallpapers[item.publishedFileId] {
+                                        ExplorerItemMenu(
+                                            contentViewModel: viewModel,
+                                            wallpaperViewModel: wallpaperViewModel,
+                                            workshopViewModel: workshopViewModel,
+                                            current: wallpaper
+                                        )
+                                        ExplorerGlobalMenu(
+                                            contentViewModel: viewModel,
+                                            wallpaperViewModel: wallpaperViewModel
+                                        )
+                                    } else {
+                                        WorkshopCardContextMenu(
+                                            item: item,
+                                            workshopViewModel: workshopViewModel
+                                        )
+                                        WallpaperGridViewMenu(viewModel: viewModel)
+                                    }
                                 }
                             }
                         }
-                    }
-                    .id(browse.items.map(\.id))
-                    .padding(18)
+                        .padding(18)
 
-                    if browse.totalPages > 1 {
-                        Color.clear.frame(height: 58)
+                        if browse.totalPages > 1 {
+                            Color.clear.frame(height: 58)
+                        }
+                    }
+                    .onChange(of: browse.page) { _, _ in
+                        scrollProxy.scrollTo("top", anchor: .top)
                     }
                 }
-                .id(browse.page)
             }
 
             if browse.totalPages > 1 {

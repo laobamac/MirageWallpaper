@@ -12,7 +12,7 @@ struct WorkshopFilterSidebar: View {
     var body: some View {
         VStack {
             ScrollView {
-                VStack(spacing: 30) {
+                LazyVStack(spacing: 30) {
                     Button {
                         workshopViewModel.clearFilters()
                     } label: {
@@ -124,7 +124,7 @@ struct WorkshopFilterSidebar: View {
                             }
                             .buttonStyle(.link)
 
-                            VStack(alignment: .leading, spacing: 8) {
+                            LazyVStack(alignment: .leading, spacing: 8) {
                                 ForEach(WorkshopTag.allCases) { tag in
                                     Toggle(tag.displayName, isOn: Binding(
                                         get: { workshopViewModel.selectedTags.contains(tag.rawValue) },

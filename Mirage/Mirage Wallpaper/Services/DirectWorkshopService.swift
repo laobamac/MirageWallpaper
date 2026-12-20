@@ -46,7 +46,10 @@ final class DirectWorkshopService: ObservableObject, @unchecked Sendable {
         }
     }
 
-    private var launchConfiguration: (URL, [String], URL?)? {
+    private let cachedLaunchConfiguration: (URL, [String], URL?)?
+    private var launchConfiguration: (URL, [String], URL?)? { cachedLaunchConfiguration }
+
+    private static func resolveLaunchConfiguration(resources: URL?) -> (URL, [String], URL?)? {
         guard let resources else { return nil }
         #if arch(arm64)
         let architecture = "arm64"
@@ -71,6 +74,7 @@ final class DirectWorkshopService: ObservableObject, @unchecked Sendable {
         self.defaults = defaults
         self.keychainName = keychainService
         self.resources = resources
+        self.cachedLaunchConfiguration = Self.resolveLaunchConfiguration(resources: resources)
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { [weak self] _ in
             self?.shutdown()
         }

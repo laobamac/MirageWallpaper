@@ -16,27 +16,42 @@ final class MirageLocalization: ObservableObject {
 
     @Published private(set) var locale = Locale(identifier: "en")
     private(set) var language: GSLocalization = .followSystem
+    private let cacheLock = NSLock()
+    private var cachedBundle: Bundle
+    private var cachedLocale: Locale
 
-    private init() {}
+    private init() {
+        cachedBundle = Self.resolveBundle(for: .followSystem)
+        cachedLocale = Self.resolve(.followSystem)
+    }
 
     func apply(_ requestedLanguage: GSLocalization) {
         let resolved = Self.resolve(requestedLanguage)
         let changed = language != requestedLanguage || locale.identifier != resolved.identifier
         guard changed else { return }
+        let bundle = Self.resolveBundle(for: requestedLanguage)
         language = requestedLanguage
         locale = resolved
+        cacheLock.lock()
+        cachedBundle = bundle
+        cachedLocale = resolved
+        cacheLock.unlock()
         NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
     }
 
     func string(_ key: String, arguments: [CVarArg] = []) -> String {
-        let format = activeBundle.localizedString(forKey: key, value: key, table: "Localizable")
+        cacheLock.lock()
+        let bundle = cachedBundle
+        let activeLocale = cachedLocale
+        cacheLock.unlock()
+        let format = bundle.localizedString(forKey: key, value: key, table: "Localizable")
         guard !arguments.isEmpty else { return format }
-        return String(format: format, locale: locale, arguments: arguments)
+        return String(format: format, locale: activeLocale, arguments: arguments)
     }
 
-    private var activeBundle: Bundle {
+    private static func resolveBundle(for language: GSLocalization) -> Bundle {
         let resource: String
-        switch resolvedLanguage {
+        switch resolvedLanguage(for: language) {
         case .english: resource = "en"
         case .simplifiedChinese: resource = "zh-Hans"
         case .traditionalChinese: resource = "zh-Hant"
@@ -50,7 +65,7 @@ final class MirageLocalization: ObservableObject {
         case english, simplifiedChinese, traditionalChinese
     }
 
-    private var resolvedLanguage: ResolvedLanguage {
+    private static func resolvedLanguage(for language: GSLocalization) -> ResolvedLanguage {
         switch language {
         case .en_US: return .english
         case .zh_CN: return .simplifiedChinese

@@ -12,7 +12,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var statusItem: NSStatusItem!
 
     var mainWindowController: MainWindowController!
-    var settingsWindowController: SettingsWindowController!
+    private var _settingsWindowController: SettingsWindowController?
+    var settingsWindowController: SettingsWindowController {
+        if let existing = _settingsWindowController {
+            return existing
+        }
+        let controller = SettingsWindowController(viewModel: globalSettingsViewModel)
+        _settingsWindowController = controller
+        return controller
+    }
 
     var contentViewModel = ContentViewModel()
     lazy var wallpaperViewModel = WallpaperViewModel()
@@ -44,8 +52,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         setStatusMenu()
         navigationModel.selection = globalSettingsViewModel.settings.startupSection
         self.mainWindowController = MainWindowController()
-        self.settingsWindowController = SettingsWindowController(
-            viewModel: globalSettingsViewModel)
         applyDeveloperMode(enabled: globalSettingsViewModel.settings.isDeveloperModeEnabled)
         localizationObserver = NotificationCenter.default.addObserver(
             forName: MirageLocalization.didChangeNotification,
@@ -375,7 +381,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             globalSettingsViewModel.reset()
         }
         globalSettingsViewModel.isSettingsPresented = false
-        guard let settingsWindow = settingsWindowController?.window else { return }
+        guard let settingsWindow = _settingsWindowController?.window else { return }
         if let parent = settingsWindow.sheetParent {
             parent.endSheet(settingsWindow)
         } else {
@@ -450,7 +456,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         setMainMenu()
         setStatusMenu()
         mainWindowController?.refreshLocalizedTitle()
-        settingsWindowController?.window?.title = L("设置")
+        _settingsWindowController?.window?.title = L("设置")
         developerLogWindowController?.refreshLocalization()
     }
 }

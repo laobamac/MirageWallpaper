@@ -347,6 +347,7 @@ final class WorkshopImageLoader {
         var task: URLSessionDataTask?
         var data: Data?
         var active = false
+        var activeInNetworkPool = false
         var decoding = false
         var cachesToDisk = false
         private let lock = NSLock()
@@ -387,11 +388,12 @@ final class WorkshopImageLoader {
         }
     }
 
-    private let memory = CostLimitedCache<NSString, Result>(costLimit: 16 * 1024 * 1024, countLimit: 400)
-    private let dataMemory = CostLimitedCache<NSString, NSData>(costLimit: 16 * 1024 * 1024, countLimit: 64)
+    private let memory = CostLimitedCache<NSString, Result>(costLimit: 96 * 1024 * 1024, countLimit: 600)
+    private let dataMemory = CostLimitedCache<NSString, NSData>(costLimit: 24 * 1024 * 1024, countLimit: 96)
     private let animations = CostLimitedCache<NSString, AnimationEntry>(costLimit: 400, countLimit: 400)
     private let recent = CostLimitedCache<NSString, Result>(costLimit: 256 * 1024 * 1024, countLimit: 600)
-    private static let recentLifetime: TimeInterval = 3
+    private static let recentLifetime: TimeInterval = 30
+    private static let frameIndexCache = CostLimitedCache<NSString, Int>(costLimit: 1000, countLimit: 1000)
     private var recentIdleTimer: DispatchSourceTimer?
     private let animationPreparationQueue = OperationQueue()
     private var animationPreparations: [NSString: UUID] = [:]
@@ -428,12 +430,14 @@ final class WorkshopImageLoader {
 
     private var requests: [String: Request] = [:]
     private var owners: [UUID: Request] = [:]
-    private var waiting: [Request] = []
-    private var activeCount = 0
+    private var waitingLocal: [Request] = []
+    private var waitingNetwork: [Request] = []
+    private var activeLocalCount = 0
+    private var activeNetworkCount = 0
 
     static func pixels(for size: CGSize, scale: CGFloat) -> Int {
         let raw = Double(max(size.width, size.height)) * Double(max(scale, 1))
-        return max(64, min(Int((raw / 64).rounded(.up) * 64), 2048))
+        return max(64, min(Int((raw / 128).rounded(.up) * 128), 2048))
     }
 
     private func memoryKey(_ source: Source, _ variant: Variant) -> NSString {
@@ -560,7 +564,11 @@ final class WorkshopImageLoader {
         } else {
             request = Request(source: source, cacheGeneration: cacheGeneration)
             requests[source.key] = request
-            waiting.append(request)
+            if source.url.isFileURL {
+                waitingLocal.append(request)
+            } else {
+                waitingNetwork.append(request)
+            }
         }
         request.consumers[token] = Consumer(variant: variant, priority: priority, completion: completion)
         owners[token] = request
@@ -585,16 +593,30 @@ final class WorkshopImageLoader {
     }
 
     private func startWaiting() {
-        while activeCount < 4 {
-            waiting.removeAll { $0.isCancelled }
-            guard let index = waiting.indices.max(by: {
-                waiting[$0].priority < waiting[$1].priority
-            }) else { return }
-            let request = waiting[index]
-            if request.priority == 0 && activeCount > 0 { return }
-            waiting.remove(at: index)
+        while activeLocalCount < 6 {
+            waitingLocal.removeAll { $0.isCancelled }
+            guard let index = waitingLocal.indices.max(by: {
+                waitingLocal[$0].priority < waitingLocal[$1].priority
+            }) else { break }
+            let request = waitingLocal[index]
+            if request.priority == 0 && activeLocalCount > 0 { break }
+            waitingLocal.remove(at: index)
             request.active = true
-            activeCount += 1
+            request.activeInNetworkPool = false
+            activeLocalCount += 1
+            fetch(request)
+        }
+        while activeNetworkCount < 4 {
+            waitingNetwork.removeAll { $0.isCancelled }
+            guard let index = waitingNetwork.indices.max(by: {
+                waitingNetwork[$0].priority < waitingNetwork[$1].priority
+            }) else { break }
+            let request = waitingNetwork[index]
+            if request.priority == 0 && activeNetworkCount > 0 { break }
+            waitingNetwork.remove(at: index)
+            request.active = true
+            request.activeInNetworkPool = true
+            activeNetworkCount += 1
             fetch(request)
         }
     }
@@ -664,7 +686,7 @@ final class WorkshopImageLoader {
                     if let cached = stills[variant.pixels] ?? recent.value(forKey: key) ?? memory.value(forKey: key) {
                         still = cached
                     } else {
-                        guard let result = Self.downsample(data, maxPixel: variant.pixels) else { return }
+                        guard let result = Self.downsample(data, maxPixel: variant.pixels, sourceKey: request.source.key) else { return }
                         still = result
                     }
                     stills[variant.pixels] = still
@@ -747,12 +769,18 @@ final class WorkshopImageLoader {
     private func finish(_ request: Request) {
         if request.active {
             request.active = false
-            activeCount -= 1
+            if request.activeInNetworkPool {
+                activeNetworkCount -= 1
+            } else {
+                activeLocalCount -= 1
+            }
+            request.activeInNetworkPool = false
         }
         request.data = nil
         request.task = nil
         if requests[request.source.key] === request { requests[request.source.key] = nil }
-        waiting.removeAll { $0 === request }
+        waitingLocal.removeAll { $0 === request }
+        waitingNetwork.removeAll { $0 === request }
         startWaiting()
     }
 
@@ -772,7 +800,7 @@ final class WorkshopImageLoader {
         return data
     }
 
-    private static func downsample(_ data: Data, maxPixel: Int) -> Result? {
+    private static func downsample(_ data: Data, maxPixel: Int, sourceKey: String) -> Result? {
         let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions) else {
             return NSImage(data: data).map { image in
@@ -781,7 +809,15 @@ final class WorkshopImageLoader {
                               cost: max(1, (rep?.pixelsWide ?? 1) * (rep?.pixelsHigh ?? 1) * 4))
             }
         }
-        let frameIndex = representativeFrameIndex(in: source)
+        let frameIndex: Int
+        let cacheKey = "\(sourceKey)#\(data.count)" as NSString
+        if let cachedIndex = frameIndexCache.value(forKey: cacheKey) {
+            frameIndex = cachedIndex
+        } else {
+            let computed = representativeFrameIndex(in: source)
+            frameIndexCache.insert(computed, forKey: cacheKey, cost: 1)
+            frameIndex = computed
+        }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -880,6 +916,7 @@ struct WorkshopImage: View {
     var isLoadingEnabled: Bool
     var preloadsWhenInactive: Bool
     var showsLoadingIndicator: Bool
+    var preferredSize: CGSize?
 
     @Environment(\.displayScale) private var displayScale
     @Environment(\.mirageContentActive) private var contentActive
@@ -894,18 +931,19 @@ struct WorkshopImage: View {
 
     init(url: URL?, contentMode: ContentMode = .fill, isAnimating: Bool = false,
          isLoadingEnabled: Bool = true, preloadsWhenInactive: Bool = false,
-         showsLoadingIndicator: Bool = true) {
+         showsLoadingIndicator: Bool = true, preferredSize: CGSize? = nil) {
         source = url.map { WorkshopImageLoader.Source(url: $0) }
         self.contentMode = contentMode
         self.isAnimating = isAnimating
         self.isLoadingEnabled = isLoadingEnabled
         self.preloadsWhenInactive = preloadsWhenInactive
         self.showsLoadingIndicator = showsLoadingIndicator
+        self.preferredSize = preferredSize
     }
 
     init(wallpaper: WEWallpaper, contentMode: ContentMode = .fill, isAnimating: Bool = false,
          isLoadingEnabled: Bool = true, preloadsWhenInactive: Bool = false,
-         showsLoadingIndicator: Bool = true) {
+         showsLoadingIndicator: Bool = true, preferredSize: CGSize? = nil) {
         source = wallpaper.project.preview.isEmpty ? nil : WorkshopImageLoader.Source(
             url: wallpaper.wallpaperDirectory.appending(path: wallpaper.project.preview),
             directory: wallpaper.wallpaperDirectory, relativePath: wallpaper.project.preview)
@@ -914,10 +952,11 @@ struct WorkshopImage: View {
         self.isLoadingEnabled = isLoadingEnabled
         self.preloadsWhenInactive = preloadsWhenInactive
         self.showsLoadingIndicator = showsLoadingIndicator
+        self.preferredSize = preferredSize
     }
 
     var body: some View {
-        Rectangle()
+        let base = Rectangle()
             .fill(Color.secondary.opacity(0.10))
             .overlay {
                 if loadedSource == source, let image {
@@ -942,27 +981,42 @@ struct WorkshopImage: View {
                 }
             }
             .clipped()
-            .background(
-                GeometryReader { proxy in
-                    let pixels = proxy.size.width > 1 && proxy.size.height > 1
-                        ? WorkshopImageLoader.pixels(for: proxy.size, scale: displayScale) : 0
-                    let request = LoadRequest(
-                        source: source, pixels: pixels, contentActive: contentActive,
-                        isLoadingEnabled: isLoadingEnabled, preloadsWhenInactive: preloadsWhenInactive,
-                        isAnimating: isAnimating)
-                    Color.clear
-                        .task(id: request) {
-                            guard !Task.isCancelled else { return }
-                            load(request)
-                        }
+
+        Group {
+            if let preferredSize, preferredSize.width > 1, preferredSize.height > 1 {
+                let pixels = WorkshopImageLoader.pixels(for: preferredSize, scale: displayScale)
+                let request = LoadRequest(
+                    source: source, pixels: pixels, contentActive: contentActive,
+                    isLoadingEnabled: isLoadingEnabled, preloadsWhenInactive: preloadsWhenInactive,
+                    isAnimating: isAnimating)
+                base.task(id: request) {
+                    guard !Task.isCancelled else { return }
+                    load(request)
                 }
-            )
-            .onDisappear {
-                cancel()
-                image = nil
-                animation = nil
-                animationKey = nil
+            } else {
+                base.background(
+                    GeometryReader { proxy in
+                        let pixels = proxy.size.width > 1 && proxy.size.height > 1
+                            ? WorkshopImageLoader.pixels(for: proxy.size, scale: displayScale) : 0
+                        let request = LoadRequest(
+                            source: source, pixels: pixels, contentActive: contentActive,
+                            isLoadingEnabled: isLoadingEnabled, preloadsWhenInactive: preloadsWhenInactive,
+                            isAnimating: isAnimating)
+                        Color.clear
+                            .task(id: request) {
+                                guard !Task.isCancelled else { return }
+                                load(request)
+                            }
+                    }
+                )
             }
+        }
+        .onDisappear {
+            cancel()
+            image = nil
+            animation = nil
+            animationKey = nil
+        }
     }
 
     private func cancel() {
@@ -988,7 +1042,6 @@ struct WorkshopImage: View {
         guard request.pixels > 0, request.contentActive &&
                 (request.isLoadingEnabled || request.preloadsWhenInactive) else {
             cancel()
-            image = nil
             animation = nil
             animationKey = nil
             return
@@ -1028,6 +1081,33 @@ struct WorkshopImage: View {
                 loadedKey = nil
             }
         }
+    }
+}
+
+struct WorkshopAvatarImage: View {
+    let url: URL?
+    let size: CGFloat
+
+    var body: some View {
+        Group {
+            if let url {
+                WorkshopImage(
+                    url: url,
+                    contentMode: .fill,
+                    isAnimating: false,
+                    isLoadingEnabled: true,
+                    preloadsWhenInactive: false,
+                    showsLoadingIndicator: false,
+                    preferredSize: CGSize(width: size, height: size)
+                )
+            } else {
+                Image(systemName: "person.crop.circle.fill")
+                    .resizable()
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
     }
 }
 

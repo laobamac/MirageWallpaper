@@ -6,6 +6,10 @@
 
 import SwiftUI
 
+private final class ScrollIndexBox {
+    var index = 0
+}
+
 struct DiscoverSectionView: View {
     var row: DiscoverRow
     @Bindable var workshopViewModel: WorkshopViewModel
@@ -15,7 +19,9 @@ struct DiscoverSectionView: View {
     let animatedPreviewMode: GSAnimatedPreviewPlayback
     let onSeeAll: () -> Void
 
-    @State private var scrollIndex = 0
+    @State private var scrollBox = ScrollIndexBox()
+    @State private var canScrollLeft = false
+    @State private var canScrollRight = true
 
     private var cardWidth: CGFloat {
         min(190, max(118, contentViewModel.explorerIconSize))
@@ -132,22 +138,35 @@ struct DiscoverSectionView: View {
                     }
                     .background(HorizontalScrollWheelBridge { offset in
                         let extent = max(1, cardWidth + 8)
-                        scrollIndex = min(max(0, row.items.count - 1), max(0, Int((offset / extent).rounded(.up))))
+                        let maxIndex = max(0, row.items.count - 1)
+                        let nextIndex = min(maxIndex, max(0, Int((offset / extent).rounded(.up))))
+                        scrollBox.index = nextIndex
+                        let nextLeft = nextIndex > 0
+                        let nextRight = nextIndex < maxIndex
+                        if canScrollLeft != nextLeft { canScrollLeft = nextLeft }
+                        if canScrollRight != nextRight { canScrollRight = nextRight }
                     })
                 }
 
                 HStack {
-                    if scrollIndex > 0 {
+                    if canScrollLeft {
                         scrollButton(systemImage: "chevron.left") {
-                            scrollIndex = max(0, scrollIndex - 5)
-                            scroll(to: scrollIndex, proxy: proxy)
+                            let nextIndex = max(0, scrollBox.index - 5)
+                            scrollBox.index = nextIndex
+                            canScrollLeft = nextIndex > 0
+                            canScrollRight = nextIndex < max(0, row.items.count - 1)
+                            scroll(to: nextIndex, proxy: proxy)
                         }
                     }
                     Spacer()
-                    if scrollIndex < max(0, row.items.count - 1) {
+                    if canScrollRight && row.items.count > 1 {
                         scrollButton(systemImage: "chevron.right") {
-                            scrollIndex = min(max(0, row.items.count - 1), scrollIndex + 5)
-                            scroll(to: scrollIndex, proxy: proxy)
+                            let maxIndex = max(0, row.items.count - 1)
+                            let nextIndex = min(maxIndex, scrollBox.index + 5)
+                            scrollBox.index = nextIndex
+                            canScrollLeft = nextIndex > 0
+                            canScrollRight = nextIndex < maxIndex
+                            scroll(to: nextIndex, proxy: proxy)
                         }
                     }
                 }
@@ -156,7 +175,9 @@ struct DiscoverSectionView: View {
             }
             .frame(height: cardWidth)
             .onChange(of: row.items.map(\.id)) { _, _ in
-                scrollIndex = 0
+                scrollBox.index = 0
+                canScrollLeft = false
+                canScrollRight = row.items.count > 1
             }
         }
     }
@@ -189,7 +210,6 @@ struct DiscoverCard: View {
     var presetNeedsDependency: Bool
     var downloadTask: DownloadTask?
 
-    private var downloadState: DownloadState? { isActive ? downloadTask?.state : nil }
     var cardWidth: CGFloat
     var isActive: Bool
     var animatedPreviewMode: GSAnimatedPreviewPlayback
@@ -201,7 +221,8 @@ struct DiscoverCard: View {
                 contentMode: .fill,
                 isAnimating: isActive && (isHovered || isSelected || animatedPreviewMode == .visible),
                 isLoadingEnabled: isActive,
-                preloadsWhenInactive: false
+                preloadsWhenInactive: false,
+                preferredSize: CGSize(width: cardWidth, height: cardWidth)
             )
             .frame(width: cardWidth, height: cardWidth)
             .clipped()
@@ -212,8 +233,8 @@ struct DiscoverCard: View {
                     .symbolRenderingMode(.palette)
                     .font(.body)
                     .padding(7)
-            } else if let downloadState {
-                downloadStateIndicator(downloadState)
+            } else if let downloadTask {
+                DiscoverCardDownloadIndicator(downloadTask: downloadTask, isActive: isActive)
                     .padding(7)
             }
         }
@@ -249,31 +270,37 @@ struct DiscoverCard: View {
         .brightness(isHovered ? 0.06 : 0)
         .animation(.easeOut(duration: 0.14), value: isHovered)
     }
+}
 
-    @ViewBuilder
-    private func downloadStateIndicator(_ state: DownloadState) -> some View {
-        switch state {
-        case .downloading(let progress):
-            ZStack {
-                Circle()
-                    .fill(.ultraThinMaterial)
-                    .frame(width: 22, height: 22)
-                Circle()
-                    .trim(from: 0, to: progress.fraction)
-                    .stroke(Color.blue, lineWidth: 2)
-                    .frame(width: 16, height: 16)
-                    .rotationEffect(.degrees(-90))
+private struct DiscoverCardDownloadIndicator: View {
+    var downloadTask: DownloadTask
+    let isActive: Bool
+
+    var body: some View {
+        if let state = isActive ? downloadTask.state : nil {
+            switch state {
+            case .downloading(let progress):
+                ZStack {
+                    Circle()
+                        .fill(.ultraThinMaterial)
+                        .frame(width: 22, height: 22)
+                    Circle()
+                        .trim(from: 0, to: progress.fraction)
+                        .stroke(Color.blue, lineWidth: 2)
+                        .frame(width: 16, height: 16)
+                        .rotationEffect(.degrees(-90))
+                }
+            case .queued, .resolving:
+                Image(systemName: "clock.fill")
+                    .foregroundStyle(.white, .orange)
+                    .symbolRenderingMode(.palette)
+                    .font(.body)
+            case .validating:
+                ProgressView()
+                    .controlSize(.mini)
+            default:
+                EmptyView()
             }
-        case .queued, .resolving:
-            Image(systemName: "clock.fill")
-                .foregroundStyle(.white, .orange)
-                .symbolRenderingMode(.palette)
-                .font(.body)
-        case .validating:
-            ProgressView()
-                .controlSize(.mini)
-        default:
-            EmptyView()
         }
     }
 }

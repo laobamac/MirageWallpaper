@@ -22,6 +22,7 @@ private struct SettingsSection: Identifiable {
 struct SettingsView: View {
     @Environment(GlobalSettingsViewModel.self) var viewModel
     @ObservedObject private var localization = MirageLocalization.shared
+    @State private var loadedTabs: Set<Int> = []
 
     private var sections: [SettingsSection] {
         [
@@ -33,10 +34,12 @@ struct SettingsView: View {
         ]
     }
 
-    // Compares against an in-memory snapshot of the last-saved settings instead
-    // of decoding GlobalSettings JSON from UserDefaults on every footer render.
     private var hasUnsavedChanges: Bool {
         viewModel.settings != viewModel.savedSettings
+    }
+
+    private var activeTab: Int {
+        (0...4).contains(viewModel.selection) ? viewModel.selection : 0
     }
 
     var body: some View {
@@ -46,20 +49,26 @@ struct SettingsView: View {
 
             Divider()
 
-            Group {
-                switch viewModel.selection {
-                case 0:
+            ZStack {
+                if loadedTabs.contains(0) || activeTab == 0 {
                     PerformancePage(globalSettings: viewModel)
-                case 1:
+                        .settingsTabVisibility(activeTab == 0)
+                }
+                if loadedTabs.contains(1) || activeTab == 1 {
                     GeneralPage(globalSettings: viewModel)
-                case 2:
+                        .settingsTabVisibility(activeTab == 1)
+                }
+                if loadedTabs.contains(2) || activeTab == 2 {
                     PluginsPage(globalSettings: viewModel)
-                case 3:
+                        .settingsTabVisibility(activeTab == 2)
+                }
+                if loadedTabs.contains(3) || activeTab == 3 {
                     ScreenSaverPage(globalSettings: viewModel)
-                case 4:
+                        .settingsTabVisibility(activeTab == 3)
+                }
+                if loadedTabs.contains(4) || activeTab == 4 {
                     AboutUsView()
-                default:
-                    PerformancePage(globalSettings: viewModel)
+                        .settingsTabVisibility(activeTab == 4)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -70,6 +79,12 @@ struct SettingsView: View {
         }
         .frame(minWidth: 720, idealWidth: 780, minHeight: 520, idealHeight: 620)
         .environment(\.locale, localization.locale)
+        .onAppear {
+            loadedTabs.insert(activeTab)
+        }
+        .onChange(of: viewModel.selection) { _, _ in
+            loadedTabs.insert(activeTab)
+        }
     }
 
     private var header: some View {
@@ -157,6 +172,15 @@ private struct SettingsTab: View {
             return Color.accentColor.opacity(0.15)
         }
         return isHovering ? Color.primary.opacity(0.08) : Color.clear
+    }
+}
+
+private extension View {
+    func settingsTabVisibility(_ visible: Bool) -> some View {
+        opacity(visible ? 1 : 0)
+            .allowsHitTesting(visible)
+            .accessibilityHidden(!visible)
+            .zIndex(visible ? 1 : 0)
     }
 }
 

@@ -5,6 +5,7 @@
 //
 
 import SwiftUI
+import ImageIO
 
 extension AppDelegate {
     @objc func showAboutUs() {
@@ -104,15 +105,14 @@ struct AboutUsView: View {
                     .onTapGesture { dismissEnlarged() }
 
                 VStack(spacing: 16) {
-                    if let image = model.image {
-                        Image(nsImage: image)
-                            .resizable()
-                            .interpolation(.high)
-                            .scaledToFit()
-                            .frame(width: 300, height: 300)
-                            .clipShape(RoundedRectangle(cornerRadius: 16))
-                            .matchedGeometryEffect(id: model.id, in: qrNamespace)
-                    }
+                    SponsorQRImageView(
+                        resource: model.resource,
+                        fileExtension: model.fileExtension,
+                        maxPixelSize: 600
+                    )
+                    .frame(width: 300, height: 300)
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    .matchedGeometryEffect(id: model.id, in: qrNamespace)
                     Text(model.title)
                         .font(.title3.bold())
                         .foregroundStyle(.white)
@@ -271,18 +271,95 @@ private struct DeveloperCredit: Identifiable {
     }
 }
 
-/// Describes one scannable payment code so it can be shown both as a small card
-/// and, when tapped, as an enlarged hero overlay.
 private struct SponsorQRModel: Identifiable, Equatable {
     let id: String
     let resource: String
     let fileExtension: String
     let title: String
     let subtitle: String
+}
 
-    var image: NSImage? {
-        guard let url = Bundle.main.url(forResource: resource, withExtension: fileExtension) else { return nil }
-        return NSImage(contentsOf: url)
+private enum SponsorQRImageCache {
+    private static let lock = NSLock()
+    private static var images: [String: NSImage] = [:]
+
+    static func cachedImage(resource: String, fileExtension: String, maxPixelSize: Int) -> NSImage? {
+        let key = "\(resource).\(fileExtension)@\(maxPixelSize)"
+        lock.lock()
+        defer { lock.unlock() }
+        return images[key]
+    }
+
+    static func loadImage(resource: String, fileExtension: String, maxPixelSize: Int) -> NSImage? {
+        let key = "\(resource).\(fileExtension)@\(maxPixelSize)"
+        if let existing = cachedImage(resource: resource, fileExtension: fileExtension, maxPixelSize: maxPixelSize) {
+            return existing
+        }
+        guard let url = Bundle.main.url(forResource: resource, withExtension: fileExtension),
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+            return nil
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
+        }
+        let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+        lock.lock()
+        images[key] = image
+        lock.unlock()
+        return image
+    }
+}
+
+private struct SponsorQRImageView: View {
+    let resource: String
+    let fileExtension: String
+    let maxPixelSize: Int
+    @State private var image: NSImage?
+
+    var body: some View {
+        Group {
+            if let image = image ?? SponsorQRImageCache.cachedImage(
+                resource: resource,
+                fileExtension: fileExtension,
+                maxPixelSize: maxPixelSize
+            ) {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+            } else {
+                Color.primary.opacity(0.05)
+            }
+        }
+        .task(id: "\(resource).\(fileExtension)@\(maxPixelSize)") {
+            if let cached = SponsorQRImageCache.cachedImage(
+                resource: resource,
+                fileExtension: fileExtension,
+                maxPixelSize: maxPixelSize
+            ) {
+                image = cached
+                return
+            }
+            let resource = resource
+            let fileExtension = fileExtension
+            let maxPixelSize = maxPixelSize
+            let loaded = await Task.detached(priority: .userInitiated) {
+                SponsorQRImageCache.loadImage(
+                    resource: resource,
+                    fileExtension: fileExtension,
+                    maxPixelSize: maxPixelSize
+                )
+            }.value
+            if !Task.isCancelled {
+                image = loaded
+            }
+        }
     }
 }
 
@@ -294,15 +371,9 @@ private struct SponsorQRCode: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            if let url = Bundle.main.url(forResource: resource, withExtension: fileExtension),
-               let image = NSImage(contentsOf: url) {
-                Image(nsImage: image)
-                    .resizable()
-                    .interpolation(.high)
-                    .scaledToFit()
-                    .frame(width: 118, height: 154)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-            }
+            SponsorQRImageView(resource: resource, fileExtension: fileExtension, maxPixelSize: 320)
+                .frame(width: 118, height: 154)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
             Text(title).font(.headline)
             Text(subtitle)
                 .font(.caption)

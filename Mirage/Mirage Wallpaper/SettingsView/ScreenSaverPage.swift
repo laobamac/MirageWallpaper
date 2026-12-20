@@ -5,6 +5,13 @@ struct ScreenSaverPage: SettingsPage {
         let isInstalled: Bool
         let configuredTitle: String
 
+        static let placeholder = Status(isInstalled: false, configuredTitle: "尚未选择")
+
+        init(isInstalled: Bool, configuredTitle: String) {
+            self.isInstalled = isInstalled
+            self.configuredTitle = configuredTitle
+        }
+
         init(manager: ScreenSaverManager) {
             isInstalled = manager.isInstalled
             configuredTitle = manager.configuredWallpaperTitle() ?? "尚未选择"
@@ -27,13 +34,19 @@ struct ScreenSaverPage: SettingsPage {
     init(globalSettings viewModel: GlobalSettingsViewModel) {
         self.viewModel = viewModel
         wallpaperViewModel = AppDelegate.shared.wallpaperViewModel
-        _status = State(initialValue: Status(manager: .shared))
+        _status = State(initialValue: .placeholder)
     }
 
     private var manager: ScreenSaverManager { .shared }
     private var wallpaper: WEWallpaper { wallpaperViewModel.currentWallpaper }
     private func refreshStatus() {
-        status = Status(manager: manager)
+        let manager = manager
+        DispatchQueue.global(qos: .userInitiated).async {
+            let loaded = Status(manager: manager)
+            DispatchQueue.main.async {
+                status = loaded
+            }
+        }
     }
 
     var body: some View {
@@ -192,6 +205,15 @@ struct ScreenSaverPage: SettingsPage {
             }
         }
         .formStyle(.grouped)
+        .task {
+            let manager = manager
+            let loaded = await Task.detached(priority: .userInitiated) {
+                Status(manager: manager)
+            }.value
+            if !Task.isCancelled {
+                status = loaded
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: DisplayRegistry.didChangeNotification)) { _ in
             followDisplays = DisplayRegistry.shared.connected
         }

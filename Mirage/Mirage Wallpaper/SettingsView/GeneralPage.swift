@@ -19,7 +19,7 @@ struct GeneralPage: SettingsPage {
 
     init(globalSettings viewModel: GlobalSettingsViewModel) {
         self.viewModel = viewModel
-        _librarySources = State(initialValue: WallpaperLibrary.shared.librarySources)
+        _librarySources = State(initialValue: [])
     }
 
     private func applyEndpointChange() {
@@ -29,7 +29,12 @@ struct GeneralPage: SettingsPage {
     }
 
     private func refreshLibrarySources() {
-        librarySources = WallpaperLibrary.shared.librarySources
+        DispatchQueue.global(qos: .userInitiated).async {
+            let sources = WallpaperLibrary.shared.librarySources
+            DispatchQueue.main.async {
+                librarySources = sources
+            }
+        }
     }
 
     private func chooseDirectory(message: String, completion: @escaping (URL) -> Void) {
@@ -379,5 +384,13 @@ struct GeneralPage: SettingsPage {
             }
         }
         .formStyle(.grouped)
+        .task {
+            let sources = await Task.detached(priority: .userInitiated) {
+                WallpaperLibrary.shared.librarySources
+            }.value
+            if !Task.isCancelled {
+                librarySources = sources
+            }
+        }
     }
 }

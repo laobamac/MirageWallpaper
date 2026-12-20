@@ -57,7 +57,8 @@ struct WorkshopItemDetail: View {
                     url: item.previewImageURL,
                     contentMode: .fill,
                     isAnimating: isActive,
-                    isLoadingEnabled: isActive
+                    isLoadingEnabled: isActive,
+                    preferredSize: CGSize(width: 280, height: 280)
                 )
                     .frame(width: 280, height: 280)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -482,19 +483,7 @@ struct WorkshopItemDetail: View {
             : (isCurrentUser ? L("我") : comment.authorSteamId)
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
-                AsyncImage(url: creator?.avatarURL) { phase in
-                    if case .success(let image) = phase {
-                        image
-                            .resizable()
-                            .scaledToFill()
-                    } else {
-                        Image(systemName: "person.crop.circle.fill")
-                            .resizable()
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .frame(width: 24, height: 24)
-                .clipShape(Circle())
+                WorkshopAvatarImage(url: creator?.avatarURL, size: 24)
                 Text(displayName)
                     .font(.caption.bold())
                     .lineLimit(1)
@@ -693,19 +682,7 @@ struct WorkshopItemDetail: View {
 
     @ViewBuilder
     func creatorAvatar(for item: WorkshopItem) -> some View {
-        AsyncImage(url: item.creatorAvatarURL) { phase in
-            if case .success(let image) = phase {
-                image
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                Image(systemName: "person.crop.circle.fill")
-                    .resizable()
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .frame(width: 34, height: 34)
-        .clipShape(Circle())
+        WorkshopAvatarImage(url: item.creatorAvatarURL, size: 34)
     }
 }
 
@@ -795,17 +772,7 @@ struct CreatorProfileView: View {
     private var creatorGrid: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                AsyncImage(url: creator.avatarURL) { phase in
-                    if case .success(let image) = phase {
-                        image.resizable().scaledToFill()
-                    } else {
-                        Image(systemName: "person.crop.circle.fill")
-                            .resizable()
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .frame(width: 42, height: 42)
-                .clipShape(Circle())
+                WorkshopAvatarImage(url: creator.avatarURL, size: 42)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(creator.name)
@@ -898,87 +865,90 @@ struct CreatorProfileView: View {
     }
 
     private var creatorScrollView: some View {
-        ScrollView {
-            LazyVGrid(columns: gridColumns, spacing: 10) {
-                ForEach(workshopViewModel.creatorItems) { item in
-                    WorkshopItemCard(
-                        item: item,
+        ScrollViewReader { scrollProxy in
+            ScrollView {
+                Color.clear.frame(height: 0).id("top")
+                LazyVGrid(columns: gridColumns, spacing: 10) {
+                    ForEach(workshopViewModel.creatorItems) { item in
+                        WorkshopItemCard(
+                            item: item,
+                            isSelected: false,
+                            isDownloaded: workshopViewModel.isInstalled(item.publishedFileId),
+                            presetNeedsDependency: workshopViewModel.presetNeedsDependency(item.publishedFileId),
+                            downloadTask: workshopViewModel.downloadTask(for: item.publishedFileId),
+                            isFavorite: workshopViewModel.isWorkshopFavorite(item.publishedFileId),
+                            isActive: selectedDetailItem == nil,
+                            animatedPreviewMode: animatedPreviewMode
+                        )
+                        .onTapGesture {
+                            selectedDetailItem = item
+                        }
+                        .contextMenu {
+                            Section {
+                                if workshopViewModel.directDownloadMode {
+                                    Label("免登录下载已开启", systemImage: "arrow.down.circle")
+                                } else if workshopViewModel.changingFavoriteIDs.contains(item.publishedFileId) {
+                                    Label("正在同步收藏状态…", systemImage: "arrow.triangle.2.circlepath")
+                                } else {
+                                    Button {
+                                        workshopViewModel.toggleFavorite(item)
+                                    } label: {
+                                        Label(
+                                            LocalizedStringKey(workshopViewModel.isWorkshopFavorite(item.publishedFileId) ? "取消收藏" : "加入收藏"),
+                                            systemImage: workshopViewModel.isWorkshopFavorite(item.publishedFileId) ? "heart.slash.fill" : "heart.fill"
+                                        )
+                                    }
+                                }
 
-                        isSelected: false,
-                        isDownloaded: workshopViewModel.isInstalled(item.publishedFileId),
-                        presetNeedsDependency: workshopViewModel.presetNeedsDependency(item.publishedFileId),
-                        downloadTask: workshopViewModel.downloadTask(for: item.publishedFileId),
-                        isFavorite: workshopViewModel.isWorkshopFavorite(item.publishedFileId),
-                        isActive: selectedDetailItem == nil,
-                        animatedPreviewMode: animatedPreviewMode
-                    )
-                    .onTapGesture {
-                        selectedDetailItem = item
-                    }
-                    .contextMenu {
-                        Section {
-                            if workshopViewModel.directDownloadMode {
-                                Label("免登录下载已开启", systemImage: "arrow.down.circle")
-                            } else if workshopViewModel.changingFavoriteIDs.contains(item.publishedFileId) {
-                                Label("正在同步收藏状态…", systemImage: "arrow.triangle.2.circlepath")
-                            } else {
                                 Button {
-                                    workshopViewModel.toggleFavorite(item)
+                                    workshopViewModel.downloadItem(item)
                                 } label: {
                                     Label(
-                                        LocalizedStringKey(workshopViewModel.isWorkshopFavorite(item.publishedFileId) ? "取消收藏" : "加入收藏"),
-                                        systemImage: workshopViewModel.isWorkshopFavorite(item.publishedFileId) ? "heart.slash.fill" : "heart.fill"
+                                        LocalizedStringKey(item.isPreset ? "下载预设" : "下载壁纸"),
+                                        systemImage: "arrow.down.circle.fill"
                                     )
+                                }
+                                .disabled(workshopViewModel.downloadState(for: item.publishedFileId) != nil)
+
+                                Button {
+                                    selectedDetailItem = item
+                                } label: {
+                                    Label(LocalizedStringKey("查看壁纸详情"), systemImage: "info.circle")
                                 }
                             }
 
-                            Button {
-                                workshopViewModel.downloadItem(item)
-                            } label: {
-                                Label(
-                                    LocalizedStringKey(item.isPreset ? "下载预设" : "下载壁纸"),
-                                    systemImage: "arrow.down.circle.fill"
-                                )
+                            Section {
+                                Button {
+                                    guard let url = URL(
+                                        string: "https://steamcommunity.com/sharedfiles/filedetails/?id=\(item.publishedFileId)"
+                                    ) else { return }
+                                    NSWorkspace.shared.open(url)
+                                } label: {
+                                    Label(LocalizedStringKey("在 Steam 中查看"), systemImage: "safari")
+                                }
                             }
-                            .disabled(workshopViewModel.downloadState(for: item.publishedFileId) != nil)
 
-                            Button {
-                                selectedDetailItem = item
-                            } label: {
-                                Label(LocalizedStringKey("查看壁纸详情"), systemImage: "info.circle")
-                            }
+                            CreatorGridViewMenu(iconSize: $iconSize, pageSize: $creatorPageSize)
                         }
-
-                        Section {
-                            Button {
-                                guard let url = URL(
-                                    string: "https://steamcommunity.com/sharedfiles/filedetails/?id=\(item.publishedFileId)"
-                                ) else { return }
-                                NSWorkspace.shared.open(url)
-                            } label: {
-                                Label(LocalizedStringKey("在 Steam 中查看"), systemImage: "safari")
-                            }
-                        }
-
-                        CreatorGridViewMenu(iconSize: $iconSize, pageSize: $creatorPageSize)
                     }
                 }
-            }
-            .id(workshopViewModel.creatorItems.map(\.id))
-            .padding(12)
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
+                .padding(12)
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
 
-            if workshopViewModel.creatorTotalPages > 1 {
-                PageNavigator(
-                    currentPage: workshopViewModel.creatorItemsPage,
-                    pageCount: workshopViewModel.creatorTotalPages,
-                    onSelect: workshopViewModel.goToCreatorPage
-                )
-                .padding(.bottom, 12)
+                if workshopViewModel.creatorTotalPages > 1 {
+                    PageNavigator(
+                        currentPage: workshopViewModel.creatorItemsPage,
+                        pageCount: workshopViewModel.creatorTotalPages,
+                        onSelect: workshopViewModel.goToCreatorPage
+                    )
+                    .padding(.bottom, 12)
+                }
+            }
+            .onChange(of: workshopViewModel.loadedCreatorPage) { _, _ in
+                scrollProxy.scrollTo("top", anchor: .top)
             }
         }
-        .id(workshopViewModel.loadedCreatorPage)
     }
 
     private func creatorItemDetail(item: WorkshopItem) -> some View {

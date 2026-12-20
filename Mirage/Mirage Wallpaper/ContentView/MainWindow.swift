@@ -67,16 +67,8 @@ class MainWindowController: NSWindowController, NSWindowDelegate {
             window?.isMiniaturized == false && window?.occlusionState.contains(.visible) == true
         viewModel.isWindowVisible = visible
 
-        if visible && (!wasVisible || refreshDisplay), let contentView = window?.contentView {
+        if visible && !wasVisible, let contentView = window?.contentView {
             contentView.needsLayout = true
-            invalidateDisplay(in: contentView)
-        }
-    }
-
-    private func invalidateDisplay(in view: NSView) {
-        view.needsDisplay = true
-        for subview in view.subviews {
-            invalidateDisplay(in: subview)
         }
     }
     
