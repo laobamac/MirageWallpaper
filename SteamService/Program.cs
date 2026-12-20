@@ -5,11 +5,21 @@
 //
 
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.Loader;
 using System.Text.Json;
 using MirageSteamService;
+using ProtoBuf;
 using SteamKit2;
 using SteamKit2.Authentication;
+using SteamKit2.Internal;
+using SteamKit2.WebUI.Internal;
+
+if (args.Length >= 1 && args[0] == "--self-check")
+{
+    RunSelfCheck();
+    Environment.Exit(0);
+}
 
 if (args.Length >= 2 && args[0] == "--exec-assembly")
 {
@@ -548,6 +558,27 @@ static string ErrorCode(Exception error)
     var current = error;
     while (current.InnerException != null && current is AggregateException or IOException) current = current.InnerException;
     return current is ServiceException failure ? failure.Code : "UNEXPECTED_ERROR";
+}
+
+static void RunSelfCheck()
+{
+    static void RoundTrip<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] T>(T value) where T : class
+    {
+        using var stream = new MemoryStream();
+        Serializer.Serialize(stream, value);
+        stream.Position = 0;
+        if (Serializer.Deserialize<T>(stream) == null)
+        {
+            throw new InvalidOperationException($"Protobuf self-check failed for {typeof(T).Name}.");
+        }
+    }
+
+    RoundTrip(new SteamKit2.Internal.CMsgProtoBufHeader { steamid = 1, client_sessionid = 1 });
+    RoundTrip(new CAuthentication_BeginAuthSessionViaQR_Request { device_friendly_name = "Mirage for macOS" });
+    RoundTrip(new CPublishedFile_GetUserFiles_Request { steamid = 1, appid = SteamSession.AppId, page = 1, numperpage = 1, type = "mysubscriptions" });
+    RoundTrip(new CPublishedFile_Subscribe_Request { publishedfileid = 1, list_type = 1, appid = (int)SteamSession.AppId, notify_client = true });
+    RoundTrip(new CCommunity_GetCommentThread_Request { steamid = 1, comment_thread_type = 1, gidfeature = 1, start = 0, count = 1 });
+    RoundTrip(new ContentManifestPayload());
 }
 
 internal sealed class DownloadOperation : IDisposable
