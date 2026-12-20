@@ -11,9 +11,23 @@ Button {
     property bool flatStyle: false
     property bool pill: false
     property string hint: ""
+    FontMetrics {
+        id: fontMetrics
+        font: control.font
+    }
+    TextMetrics {
+        id: capMetrics
+        font: control.font
+        text: "H"
+    }
+    // Offset between the font line-box center and the glyph optical center
+    // (derived from live metrics so any font family/size stays centered without magic numbers).
+    readonly property real textOpticalOffset: (fontMetrics.ascent - fontMetrics.descent - fontMetrics.leading) / 2
+        + capMetrics.tightBoundingRect.y + capMetrics.tightBoundingRect.height / 2
     implicitHeight: 26
     implicitWidth: Math.max(26, label.implicitWidth + 20)
-    padding: 5
+    topPadding: 0
+    bottomPadding: 0
     leftPadding: 10
     rightPadding: 10
     font.pixelSize: 13
@@ -26,8 +40,9 @@ Button {
             visible: control.symbol !== ""
             name: control.symbol
             color: control.prominent ? "white" : (control.destructive ? Theme.red : Theme.text)
-            Layout.preferredWidth: 15
-            Layout.preferredHeight: 15
+            Layout.preferredWidth: 14
+            Layout.preferredHeight: 14
+            Layout.alignment: Qt.AlignVCenter
         }
         Text {
             visible: control.text !== ""
@@ -35,8 +50,14 @@ Button {
             color: control.prominent ? "white" : (control.destructive ? Theme.red : Theme.text)
             font: control.font
             Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.alignment: Qt.AlignVCenter
             horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
+            transform: Translate {
+                y: -control.textOpticalOffset
+            }
         }
     }
     background: Rectangle {
