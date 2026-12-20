@@ -298,7 +298,7 @@ QVector<WorkshopItem> SteamWebAPI::parsePublishedFiles(const QJsonObject& respon
             const QString tag = tagName(tagValue);
             const QString lower = tag.toLower();
             if (lower == "scene" || lower == "web" || lower == "video") {
-                item.wallpaperType = tag;
+                item.wallpaperType = lower;
             } else if (lower == "everyone" || lower == "questionable" || lower == "mature") {
                 item.ageRating = tag;
             } else if (!tag.isEmpty() &&

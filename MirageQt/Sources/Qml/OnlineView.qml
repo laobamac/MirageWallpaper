@@ -223,6 +223,9 @@ ColumnLayout {
                                     workshop: true
                                     wallpaper: modelData
                                     onContextRequested: online.itemRequested(modelData)
+                                    TapHandler {
+                                        onTapped: online.itemRequested(modelData)
+                                    }
                                 }
                             }
                         }
