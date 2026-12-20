@@ -16,12 +16,13 @@
 
 #include <functional>
 
-class QScreen;
 class QNetworkAccessManager;
 class QNetworkReply;
 class QTimer;
 
 namespace Mirage {
+
+class DisplayOutputModel;
 
 enum class FillMode {
     Cover,
@@ -57,7 +58,9 @@ class RendererController : public QObject, protected QDBusContext {
     Q_OBJECT
 
 public:
-    explicit RendererController(GlobalSettingsService* settings, QObject* parent = nullptr);
+    explicit RendererController(GlobalSettingsService* settings,
+                                DisplayOutputModel* displayModel,
+                                QObject* parent = nullptr);
     ~RendererController() override;
 
     void setWallpaperTrustChecker(const std::function<bool(const Wallpaper&)>& checker);
@@ -76,7 +79,6 @@ public:
     QString requestSnapshot(int screenIndex, const QString& path);
 
     static QString fillModeKey(FillMode mode);
-    static QString stableOutputId(const QScreen* screen);
 
 public slots:
     void setVolume(double volume, int screenIndex = -1);
@@ -175,6 +177,7 @@ private slots:
 private:
 
     GlobalSettingsService* m_settings = nullptr;
+    DisplayOutputModel* m_displayModel = nullptr;
     std::function<bool(const Wallpaper&)> m_wallpaperTrustChecker;
     QHash<int, RunningProcess*> m_running;
     QHash<QString, SnapshotRequest> m_snapshotRequests;

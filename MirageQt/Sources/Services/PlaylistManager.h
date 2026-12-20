@@ -14,6 +14,7 @@
 
 namespace Mirage {
 
+class DisplayOutputModel;
 class PlaylistRotator;
 class RendererController;
 class WallpaperLibrary;
@@ -24,6 +25,7 @@ class PlaylistManager : public QObject {
 public:
     explicit PlaylistManager(WallpaperLibrary* library,
                              RendererController* renderer,
+                             DisplayOutputModel* displayModel,
                              QObject* parent = nullptr);
     ~PlaylistManager() override;
 
@@ -52,7 +54,7 @@ public:
     void setCurrentWallpaper(int screen, const Wallpaper& wallpaper);
     Wallpaper currentWallpaper(int screen) const;
     // Persisted "last applied wallpaper" keyed by the stable output ID. The
-    // caller maps the ID back to the current QScreen index during startup.
+    // caller maps the ID back to the current output row during startup.
     QHash<QString, QString> lastAppliedIDs() const;
 
 signals:
@@ -79,6 +81,7 @@ private:
 
     WallpaperLibrary* m_library = nullptr;
     RendererController* m_renderer = nullptr;
+    DisplayOutputModel* m_displayModel = nullptr;
     QHash<QString, Playlist> m_currents;
     QVector<Playlist> m_saved;
     QHash<int, Wallpaper> m_currentWallpapers;

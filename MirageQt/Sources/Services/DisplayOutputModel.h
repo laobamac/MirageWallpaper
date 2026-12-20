@@ -51,6 +51,7 @@ public:
     QHash<int, QByteArray> roleNames() const override;
     QRectF virtualGeometry() const { return m_virtualGeometry; }
     Q_INVOKABLE QString stableIdAt(int row) const;
+    int indexForStableId(const QString& stableId) const;
 
 public slots:
     void addOutput(const Mirage::DisplayOutputSnapshot& output);
@@ -75,7 +76,6 @@ private:
     };
 
     void recomputeVirtualGeometry();
-    int indexForStableId(const QString& stableId) const;
 
     QVector<Item> m_items;
     QRectF m_virtualGeometry;

@@ -1,5 +1,6 @@
 #include "Services/PlaylistManager.h"
 
+#include "Services/DisplayOutputModel.h"
 #include "Services/Paths.h"
 #include "Services/PlaylistRotator.h"
 #include "Services/RendererController.h"
@@ -9,11 +10,9 @@
 #include <QDebug>
 #include <QFile>
 #include <QFileInfo>
-#include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QScreen>
 #include <QSaveFile>
 
 #include <algorithm>
@@ -22,10 +21,12 @@ namespace Mirage {
 
 PlaylistManager::PlaylistManager(WallpaperLibrary* library,
                                  RendererController* renderer,
+                                 DisplayOutputModel* displayModel,
                                  QObject* parent)
     : QObject(parent)
     , m_library(library)
-    , m_renderer(renderer) {
+    , m_renderer(renderer)
+    , m_displayModel(displayModel) {
     m_storagePath = Paths::dataDir() + QStringLiteral("/playlists.json");
     m_saveTimer.setSingleShot(true);
     m_saveTimer.setInterval(400);
@@ -39,9 +40,8 @@ PlaylistManager::~PlaylistManager() {
 }
 
 QString PlaylistManager::screenKey(int screen) const {
-    const QList<QScreen*> screens = QGuiApplication::screens();
-    if (screen >= 0 && screen < screens.size()) {
-        const QString stableId = RendererController::stableOutputId(screens.at(screen));
+    if (m_displayModel) {
+        const QString stableId = m_displayModel->stableIdAt(screen);
         if (!stableId.isEmpty()) return stableId;
     }
     // The no-screen case is only an in-memory compatibility state. It is never
@@ -50,11 +50,7 @@ QString PlaylistManager::screenKey(int screen) const {
 }
 
 int PlaylistManager::screenIndexForKey(const QString& key) const {
-    const QList<QScreen*> screens = QGuiApplication::screens();
-    for (int index = 0; index < screens.size(); ++index) {
-        if (RendererController::stableOutputId(screens.at(index)) == key) return index;
-    }
-    return -1;
+    return m_displayModel ? m_displayModel->indexForStableId(key) : -1;
 }
 
 Playlist PlaylistManager::current(int screen) const {

@@ -3,6 +3,7 @@
 #include "Services/LinuxSystemIntegration.h"
 #include "Services/Paths.h"
 #include "Services/DisplayBrokerService.h"
+#include "Services/DisplayOutputModel.h"
 
 #include <QCoreApplication>
 #include <QBuffer>
@@ -22,10 +23,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QGuiApplication>
 #include <QImage>
 #include <QImageReader>
-#include <QScreen>
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QTextStream>
@@ -192,9 +191,12 @@ QJsonArray MprisPalette(const QImage& source) {
 
 } // namespace
 
-RendererController::RendererController(GlobalSettingsService* settings, QObject* parent)
+RendererController::RendererController(GlobalSettingsService* settings,
+                                       DisplayOutputModel* displayModel,
+                                       QObject* parent)
     : QObject(parent)
-    , m_settings(settings) {
+    , m_settings(settings)
+    , m_displayModel(displayModel) {
     qRegisterMetaType<Mirage::FillMode>();
     m_networkAccess = new QNetworkAccessManager(this);
     m_mprisPositionTimer = new QTimer(this);
@@ -296,14 +298,11 @@ bool RendererController::render(const Wallpaper& wallpaper, int screenIndex, con
         return false;
     }
 
-    const QList<QScreen*> screens = QGuiApplication::screens();
-    QScreen* targetScreen = screens.isEmpty()
-                                ? nullptr
-                                : screens.at(qBound(0, screenIndex, screens.size() - 1));
-    const QString outputStableId = stableOutputId(targetScreen);
+    const QString outputStableId = m_displayModel
+                                       ? m_displayModel->stableIdAt(screenIndex) : QString();
     if (outputStableId.isEmpty()) {
-        qWarning() << "[Render] Cannot determine output stable ID for screen" << screenIndex;
-        if (error) *error = QStringLiteral("无法确定目标显示器标识，无法应用壁纸");
+        qWarning() << "[Render] No broker output for screen" << screenIndex;
+        if (error) *error = QStringLiteral("显示器输出尚未就绪，无法应用壁纸");
         return false;
     }
     qWarning() << "[Render] Output stable ID:" << outputStableId;
@@ -667,18 +666,6 @@ void RendererController::setPowerState(const QString& state, int screenIndex) {
         sendCommand(running, QJsonObject{{QStringLiteral("cmd"), QStringLiteral("power")},
                                          {QStringLiteral("state"), state}});
     });
-}
-
-QString RendererController::stableOutputId(const QScreen* screen) {
-    if (screen == nullptr) return {};
-    const QString manufacturer = screen->manufacturer().trimmed();
-    const QString model = screen->model().trimmed();
-    const QString serial = screen->serialNumber().trimmed();
-    const QString connector = screen->name().trimmed();
-    const QString identity = serial.isEmpty()
-                                 ? QStringList {manufacturer, model, connector}.join('|')
-                                 : QStringList {manufacturer, model, serial}.join('|');
-    return QStringLiteral("kde:") + identity;
 }
 
 void RendererController::setVolume(double volume, int screenIndex) {

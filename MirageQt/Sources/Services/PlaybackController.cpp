@@ -4,9 +4,7 @@
 #include "Services/LinuxSystemMonitor.h"
 #include "Services/MirageController.h"
 #include "Services/PlaylistManager.h"
-
-#include <QGuiApplication>
-#include <QScreen>
+#include "Services/DisplayOutputModel.h"
 
 namespace Mirage {
 
@@ -131,26 +129,18 @@ RenderOptions PlaybackController::renderOptionsFor(const Wallpaper& item) const 
 }
 
 QVector<int> PlaybackController::enabledDisplayScreens() const {
-    const QList<QScreen*> screens = QGuiApplication::screens();
     QVector<int> result;
     result.reserve(m_owner->m_displayModel.rowCount());
-    for (int row = 0; row < m_owner->m_displayModel.rowCount(); ++row) {
-        const QString stableId = m_owner->m_displayModel.stableIdAt(row);
-        for (int screen = 0; screen < screens.size(); ++screen) {
-            if (RendererController::stableOutputId(screens.at(screen)) != stableId) continue;
-            result.append(screen);
-            break;
-        }
-    }
+    for (int row = 0; row < m_owner->m_displayModel.rowCount(); ++row) result.append(row);
     return result;
 }
 
 QVariantList PlaybackController::displays() const {
     QVariantList result;
-    const QList<QScreen*> screens = QGuiApplication::screens();
-    result.reserve(qMax(1, screens.size()));
+    const DisplayOutputModel& model = m_owner->m_displayModel;
+    result.reserve(qMax(1, model.rowCount()));
 
-    if (screens.isEmpty()) {
+    if (model.rowCount() == 0) {
         result.append(QVariantMap{
             {QStringLiteral("index"), 0},
             {QStringLiteral("name"), QStringLiteral("显示器 1")},
@@ -163,20 +153,22 @@ QVariantList PlaybackController::displays() const {
         return result;
     }
 
-    for (int index = 0; index < screens.size(); ++index) {
-        const QScreen* screen = screens.at(index);
-        const QString wallpaperId = m_renderer->wallpaperIdOnScreen(index);
+    for (int row = 0; row < model.rowCount(); ++row) {
+        const QModelIndex index = model.index(row);
+        const QString name = model.data(index, DisplayOutputModel::NameRole).toString();
+        const int width = model.data(index, DisplayOutputModel::LogicalWidthRole).toInt();
+        const int height = model.data(index, DisplayOutputModel::LogicalHeightRole).toInt();
+        const QString wallpaperId = m_renderer->wallpaperIdOnScreen(row);
         const Wallpaper runningWallpaper = m_owner->wallpaper(wallpaperId);
-        const QRect geometry = screen->geometry();
         result.append(QVariantMap{
-            {QStringLiteral("index"), index},
-            {QStringLiteral("stableId"), RendererController::stableOutputId(screen)},
-            {QStringLiteral("name"), screen->name().isEmpty()
-                ? QStringLiteral("显示器 %1").arg(index + 1) : screen->name()},
-            {QStringLiteral("width"), geometry.width()},
-            {QStringLiteral("height"), geometry.height()},
-            {QStringLiteral("primary"), screen == QGuiApplication::primaryScreen()},
-            {QStringLiteral("running"), m_renderer->isRunningOnScreen(index)},
+            {QStringLiteral("index"), row},
+            {QStringLiteral("stableId"), model.stableIdAt(row)},
+            {QStringLiteral("name"), name.isEmpty()
+                ? QStringLiteral("显示器 %1").arg(row + 1) : name},
+            {QStringLiteral("width"), width},
+            {QStringLiteral("height"), height},
+            {QStringLiteral("primary"), row == 0},
+            {QStringLiteral("running"), m_renderer->isRunningOnScreen(row)},
             {QStringLiteral("wallpaperTitle"), runningWallpaper.isValid()
                 ? runningWallpaper.project.title : QString()},
         });
@@ -221,9 +213,7 @@ void PlaybackController::apply(const Wallpaper& item, bool allScreens) {
     if (allScreens) {
         targets = enabledScreens;
     } else if (!enabledScreens.isEmpty()) {
-        const QList<QScreen*> screens = QGuiApplication::screens();
-        const int primaryIndex = screens.indexOf(QGuiApplication::primaryScreen());
-        targets.append(enabledScreens.contains(primaryIndex) ? primaryIndex : enabledScreens.first());
+        targets.append(enabledScreens.contains(0) ? 0 : enabledScreens.first());
     } else {
         error = QStringLiteral("没有启用 Mirage 壁纸的显示器");
     }
@@ -446,19 +436,12 @@ void PlaybackController::recomputeAllPlaybackPolicies() {
     }
 }
 
-// 桌面窗口事实 → 该屏幕的播放动作。stableId 与 RendererController 的
-// stableOutputId() 同源（"kde:" + 厂商|型号|序列号），据此定位屏幕。
+// 桌面窗口事实 → 该屏幕的播放动作。stableId 为 broker 上报的输出标识，
+// 据此定位屏幕。
 void PlaybackController::handleWindowState(const QString& stableId, quint32 flags,
                                            quint32 coveragePercent) {
     if (stableId.isEmpty()) return;
-    int screen = -1;
-    const QList<QScreen*> screens = QGuiApplication::screens();
-    for (int index = 0; index < screens.size(); ++index) {
-        if (RendererController::stableOutputId(screens.at(index)) == stableId) {
-            screen = index;
-            break;
-        }
-    }
+    const int screen = m_owner->m_displayModel.indexForStableId(stableId);
     if (screen < 0) return;
 
     m_lastWindowStates.insert(screen, WindowStateSnapshot{flags, coveragePercent});
@@ -629,17 +612,9 @@ bool PlaybackController::applySettings(const QVariantMap& values) {
 }
 
 void PlaybackController::restoreStartupPlayback() {
-    const QList<QScreen*> screens = QGuiApplication::screens();
-    const QVector<int> enabledScreens = enabledDisplayScreens();
     const QHash<QString, QString> lastApplied = m_playlist->lastAppliedIDs();
     for (auto it = lastApplied.constBegin(); it != lastApplied.constEnd(); ++it) {
-        int screen = -1;
-        for (const int index : enabledScreens) {
-            if (RendererController::stableOutputId(screens.at(index)) == it.key()) {
-                screen = index;
-                break;
-            }
-        }
+        const int screen = m_owner->m_displayModel.indexForStableId(it.key());
         // 屏幕可能已被移除；稳定 ID 不匹配时不把壁纸错误恢复到另一块屏。
         if (screen < 0) continue;
 

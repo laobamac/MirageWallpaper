@@ -352,13 +352,13 @@ private:
     SteamServiceManager m_steamService;
     SteamWebAPI m_steamAPI;
     WorkshopViewModel m_workshop;
+    DisplayOutputModel m_displayModel;
     RendererController m_renderer;
     WallpaperRuntimeStore m_runtimeStore;
     PlaylistManager m_playlist;
     TrustedWallpaperService m_trusted;
     SteamSetupViewModel m_steamSetup;
     PlaybackController m_playback;
-    DisplayOutputModel m_displayModel;
     QProcess m_bakeProcess;
     QQueue<QString> m_bakeQueue;
     QVariantList m_bakeTasks;

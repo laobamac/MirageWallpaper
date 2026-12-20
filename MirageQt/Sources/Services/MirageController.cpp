@@ -81,13 +81,13 @@ MirageController::MirageController(QObject* parent)
     , m_steamService(this)
     , m_steamAPI(&m_settings, this)
     , m_workshop(&m_steamAPI, &m_steamService, &m_library, this)
-    , m_renderer(&m_settings, this)
+    , m_displayModel(this)
+    , m_renderer(&m_settings, &m_displayModel, this)
     , m_runtimeStore(this)
-    , m_playlist(&m_library, &m_renderer, this)
+    , m_playlist(&m_library, &m_renderer, &m_displayModel, this)
     , m_trusted(this)
     , m_steamSetup(&m_steamService, this)
-    , m_playback(&m_settings, &m_renderer, &m_runtimeStore, &m_playlist, this)
-    , m_displayModel(this) {
+    , m_playback(&m_settings, &m_renderer, &m_runtimeStore, &m_playlist, this) {
     m_firstLaunch = QSettings().value(QStringLiteral("IsFirstLaunch"), true).toBool();
     m_renderer.setWallpaperTrustChecker([this](const Wallpaper& item) {
         return m_trusted.isTrusted(item.id());
@@ -421,7 +421,7 @@ int MirageController::playlistScreen() const {
 }
 
 int MirageController::screenCount() const {
-    return qMax(1, QGuiApplication::screens().size());
+    return qMax(1, m_displayModel.rowCount());
 }
 
 QVariantList MirageController::displays() const {
@@ -607,35 +607,23 @@ void MirageController::stopScreen(int screen) {
 }
 
 void MirageController::applySelectedToDisplay(const QString& displayId) {
-    const QList<QScreen*> screens = QGuiApplication::screens();
-    for (int index = 0; index < screens.size(); ++index) {
-        if (RendererController::stableOutputId(screens.at(index)) == displayId) {
-            m_playback.applySelectedToScreen(index);
-            return;
-        }
-    }
+    const int row = m_displayModel.indexForStableId(displayId);
+    if (row < 0) return;
+    m_playback.applySelectedToScreen(row);
 }
 
 void MirageController::applyWallpaperToDisplay(const QString& wallpaperId,
                                                const QString& displayId) {
-    const QList<QScreen*> screens = QGuiApplication::screens();
-    for (int index = 0; index < screens.size(); ++index) {
-        if (RendererController::stableOutputId(screens.at(index)) == displayId) {
-            selectWallpaper(wallpaperId);
-            m_playback.applySelectedToScreen(index);
-            return;
-        }
-    }
+    const int row = m_displayModel.indexForStableId(displayId);
+    if (row < 0) return;
+    selectWallpaper(wallpaperId);
+    m_playback.applySelectedToScreen(row);
 }
 
 void MirageController::removeWallpaperFromDisplay(const QString& displayId) {
-    const QList<QScreen*> screens = QGuiApplication::screens();
-    for (int index = 0; index < screens.size(); ++index) {
-        if (RendererController::stableOutputId(screens.at(index)) == displayId) {
-            m_playback.stopScreen(index);
-            return;
-        }
-    }
+    const int row = m_displayModel.indexForStableId(displayId);
+    if (row < 0) return;
+    m_playback.stopScreen(row);
 }
 
 void MirageController::beginWallpaperAssignment(const QString& displayId) {
@@ -946,18 +934,13 @@ void MirageController::handleOutputRemoved(const QString& stableId) {
 }
 
 void MirageController::refreshDisplayStates() {
-    const QList<QScreen*> screens = QGuiApplication::screens();
     for (int row = 0; row < m_displayModel.rowCount(); ++row) {
         const QString stableId = m_displayModel.stableIdAt(row);
-        for (int screen = 0; screen < screens.size(); ++screen) {
-            if (RendererController::stableOutputId(screens.at(screen)) != stableId) continue;
-            const Wallpaper current = m_playlist.currentWallpaper(screen);
-            const bool running = m_renderer.isRunningOnScreen(screen);
-            m_displayModel.setWallpaperState(stableId, running, running,
-                                              current.id(), current.project.title,
-                                              current.isValid() ? QUrl::fromLocalFile(current.previewPath()) : QUrl());
-            break;
-        }
+        const Wallpaper current = m_playlist.currentWallpaper(row);
+        const bool running = m_renderer.isRunningOnScreen(row);
+        m_displayModel.setWallpaperState(stableId, running, running,
+                                          current.id(), current.project.title,
+                                          current.isValid() ? QUrl::fromLocalFile(current.previewPath()) : QUrl());
     }
 }
 
