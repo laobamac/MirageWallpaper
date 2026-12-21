@@ -10,15 +10,16 @@
 <h1 align="center">Mirage</h1>
 
 <p align="center">
-  English · <a href="README.md">简体中文</a>
+  Play, customize, and share Wallpaper Engine scene, web, and video wallpapers on macOS.
 </p>
 
 <p align="center">
-  A native macOS live-wallpaper manager and a compatible runtime for Wallpaper Engine content.
-</p>
-
-<p align="center">
-<a href="https://trendshift.io/repositories/119636?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-119636" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/119636/daily?language=C%2B%2B" alt="laobamac%2FMirageWallpaper | Trendshift" width="250" height="55"/></a>
+  <strong><a href="https://github.com/laobamac/MirageWallpaper/releases/latest">Download for Mac</a></strong> ·
+  <a href="#highlights">Highlights</a> ·
+  <a href="#build-from-source">Build from Source</a> ·
+  <a href="#support-mirage">Support</a> ·
+  <a href="#development-team">Team</a> ·
+  <a href="README.md">简体中文</a>
 </p>
 
 <p align="center">
@@ -30,16 +31,38 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
 </p>
 
-<p align="center">
-  <a href="#development-team">Development Team</a>
-</p>
+## Highlights
 
-> [!IMPORTANT]
-> **Mirage is still in an early stage.** If you encounter a problem, please file a detailed [GitHub Issue](https://github.com/laobamac/MirageWallpaper/issues/new/choose) with your macOS/App version, reproduction steps, expected and actual results, and relevant logs. You can also join the QQ feedback group: **2160040437**.
+Mirage is built with SwiftUI and AppKit. Import local wallpapers or browse the Steam Workshop directly. Choose the `arm64` download for Apple Silicon or `x86_64` for Intel Macs.
 
-Mirage uses SwiftUI and AppKit for wallpaper browsing, management, and macOS integration. Three independent renderer processes play scene, web, and video wallpapers. It can discover local Wallpaper Engine-style wallpaper packages, browse the Steam Workshop, sign in to Steam, and download supported Workshop items.
+| Feature | What you can do |
+| --- | --- |
+| **Library** | Import a folder containing `project.json` or an `.mp4`, `.mov`, or `.m4v` video. Search, sort, save favorites, and filter by type, source, tags, and content rating. |
+| **Workshop** | Browse trending, new, popular, and top-rated works. Manage subscriptions and presets. Press and hold, then drag in Workshop or Subscribed to select items for a batch download. |
+| **Image adjustments** | Set brightness, contrast, and saturation per wallpaper and display. Adjust volume, playback speed, fit, position, and the creator’s custom properties. |
+| **Multiple displays** | Schedule playlists by time, weekday, login, or video end. Set playback rules for full-screen apps, other audio, display sleep, and battery power. |
+| **Screen saver and lock screen** | The standalone screen saver and both experimental lock-screen schemes support scenes, videos, and trusted web wallpapers. Each can follow a chosen display. Scheme A requires macOS 26 or later and Scheme B requires macOS 14.2 or later. |
+| **Editing and baking** | Edit and preview projects in Mirage Editor, or select multiple installed wallpapers and bake them into videos with shared settings. |
 
-> Mirage is actively developed. Compatibility with Wallpaper Engine scene content is still improving, and complex works may differ in effects, scripts, or materials.
+### Transfer wallpapers between devices
+
+In Mobile, choose the app on the receiving device. Once paired, send one or more wallpapers from Installed.
+
+- **Mirage Sync** exchanges original scene, web, and video wallpapers with another Mac or an Android device running [Mirage Mobile](https://github.com/dawalishi821/MirageMobile/) on the same local network. Pair with a PIN or QR code, verify transferred files, and resume interrupted transfers.
+- **Official App (MPKG)** sends video and scene wallpapers to Wallpaper Engine on Android or exports them as `.mpkg` files. Keep scenes dynamic or prerender them as videos.
+
+> [!NOTE]
+> Mirage is in early development. Complex scenes may differ in effects, scripts, or materials. Please include your macOS and Mirage versions, steps to reproduce, expected and actual results, and relevant logs when [filing an issue](https://github.com/laobamac/MirageWallpaper/issues/new/choose). You can also join the **QQ feedback group 2160040437**.
+
+<details>
+<summary>More playback and desktop options</summary>
+
+- Launch at login and control playback from the menu bar. Notch Optimization turns the notch area black on the static desktop image only.
+- Playlists support timed rotation, ordered or random playback, and transitions. Rules can continue, mute, pause, or stop playback. Clicking the wallpaper to reveal the desktop can resume playback automatically.
+- Web wallpapers require trust confirmation before first use and can respond to mouse events. Web animations and videos play silently in the screen saver and on the lock screen.
+- The screen saver and dynamic lock screen can follow desktop changes and playlists independently. Both default to the main display. The standalone screen saver retains presets and custom properties and runs even after you quit Mirage.
+
+</details>
 
 ## Support Mirage
 
@@ -57,26 +80,9 @@ International users may also support via USDT:
 
 Please independently verify the network, address, and amount before transferring.
 
-## Highlights
-
-- Supports `scene`, `web`, and `video` live wallpapers.
-- Browses installed wallpapers with search, sorting, type/source/tag/content-rating filters, and favorites.
-- Imports directories containing `project.json`, or turns `.mp4`, `.mov`, and `.m4v` files into local wallpaper packages.
-- Browses Workshop trending, recent, popular, top-rated, and tag-based content.
-- Detects and downloads Workshop presets; asks before downloading a required base wallpaper.
-- Includes an embedded Steam service based on [SteamKit2 3.4.0](https://github.com/SteamRE/SteamKit), with QR, password, and Steam Guard sign-in. Refresh tokens are stored in macOS Keychain.
-- Calls SteamKit2 manifest and CDN APIs directly for Workshop downloads. The implementation follows proven design patterns from [DepotDownloader](https://github.com/SteamRE/DepotDownloader) without bundling or launching its executable.
-- Reuses one persistent Steam session instead of starting and signing in again for every download.
-- Downloads up to three Workshop items concurrently with live CDN byte counts, speed, progress, and estimated time remaining. Each task can be canceled independently.
-- Plays downloaded works directly and exposes volume, playback rate, fill mode, position, and wallpaper-provided properties.
-- Per-display playlists can rotate wallpapers by timer, logon, time of day, day of week, or video end, with sorted/random order and transitions.
-- Supports multi-display coverage, menu-bar controls, login launch, the subscribed-items tab, and restoring a desktop placeholder image.
-- Installs Mirage's standalone dynamic screen saver, which independently plays video and scene wallpapers while retaining the selected preset and custom properties.
-- Offers two experimental dynamic lock-screen schemes. Scheme A requires macOS 26+, and Scheme B requires macOS 14.2+. Both support video, scene, and trusted web wallpapers. Web wallpapers render live and stay muted on the lock screen.
-- Optionally follows desktop wallpaper selections and playlist changes for the screen saver and dynamic lock screen independently, using the system main display by default or a selected source display.
-- Lets you continue, mute, pause, or stop playback when another app is fullscreen, another app plays audio, the display sleeps, or the Mac is on battery.
-- Restores playback after macOS "click wallpaper to reveal desktop" interaction.
-- Shows a security confirmation before first running a web wallpaper and supports Wallpaper Engine user properties and mouse events.
+<p align="center">
+  <a href="https://trendshift.io/repositories/119636?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-119636" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/119636/daily?language=C%2B%2B" alt="laobamac%2FMirageWallpaper | Trendshift" width="250" height="55"/></a>
+</p>
 
 ## Rendering Architecture
 
@@ -92,7 +98,7 @@ Renderers run as separate processes. Mirage sends line-delimited JSON control me
 
 ## Steam Workshop
 
-Mirage uses two independent Steam integrations:
+Mirage supports QR code, password, and Steam Guard sign-in. Refresh tokens are stored in macOS Keychain. Browsing and sign-in use separate services.
 
 | Purpose | Service | API key required? |
 | --- | --- | --- |
@@ -109,7 +115,7 @@ Mirage writes downloaded content to its own directory instead of reusing the sys
 ~/Library/Application Support/Mirage/Workshop/content/431960
 ```
 
-After sign-in, the Steam session remains active while Mirage runs. Mirage resolves items concurrently through the shared session and uses bounded CDN chunk concurrency to serve up to three items fairly. Canceling one task does not interrupt other downloads.
+After sign-in, the Steam session remains active while Mirage runs. Mirage resolves items concurrently through the shared session and uses bounded CDN chunk concurrency to serve up to three items fairly. Each download shows progress, speed, and remaining time. Canceling one task does not interrupt the others.
 
 Mirage directly depends on SteamKit2 to communicate with Valve services. Its overall approach to manifest resolution, CDN server selection, chunk transfer, validation, and resumable reuse is informed by DepotDownloader. Mirage uses its own embedded service and task scheduler; it does not include the DepotDownloader command-line application or launch an external downloader.
 
@@ -149,6 +155,7 @@ Mirage resolves the declared entry point and supports some non-standard director
 
 - Intel (`x86_64`) or Apple Silicon (`arm64`) Mac
 - macOS 14.2 or later
+- Optional Mirage Editor requires a Steam account with a permanent Wallpaper Engine license. Apple Silicon Macs also require macOS 26.5 or later.
 - Full Xcode installation
 - Homebrew
 - CMake 4.3.1 or later
@@ -208,11 +215,7 @@ Without a built-in key, the App still builds normally; set a key in Settings aft
 
 ## GitHub Actions Packaging
 
-[Build macOS App](.github/workflows/build-macos.yml) uses `macos-15-intel` and `macos-15` to build all three renderers and Mirage for x86_64 and arm64 when:
-
-- changes are pushed to `main`;
-- a tag beginning with `v` is pushed; or
-- the workflow is run manually from the Actions page.
+The [macOS release workflow](.github/workflows/build-macos.yml) builds for Intel on `macos-15-intel` and Apple Silicon on `macos-26`. A `v*` tag builds a stable release. Regular code pushes to `main` build a preview. You can also start a manual build in Actions. Documentation and website-only changes skip the app build, as do version commits on `main` beginning with `chore(release): bump version`.
 
 Before the first run, add these Repository Secrets in **Settings → Secrets and variables → Actions**:
 
@@ -246,12 +249,12 @@ The private repository must contain `Service`, `Tests/Tests.csproj`, `Tests/Prog
 
 Leaving all three settings unset builds the standard edition. Partial configuration or a private build failure fails the job rather than silently omitting the feature. After updating the component, update `MIRAGE_DIRECT_WORKSHOP_REF` and run the Action manually or trigger the next main repository build. Changes to the private repository alone do not trigger the main workflow.
 
-The workflow writes the full Git commit and an incrementing build number from `git rev-list --count` into the App. No manual version bump is required. Only a build with a greater build number is installed, preventing a newer development build from being downgraded to an older release.
+The workflow writes the Git commit and the build number from `git rev-list --count` into the app. Sparkle only installs builds with a higher build number.
 
-- Pushing a `v*` tag creates a normal GitHub Release and stable update feed.
-- Pushing to `main` replaces the rolling `prerelease` GitHub Release and beta update feed.
-- The App checks and downloads stable updates automatically by default. Turning off automatic updates in **Settings → Software Update** stops background checking/downloading but keeps manual checks available. Enabling prerelease updates also checks the beta channel.
-- Each architecture uses an independent appcast. Update archives, appcasts, and release notes are signed with Sparkle Ed25519.
+- Stable releases use `.github/release-notes/<tag>.md` for both GitHub and Sparkle. GitHub shows Chinese first with an expandable English section. The app displays both languages inline.
+- Preview builds update the rolling `prerelease` and Sparkle’s beta channel. Enable prerelease updates in **Settings → Software Update** to receive them.
+- Mirage checks for stable releases automatically by default and asks before downloading and installing. Manual checks remain available when automatic checks are off.
+- Each architecture has its own appcast. Sparkle signatures cover the update archive and the appcast with its embedded notes.
 
 On the next launch after updating, Mirage also checks any installed `MirageScreenSaver.saver`. It atomically replaces the installed component and restarts relevant screen-saver services only when its build number is older than the App's bundled component.
 

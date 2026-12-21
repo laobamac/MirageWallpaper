@@ -10,15 +10,16 @@
 <h1 align="center">Mirage</h1>
 
 <p align="center">
-  <a href="README_EN.md">English</a> · 简体中文
+  在 macOS 上播放、定制与分享 Wallpaper Engine 的场景、网页和视频壁纸。
 </p>
 
 <p align="center">
-  面向 macOS 的原生动态壁纸管理器与 Wallpaper Engine 兼容运行时。
-</p>
-
-<p align="center">
-<a href="https://trendshift.io/repositories/119636?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-119636" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/119636/daily?language=C%2B%2B" alt="laobamac%2FMirageWallpaper | Trendshift" width="250" height="55"/></a>
+  <strong><a href="https://github.com/laobamac/MirageWallpaper/releases/latest">下载正式版</a></strong> ·
+  <a href="#主要功能">主要功能</a> ·
+  <a href="#从源码构建">从源码构建</a> ·
+  <a href="#支持-mirage">支持项目</a> ·
+  <a href="#开发团队">开发团队</a> ·
+  <a href="README_EN.md">English</a>
 </p>
 
 <p align="center">
@@ -30,16 +31,38 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
 </p>
 
-<p align="center">
-  <a href="#开发团队">开发团队</a>
-</p>
+## 主要功能
 
-> [!IMPORTANT]
-> **Mirage 当前仍处于早期阶段。** 如果遇到问题，请认真撰写 [GitHub Issue](https://github.com/laobamac/MirageWallpaper/issues/new/choose)，说明系统与 App 版本、复现步骤、预期结果、实际现象和相关日志；也可以加入 **QQ 交流群 2160040437** 反馈。
+Mirage 使用 SwiftUI 和 AppKit 构建，支持从本地导入壁纸，也可以直接浏览 Steam 创意工坊。下载时，Apple Silicon Mac 请选择 `arm64`，Intel Mac 请选择 `x86_64`。
 
-Mirage 使用 SwiftUI 与 AppKit 提供壁纸浏览、管理和系统集成，并通过三个独立渲染进程播放场景、网页和视频壁纸。应用可以读取本地 Wallpaper Engine 风格的壁纸包，也可以直接浏览 Steam 创意工坊、登录 Steam 并下载壁纸。
+| 功能 | 使用方式 |
+| --- | --- |
+| **壁纸库** | 导入含 `project.json` 的目录或 `.mp4`、`.mov`、`.m4v` 视频。按类型、来源、标签和内容分级筛选，支持搜索、排序与收藏。 |
+| **创意工坊** | 浏览趋势、最新、热门和高评分作品，管理订阅与预设。在工坊或「已订阅」中长按并拖动可多选，再批量下载。 |
+| **画面调节** | 按显示器和壁纸分别调节亮度、对比度和饱和度。还可设置音量、速度、填充方式、位置和作品自带的属性。 |
+| **多屏播放** | 为不同显示器安排播放列表，按时间、星期、登录或视频结束切换。可针对全屏应用、其他音频、屏幕休眠和电池供电设置播放规则。 |
+| **屏保与锁屏** | 独立屏保与两套实验性动态锁屏均支持场景、视频和已信任的网页壁纸，可分别跟随指定显示器。方案 A 需要 macOS 26 或更高版本，方案 B 需要 macOS 14.2 或更高版本。 |
+| **编辑与烘焙** | 用 Mirage Editor 编辑并预览工程，或在「已安装」中多选壁纸，按统一参数批量烘焙为视频。 |
 
-> Mirage 正在持续开发，Wallpaper Engine 场景格式的兼容性仍在完善。复杂作品可能存在特效、脚本或材质表现差异。
+### 在设备间传送壁纸
+
+在「移动端」中选择接收端使用的应用，完成配对后即可从「已安装」单张或批量发送。
+
+- **Mirage 互传**　在局域网内与另一台 Mac 或安装了 [Mirage Mobile](https://github.com/dawalishi821/MirageMobile/) 的 Android 设备双向传送原版场景、网页和视频壁纸。支持 PIN 或二维码配对、传输校验与断点续传。
+- **官方 App (MPKG)**　向 Wallpaper Engine Android 发送视频和场景壁纸，也可导出 `.mpkg` 文件。场景可保留动态效果或预渲染为视频。
+
+> [!NOTE]
+> Mirage 仍处于早期开发阶段，复杂场景的特效、脚本和材质可能存在差异。遇到问题时，请在 [GitHub Issues](https://github.com/laobamac/MirageWallpaper/issues/new/choose) 提供系统与应用版本、复现步骤、预期与实际结果及相关日志，也可以加入 **QQ 交流群 2160040437**。
+
+<details>
+<summary>更多播放与桌面选项</summary>
+
+- 支持登录启动和菜单栏控制。可开启「刘海屏优化」，只将静态桌面图顶部的刘海区域设为黑色。
+- 播放列表可按顺序或随机切换，支持定时轮换与过渡效果。播放规则可选择继续、静音、暂停或停止。点按墙纸显示桌面时可自动恢复播放。
+- 网页壁纸首次运行前需确认信任，可响应鼠标事件。屏保与动态锁屏中的网页动画和视频静音播放。
+- 屏保和动态锁屏可分别跟随桌面与播放列表，默认跟随系统主显示器。独立屏保保留当前预设和自定义属性，退出 Mirage 后仍可运行。
+
+</details>
 
 ## 支持 Mirage
 
@@ -57,26 +80,9 @@ Mirage 会继续免费开放开发。如果它为你的桌面带来了价值，�
 
 转账前请自行确认网络、地址和金额。
 
-## 主要功能
-
-- 支持 `scene`、`web`、`video` 三类动态壁纸。
-- 浏览已安装壁纸，支持搜索、排序、类型/来源/标签/内容分级筛选和收藏。
-- 直接导入包含 `project.json` 的目录，或把 `.mp4`、`.mov`、`.m4v` 视频转换为本地壁纸包。
-- 浏览 Steam 创意工坊的趋势、最新、热门、评分和标签分类内容。
-- 识别并下载创意工坊预设；缺少基础壁纸时会先征求同意再加入下载队列，依赖已安装时可直接应用。
-- 内置基于 [SteamKit2 3.4.0](https://github.com/SteamRE/SteamKit) 的 Steam 服务，支持二维码、密码和 Steam Guard 登录，刷新令牌保存在 macOS 钥匙串。
-- 创意工坊下载器直接调用 SteamKit2 的清单与 CDN API，实现参考 [DepotDownloader](https://github.com/SteamRE/DepotDownloader) 的成熟下载流程，但不捆绑或启动 DepotDownloader 可执行程序。
-- 复用一个长驻 Steam 会话，避免每次下载前重复启动和登录。
-- 最多同时下载三个创意工坊作品，实时显示 CDN 接收字节、下载速度、进度和预计剩余时间；每个任务可独立取消。
-- 已下载作品可直接播放，并打开音量、速度、填充模式、画面位置及作品自定义属性侧栏。
-- 支持按显示器保存播放列表，可按计时器、登录、当日时间、星期或视频结束自动切换，并提供有序/随机顺序和过渡效果。
-- 支持多显示器覆盖、菜单栏控制、登录启动、已订阅作品页和桌面占位图恢复。
-- 可安装 Mirage 自带的动态屏保，独立播放视频、场景和网页壁纸，并保留当前预设与自定义属性。
-- 设置中提供两套实验性动态锁屏方案。方案 A 需要 macOS 26+，方案 B 需要 macOS 14.2+。两者均支持视频、场景和已信任的网页壁纸，网页在锁屏上实时静音播放。
-- 可分别开启屏保、动态锁屏跟随桌面壁纸与播放列表切换，默认跟随系统主显示器，多显示器时可指定来源。
-- 可在全屏应用、其他应用播放音频、屏幕休眠或电池供电时选择继续、静音、暂停或停止。
-- 使用 macOS“点按墙纸以显示桌面”时会自动恢复播放。
-- 网页壁纸首次运行前显示安全确认，并支持 Wallpaper Engine 用户属性与鼠标事件。
+<p align="center">
+  <a href="https://trendshift.io/repositories/119636?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-119636" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/119636/daily?language=C%2B%2B" alt="laobamac%2FMirageWallpaper | Trendshift" width="250" height="55"/></a>
+</p>
 
 ## 渲染架构
 
@@ -92,7 +98,7 @@ Mirage 会继续免费开放开发。如果它为你的桌面带来了价值，�
 
 ## Steam 创意工坊
 
-Mirage 对 Steam 的两类访问彼此独立：
+Mirage 支持二维码、密码和 Steam Guard 登录，刷新令牌保存在 macOS 钥匙串中。浏览与登录使用不同的服务。
 
 | 用途 | 服务 | 是否需要 API Key |
 | --- | --- | --- |
@@ -109,7 +115,7 @@ Mirage 将下载内容写入自己的目录，不复用系统 Steam 客户端的
 ~/Library/Application Support/Mirage/Workshop/content/431960
 ```
 
-登录成功后，Steam 会话会在 Mirage 运行期间持续保持。Mirage 使用共享会话并行解析作品，并通过受限的 CDN 分块并发公平地服务最多三个作品；取消一个任务不会中断其他下载。
+登录成功后，Steam 会话会在 Mirage 运行期间持续保持。Mirage 使用共享会话并行解析作品，并通过受限的 CDN 分块并发公平地服务最多三个作品；可查看每项下载的进度、速度与预计剩余时间，取消单个任务不会中断其他下载。
 
 Mirage 直接依赖 SteamKit2 与 Valve 服务通信。清单解析、CDN 服务器选择、分块下载、校验和断点复用的整体设计参考了 DepotDownloader；Mirage 使用自己的应用内服务和任务调度，不包含 DepotDownloader 命令行程序，也不会启动外部下载器。
 
@@ -149,6 +155,7 @@ Mirage 会解析作品声明的入口文件，并对部分非标准目录布局�
 
 - Intel Mac（`x86_64`）或 Apple Silicon Mac（`arm64`）
 - macOS 14.2 或更高版本
+- 可选的 Mirage Editor 需要持有 Wallpaper Engine 永久自有许可证的 Steam 账号，Apple Silicon Mac 另需 macOS 26.5 或更高版本
 - 完整版 Xcode
 - Homebrew
 - CMake 4.3.1 或更高版本
@@ -208,11 +215,7 @@ MIRAGE_STEAM_WEB_API_KEY='YOUR_32_CHARACTER_STEAM_WEB_API_KEY' \
 
 ## GitHub Actions 自动打包
 
-[Build macOS App](.github/workflows/build-macos.yml) 会在以下情况使用 `macos-15-intel` 和 `macos-15` 自动构建三个渲染器和 Mirage（x86_64 和 arm64）：
-
-- 推送到 `main`；
-- 推送名称以 `v` 开头的标签；
-- 在 Actions 页面手动运行。
+[macOS 发布工作流](.github/workflows/build-macos.yml) 在 `macos-15-intel` 和 `macos-26` 上分别构建 Intel 和 Apple Silicon 版本。推送 `v*` 标签会构建正式版，普通代码推送到 `main` 会构建预览版，也可在 Actions 中手动构建。仅修改文档或网站时跳过应用构建。以 `chore(release): bump version` 开头的版本提交在 `main` 上跳过编译。
 
 首次运行前，在仓库的 **Settings → Secrets and variables → Actions** 中添加 Repository Secret：
 
@@ -246,12 +249,12 @@ gh secret set MIRAGE_STEAM_WEB_API_KEY < .secrets/steam_web_api_key
 
 三项全部未配置时构建普通版本；配置不完整或私有组件构建失败时整个任务失败，避免悄悄发布缺少功能的版本。更新组件后修改 `MIRAGE_DIRECT_WORKSHOP_REF`，再手动运行 Action 或触发下一次主仓库构建。只更新私有仓库不会自动触发主仓库。
 
-Workflow 为每次构建自动将完整 Git commit 与 `git rev-list --count` 生成的递增构建号写入 App，因此不需要手动更新版本号。只有构建号更高的 commit 才会被安装，避免把较新的开发构建降级为较旧 Release。
+工作流将 Git 提交和 `git rev-list --count` 生成的构建号写入应用。Sparkle 只安装构建号更高的版本。
 
-- 推送 `v*` 标签会创建正式 GitHub Release，并写入稳定更新源；
-- 推送 `main` 会替换滚动的 `prerelease` GitHub Release，并写入 beta 更新源；
-- App 默认自动检查并下载正式版；在“设置 → 软件更新”关闭自动更新后不再后台检查或下载，但仍可手动检查；开启“接收测试版更新”后，Sparkle 会同时检查 beta channel；
-- 两个架构各自使用独立 appcast，更新包、appcast 和更新说明均经 Sparkle Ed25519 签名。
+- 正式版使用 `.github/release-notes/<标签>.md` 生成 GitHub Release 和 Sparkle 更新说明。GitHub 默认显示中文，可展开英文。应用内直接显示两种语言。
+- 预览版更新滚动发布的 `prerelease` 和 Sparkle 的 beta 频道。用户可在「设置 → 软件更新」中开启「接收测试版更新」。
+- Mirage 默认自动检查正式版，经用户确认后下载和安装。关闭自动检查后仍可手动检查。
+- 两种架构各自使用独立的 appcast。Sparkle 签名覆盖更新包和包含更新说明的 appcast。
 
 App 更新后的下一次启动会同时检查已经安装到 `~/Library/Screen Savers` 的 Mirage 屏保组件；仅当其构建号落后于 App 内置组件时才会原子替换并重启相关系统屏保服务。
 
