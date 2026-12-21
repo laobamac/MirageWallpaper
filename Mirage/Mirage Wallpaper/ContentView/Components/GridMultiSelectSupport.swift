@@ -21,6 +21,7 @@ final class GridMultiSelectController {
     private var dragSelectBaselineIDs: Set<String> = []
     private var dragSelectTargetChecked = true
     private var dragSelectAnchorIndex: Int?
+    private var dragSelectColumnCount: Int?
 
     var selectedCount: Int {
         selectedIDs.count
@@ -41,9 +42,7 @@ final class GridMultiSelectController {
         isActive = false
         selectedIDs.removeAll()
         lastAnchorID = nil
-        isDragSelecting = false
-        dragSelectBaselineIDs.removeAll()
-        dragSelectAnchorIndex = nil
+        resetDragSelectState()
     }
 
     func toggle(_ id: String, orderedIDs: [String], modifiers: NSEvent.ModifierFlags = []) {
@@ -93,36 +92,60 @@ final class GridMultiSelectController {
         }
     }
 
-    func beginDragSelect(anchorIndex: Int, orderedIDs: [String], toggleAnchor: Bool) {
+    func beginDragSelect(
+        anchorIndex: Int,
+        orderedIDs: [String],
+        toggleAnchor: Bool,
+        columnCount: Int? = nil
+    ) {
         guard anchorIndex >= 0, anchorIndex < orderedIDs.count else { return }
         isActive = true
         isDragSelecting = true
         dragSelectAnchorIndex = anchorIndex
+        dragSelectColumnCount = columnCount.flatMap { $0 > 0 ? $0 : nil }
         dragSelectBaselineIDs = selectedIDs
         let anchorID = orderedIDs[anchorIndex]
         lastAnchorID = anchorID
         if toggleAnchor {
             dragSelectTargetChecked = !selectedIDs.contains(anchorID)
-            applyDragSelectRange(anchorIndex: anchorIndex, currentIndex: anchorIndex, orderedIDs: orderedIDs)
+            applyDragSelectRange(
+                anchorIndex: anchorIndex,
+                currentIndex: anchorIndex,
+                orderedIDs: orderedIDs,
+                columnCount: dragSelectColumnCount
+            )
         } else {
             dragSelectTargetChecked = selectedIDs.contains(anchorID)
         }
     }
 
-    func updateDragSelect(currentIndex: Int, orderedIDs: [String]) {
+    func updateDragSelect(currentIndex: Int, orderedIDs: [String], columnCount: Int? = nil) {
         guard isDragSelecting,
               let anchorIndex = dragSelectAnchorIndex,
               !orderedIDs.isEmpty else { return }
-        applyDragSelectRange(anchorIndex: anchorIndex, currentIndex: currentIndex, orderedIDs: orderedIDs)
+        if let columnCount, columnCount > 0 {
+            dragSelectColumnCount = max(dragSelectColumnCount ?? 0, columnCount)
+        }
+        applyDragSelectRange(
+            anchorIndex: anchorIndex,
+            currentIndex: currentIndex,
+            orderedIDs: orderedIDs,
+            columnCount: dragSelectColumnCount
+        )
     }
 
     func finishDragSelect() {
-        isDragSelecting = false
-        dragSelectBaselineIDs.removeAll()
-        dragSelectAnchorIndex = nil
+        resetDragSelectState()
         if isActive && selectedIDs.isEmpty {
             exit()
         }
+    }
+
+    private func resetDragSelectState() {
+        isDragSelecting = false
+        dragSelectBaselineIDs.removeAll()
+        dragSelectAnchorIndex = nil
+        dragSelectColumnCount = nil
     }
 
     func reconcile(validIDs: [String]) {
@@ -137,19 +160,38 @@ final class GridMultiSelectController {
         }
     }
 
-    private func applyDragSelectRange(anchorIndex: Int, currentIndex: Int, orderedIDs: [String]) {
-        let clampedCurrent = max(0, min(orderedIDs.count - 1, currentIndex))
-        let lo = max(0, min(anchorIndex, clampedCurrent))
-        let hi = min(orderedIDs.count - 1, max(anchorIndex, clampedCurrent))
+    private func applyDragSelectRange(
+        anchorIndex: Int,
+        currentIndex: Int,
+        orderedIDs: [String],
+        columnCount: Int?
+    ) {
+        let maxIndex = orderedIDs.count - 1
+        let clampedAnchor = max(0, min(maxIndex, anchorIndex))
+        let clampedCurrent = max(0, min(maxIndex, currentIndex))
+        let columns = max(1, columnCount ?? 1)
+        let anchorRow = clampedAnchor / columns
+        let anchorCol = clampedAnchor % columns
+        let currentRow = clampedCurrent / columns
+        let currentCol = clampedCurrent % columns
+        let rowRange = min(anchorRow, currentRow)...max(anchorRow, currentRow)
+        let colRange = min(anchorCol, currentCol)...max(anchorCol, currentCol)
         var next = dragSelectBaselineIDs
-        for idx in lo...hi {
-            let id = orderedIDs[idx]
-            if dragSelectTargetChecked {
-                next.insert(id)
-            } else {
-                next.remove(id)
+
+        for row in rowRange {
+            let rowStart = row * columns
+            for col in colRange {
+                let idx = rowStart + col
+                guard idx <= maxIndex else { continue }
+                let id = orderedIDs[idx]
+                if dragSelectTargetChecked {
+                    next.insert(id)
+                } else {
+                    next.remove(id)
+                }
             }
         }
+
         if next != selectedIDs {
             selectedIDs = next
         }
@@ -180,6 +222,23 @@ final class GridFrameTracker {
         if frames.count > validIDs.count + 32 {
             frames = frames.filter { validIDs.contains($0.key) }
         }
+    }
+
+    func columnCount(orderedIDs: [String]) -> Int? {
+        var rows: [(midY: CGFloat, height: CGFloat, count: Int)] = []
+        for id in orderedIDs {
+            guard let rect = frames[id] else { continue }
+            let rowIndex = rows.firstIndex {
+                abs($0.midY - rect.midY) < min($0.height, rect.height) * 0.5
+            }
+            if let rowIndex {
+                rows[rowIndex].count += 1
+            } else {
+                rows.append((midY: rect.midY, height: rect.height, count: 1))
+            }
+        }
+        // Use the widest visible row so a trailing partial row does not reduce the column count.
+        return rows.map(\.count).max()
     }
 
     func hitTestExact(point: CGPoint, orderedIDs: [String]) -> Int? {
@@ -467,21 +526,42 @@ struct GridDragSelectAnchor: NSViewRepresentable {
                 if distance >= Self.armedDragThreshold, let anchorIndex = downItemIndex {
                     armedDragSelectAfterLongPress = false
                     didStartDragSelect = true
-                    controller.beginDragSelect(anchorIndex: anchorIndex, orderedIDs: orderedIDs, toggleAnchor: false)
-                    updateDragSelect(atWindowPoint: event.locationInWindow, in: anchorView)
+                    let columnCount = tracker.columnCount(orderedIDs: orderedIDs)
+                    controller.beginDragSelect(
+                        anchorIndex: anchorIndex,
+                        orderedIDs: orderedIDs,
+                        toggleAnchor: false,
+                        columnCount: columnCount
+                    )
+                    updateDragSelect(
+                        atWindowPoint: event.locationInWindow,
+                        in: anchorView,
+                        columnCount: columnCount
+                    )
                     startAutoScrollIfNeeded()
                 }
                 return true
             }
 
             if mouseDownInMultiSelect {
+                var cachedColumnCount: Int?
                 if !didStartDragSelect, distance >= Self.dragStartThreshold, let anchorIndex = downItemIndex {
                     didStartDragSelect = true
-                    controller.beginDragSelect(anchorIndex: anchorIndex, orderedIDs: orderedIDs, toggleAnchor: true)
+                    cachedColumnCount = tracker.columnCount(orderedIDs: orderedIDs)
+                    controller.beginDragSelect(
+                        anchorIndex: anchorIndex,
+                        orderedIDs: orderedIDs,
+                        toggleAnchor: true,
+                        columnCount: cachedColumnCount
+                    )
                     startAutoScrollIfNeeded()
                 }
                 if didStartDragSelect {
-                    updateDragSelect(atWindowPoint: event.locationInWindow, in: anchorView)
+                    updateDragSelect(
+                        atWindowPoint: event.locationInWindow,
+                        in: anchorView,
+                        columnCount: cachedColumnCount
+                    )
                 }
                 return true
             }
@@ -554,10 +634,18 @@ struct GridDragSelectAnchor: NSViewRepresentable {
             return window.firstResponder === window || window.firstResponder == nil
         }
 
-        private func updateDragSelect(atWindowPoint windowPoint: CGPoint, in anchorView: NSView) {
+        private func updateDragSelect(
+            atWindowPoint windowPoint: CGPoint,
+            in anchorView: NSView,
+            columnCount: Int? = nil
+        ) {
             let point = swiftUIPoint(fromWindowPoint: windowPoint, in: anchorView)
             if let hitIndex = tracker.hitTestClamped(point: point, orderedIDs: orderedIDs) {
-                controller.updateDragSelect(currentIndex: hitIndex, orderedIDs: orderedIDs)
+                controller.updateDragSelect(
+                    currentIndex: hitIndex,
+                    orderedIDs: orderedIDs,
+                    columnCount: columnCount ?? tracker.columnCount(orderedIDs: orderedIDs)
+                )
             }
         }
 
