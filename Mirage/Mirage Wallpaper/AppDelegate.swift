@@ -233,9 +233,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         peerSyncService.start()
 
         DynamicLockScreenManager.shared.prepareAtLaunch()
-        if DynamicLockScreenManager.shared.isEnabled {
-            DynamicLockScreenManager.shared.setEnabled(true)
-        }
         if ScreenSaverDynamicLockScreenManager.shared.isEnabled {
             ScreenSaverDynamicLockScreenManager.shared.setEnabled(true)
         }

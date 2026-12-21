@@ -116,7 +116,7 @@ rm -rf "$OUT/Mirage.app"
 ditto "$APP" "$OUT/Mirage.app"
 
 echo "[build] 内嵌渲染器与依赖..."
-bash "$HERE/bundle_renderers.sh" "$OUT/Mirage.app" "$ROOT" "$SIGN_IDENTITY"
+bash "$HERE/bundle_renderers.sh" "$OUT/Mirage.app" "$ROOT" "$SIGN_IDENTITY" "$CONFIG"
 
 codesign --verify --deep --strict --verbose=2 "$OUT/Mirage.app"
 bash "$HERE/report_bundle_size.sh" "$OUT/Mirage.app"

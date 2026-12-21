@@ -441,10 +441,12 @@ final class MirageLockRenderer {
         sceneFrameSignal = signal
         let callbackPointer = Unmanaged.passUnretained(signal).toOpaque()
         library.setFirstFrame(engine, Self.firstFrameCallback, callbackPointer)
+        if isLocked { armDeadline() }
     }
 
     private func armDeadline() {
         guard phase == .starting, deadline == nil else { return }
+        if configuration.kind == "scene", sceneEngine == nil { return }
         let work = DispatchWorkItem { [weak self, attempt] in
             guard let self, self.attempt == attempt, self.phase == .starting, self.isLocked else { return }
             self.renderFailed("\(self.configuration.kind) wallpaper first frame timed out")

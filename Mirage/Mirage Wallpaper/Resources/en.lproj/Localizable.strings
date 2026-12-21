@@ -1467,6 +1467,7 @@
 "系统返回了其他位置的 Mirage 扩展。请退出其他副本，移除不再使用的 Mirage 副本后重试。扩展位置：%@" = "The system returned a Mirage extension from another location. Quit other copies and remove any Mirage copies you no longer use, then try again. Extension location: %@";
 "动态锁屏扩展尚未启用，请检查系统扩展设置后重试；详细原因已写入日志" = "The dynamic lock screen extension is not enabled. Check the system extension settings and try again; details have been saved to the log.";
 "系统返回的动态锁屏扩展记录异常；详细原因已写入日志" = "The system returned unexpected dynamic lock screen extension records. Details have been saved to the log.";
+"系统载入的动态锁屏扩展与当前版本不匹配。请检查是否有其他 Mirage 副本，然后重试。扩展位置：%@" = "The system loaded an incompatible dynamic lock screen extension. Check for other copies of Mirage and try again. Extension location: %@";
 "动态锁屏扩展注册命令执行失败；详细原因已写入日志" = "The dynamic lock screen extension registration command failed. Details have been saved to the log.";
 "动态锁屏预览生成失败，请重试；详细原因已写入日志" = "Failed to generate the dynamic lock screen preview. Try again; details have been saved to the log.";
 

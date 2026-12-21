@@ -192,7 +192,7 @@ final class ScreenSaverManager {
 
     private func installComponent(bundledURL: URL, installedURL: URL,
                                   bundleIdentifier: String,
-                                  executableName: String) throws {
+                                  executableName: String, restartWallpaperAgent: Bool = true) throws {
         WallpaperServiceCoordinator.lock.lock()
         defer { WallpaperServiceCoordinator.lock.unlock() }
         let directory = installedURL.deletingLastPathComponent()
@@ -229,7 +229,7 @@ final class ScreenSaverManager {
         // relaunch it immediately after ScreenSaverEngine exits. Restart the
         // complete service stack only after the verified swap, so any relaunched
         // host can map only the new executable and renderer dylib.
-        try terminateScreenSaverServices(restartWallpaperAgent: true)
+        try terminateScreenSaverServices(restartWallpaperAgent: restartWallpaperAgent)
     }
 
     func uninstall() throws {
@@ -252,23 +252,22 @@ final class ScreenSaverManager {
         try JSONSerialization.data(withJSONObject: record, options: .sortedKeys).write(to: url, options: .atomic)
     }
 
-    func refreshInstalledVersionIfNeeded() {
+    func refreshInstalledVersionIfNeeded() -> Bool {
         if isInstalled || isDynamicLockScreenInstalled { try? recordHostApplication() }
         discardUnsupportedConfiguration()
-        refreshInstalledComponent(
+        let saverUpdated = refreshInstalledComponent(
             installedURL: installedURL,
             bundledURL: bundledSaverURL,
             bundleIdentifier: "cn.laobamac.Mirage.ScreenSaver",
             executableName: "MirageScreenSaver",
-            displayName: "屏保组件",
-            install: install)
-        refreshInstalledComponent(
+            displayName: "屏保组件")
+        let lockScreenUpdated = refreshInstalledComponent(
             installedURL: dynamicLockScreenInstalledURL,
             bundledURL: bundledDynamicLockScreenSaverURL,
             bundleIdentifier: "cn.laobamac.Mirage.DynamicLockScreen",
             executableName: "MirageScreenSaver",
-            displayName: "方案 B 锁屏组件",
-            install: installDynamicLockScreen)
+            displayName: "方案 B 锁屏组件")
+        return saverUpdated || lockScreenUpdated
     }
 
     private func refreshInstalledComponent(
@@ -276,14 +275,13 @@ final class ScreenSaverManager {
         bundledURL: URL?,
         bundleIdentifier: String,
         executableName: String,
-        displayName: String,
-        install: () throws -> Void
-    ) {
+        displayName: String
+    ) -> Bool {
         guard fm.fileExists(atPath: installedURL.path),
               let bundledURL,
               let bundledBundle = Bundle(url: bundledURL),
               let bundledBuild = bundledBundle.object(
-                forInfoDictionaryKey: "CFBundleVersion") as? String else { return }
+                forInfoDictionaryKey: "CFBundleVersion") as? String else { return false }
         do {
             let bundledFingerprint = try validatedFingerprint(
                 of: bundledURL,
@@ -294,12 +292,16 @@ final class ScreenSaverManager {
                 bundleIdentifier: bundleIdentifier,
                 executableName: executableName),
                installedFingerprint == bundledFingerprint {
-                return
+                return false
             }
-            try install()
+            try installComponent(bundledURL: bundledURL, installedURL: installedURL,
+                                 bundleIdentifier: bundleIdentifier, executableName: executableName,
+                                 restartWallpaperAgent: false)
             NSLog("[Mirage] 已将已安装%@更新至构建 %@", displayName, bundledBuild)
+            return true
         } catch {
             NSLog("[Mirage] 更新已安装%@失败: %@", displayName, error.localizedDescription)
+            return false
         }
     }
 

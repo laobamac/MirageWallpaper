@@ -70,6 +70,7 @@ final class WallpaperExtensionIdentity: @unchecked Sendable {
     let extensionURL: URL
     let identifier: String
     let appIdentifier: String?
+    let build: String?
     let fingerprint: String
     private let lock = NSLock()
     private var verified: [String: [String]] = [:]
@@ -77,10 +78,11 @@ final class WallpaperExtensionIdentity: @unchecked Sendable {
 
     init(extensionURL: URL, log: @escaping (String) -> Void = { NSLog("[MirageLock] %@", $0) }) throws {
         self.extensionURL = URL(fileURLWithPath: MirageLockBridge.normalizedPath(extensionURL))
-        guard let identifier = Bundle(url: extensionURL)?.bundleIdentifier else {
+        guard let bundle = Bundle(url: extensionURL), let identifier = bundle.bundleIdentifier else {
             throw MirageLockBridge.failure("Wallpaper extension identifier is missing")
         }
         self.identifier = identifier
+        self.build = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String
         self.appIdentifier = Self.appURL(for: extensionURL).flatMap { Bundle(url: $0)?.bundleIdentifier }
         self.fingerprint = try MirageLockBridge.fingerprint(at: extensionURL)
         self.log = log
@@ -143,6 +145,7 @@ struct WallpaperExtensionRecord: Equatable {
     }
 
     static func parseOutput(_ output: String, identifier: String) -> (records: [Self], unparsedLines: [String]) {
+        if output.trimmingCharacters(in: .whitespacesAndNewlines) == "(no matches)" { return ([], []) }
         var records: [Self] = []
         var unparsedLines: [String] = []
         var summary: (count: Int, text: String)?
@@ -251,7 +254,36 @@ final class WallpaperExtensionRequest: @unchecked Sendable {
     }
 }
 
-enum WallpaperServiceCoordinator {
-    static let queue = DispatchQueue(label: "cn.laobamac.Mirage.wallpaper-services", qos: .utility)
+final class WallpaperServiceCoordinator {
     static let lock = NSRecursiveLock()
+    private let queue = DispatchQueue(label: "cn.laobamac.Mirage.wallpaper-services", qos: .utility)
+    private var pendingRestart: (() throws -> Void)?
+
+    func prepare(refresh: @escaping () -> Bool, restart: @escaping () throws -> Void) {
+        queue.async {
+            if refresh() { self.pendingRestart = restart }
+        }
+    }
+
+    func register(system: WallpaperExtensionController.System = .live,
+                  _ work: @escaping (WallpaperExtensionController.System, Bool) -> Void) {
+        queue.async {
+            var system = system
+            let restart = system.restart
+            system.restart = { identifier, isCurrent in
+                try restart(identifier, isCurrent)
+                self.pendingRestart = nil
+            }
+            work(system, self.pendingRestart != nil)
+        }
+    }
+
+    func finishLaunch() {
+        queue.async {
+            guard let restart = self.pendingRestart else { return }
+            self.pendingRestart = nil
+            do { try restart() }
+            catch { NSLog("[MirageLock] WallpaperAgent restart failed: %@", error.localizedDescription) }
+        }
+    }
 }

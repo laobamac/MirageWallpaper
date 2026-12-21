@@ -680,7 +680,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = NO;
 				AUTOMATION_APPLE_EVENTS = NO;
-				CODE_SIGN_ENTITLEMENTS = "Mirage Wallpaper/Mirage_Wallpaper.entitlements";
+				CODE_SIGN_ENTITLEMENTS = "Mirage Wallpaper/Mirage_Wallpaper.Development.entitlements";
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "-";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
@@ -719,7 +719,7 @@
 					"$(inherited)",
 					"-lcompression",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = cn.laobamac.Mirage;
+				PRODUCT_BUNDLE_IDENTIFIER = cn.laobamac.Mirage.Development;
 				PRODUCT_MODULE_NAME = "$(PRODUCT_NAME:c99extidentifier)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -873,7 +873,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
-				CODE_SIGN_ENTITLEMENTS = "Mirage Wallpaper Extension/MirageWallpaperExtension.entitlements";
+				CODE_SIGN_ENTITLEMENTS = "Mirage Wallpaper Extension/MirageWallpaperExtension.Development.entitlements";
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 1;
@@ -884,7 +884,7 @@
 				INFOPLIST_FILE = "Mirage Wallpaper Extension/Info.plist";
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				MARKETING_VERSION = 1.1.6;
-				PRODUCT_BUNDLE_IDENTIFIER = cn.laobamac.Mirage.WallpaperExtension;
+				PRODUCT_BUNDLE_IDENTIFIER = cn.laobamac.Mirage.Development.WallpaperExtension;
 				PRODUCT_MODULE_NAME = MirageWallpaperExtension;
 				PRODUCT_NAME = MirageWallpaperExtension;
 				REGISTER_APP_GROUPS = YES;

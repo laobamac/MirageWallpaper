@@ -8,13 +8,16 @@ import CryptoKit
 import Foundation
 
 enum MirageLockBridge {
-    #if DEBUG
-    static let groupID = "group.cn.laobamac.Mirage.Development"
-    private static let notificationPrefix = "cn.laobamac.Mirage.Development.dynamicLockScreen"
-    #else
-    static let groupID = "group.cn.laobamac.Mirage"
-    private static let notificationPrefix = "cn.laobamac.Mirage.dynamicLockScreen"
-    #endif
+    private static let hostIdentifier: String = {
+        switch Bundle.main.bundleIdentifier {
+        case "cn.laobamac.Mirage", "cn.laobamac.Mirage.WallpaperExtension":
+            return "cn.laobamac.Mirage"
+        default:
+            return "cn.laobamac.Mirage.Development"
+        }
+    }()
+    static let groupID = "group." + hostIdentifier
+    private static let notificationPrefix = hostIdentifier + ".dynamicLockScreen"
     static let configurationName = "dynamic-lock-screen.json"
     static let probeNotification = notificationPrefix + ".probe"
     static let statusNotification = notificationPrefix + ".status"

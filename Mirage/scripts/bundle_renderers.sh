@@ -4,6 +4,7 @@ set -euo pipefail
 APP="${1:?用法: bundle_renderers.sh <Mirage.app> [SimpleRenderer根]}"
 ROOT="${2:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 SIGN_IDENTITY="${3:--}"
+CONFIG="${4:-}"
 
 SIGN_ARGS=(--timestamp=none)
 RUNTIME_SIGN_ARGS=(--timestamp=none --options runtime)
@@ -46,7 +47,7 @@ ASSETS_DIR="$ROOT/assets"
 EXTENSION="$CONTENTS/Extensions/MirageWallpaperExtension.appex"
 APP_ENTITLEMENTS="$ROOT/Mirage/Mirage Wallpaper/Mirage_Wallpaper.entitlements"
 EXTENSION_ENTITLEMENTS="$ROOT/Mirage/Mirage Wallpaper Extension/MirageWallpaperExtension.entitlements"
-if [ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$CONTENTS/Info.plist")" = "cn.laobamac.Mirage.Development" ]; then
+if [ "$CONFIG" != Release ] && [ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$CONTENTS/Info.plist")" = "cn.laobamac.Mirage.Development" ]; then
     APP_ENTITLEMENTS="$ROOT/Mirage/Mirage Wallpaper/Mirage_Wallpaper.Development.entitlements"
     EXTENSION_ENTITLEMENTS="$ROOT/Mirage/Mirage Wallpaper Extension/MirageWallpaperExtension.Development.entitlements"
 fi
@@ -437,6 +438,10 @@ cat > "$SHARED_RESOURCES/vulkan/icd.d/MoltenVK_icd.json" <<EOF
 }
 EOF
 python3 "$ROOT/Mirage/scripts/build_moltenvk.py" --record-bundle "$APP" --output "$MOLTENVK_DIR"
+if [ "$CONFIG" = Release ]; then
+    plutil -replace CFBundleIdentifier -string cn.laobamac.Mirage "$CONTENTS/Info.plist"
+    plutil -replace CFBundleIdentifier -string cn.laobamac.Mirage.WallpaperExtension "$EXTENSION/Contents/Info.plist"
+fi
 python3 "$ROOT/Mirage/scripts/scene_runtime_manifest.py" "$APP"
 if [ -d "$EXTENSION" ]; then
     codesign --force "${SIGN_ARGS[@]}" --entitlements "$EXTENSION_ENTITLEMENTS" --sign "$SIGN_IDENTITY" "$EXTENSION"

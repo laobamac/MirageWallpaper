@@ -142,11 +142,11 @@ final class DynamicLockScreenManager: ObservableObject {
     private let configurationName = "dynamic-lock-screen.json"
     private let registeredExtensionFingerprintKey =
         "Mirage.DynamicLockScreen.RegisteredExtensionFingerprint"
-    private let extensionQueue = WallpaperServiceCoordinator.queue
-    private let registrationQueue = DispatchQueue(label: "cn.laobamac.Mirage.dynamicLockScreen.registration", qos: .utility)
+    private let wallpaperServices = WallpaperServiceCoordinator()
     private let extensionRequests = WallpaperExtensionRequest()
     private var requiresSettingsAcknowledgement = false
     private var activeProbe: (probe: MirageLockProbe, identity: WallpaperExtensionIdentity, container: URL)?
+    private var lastMismatchRecovery: TimeInterval?
     private let configurationUpdates = CoalescingWorkQueue(label: "cn.laobamac.Mirage.dynamicLockScreen.configuration")
     private let statusUpdates = CoalescingWorkQueue(label: "cn.laobamac.Mirage.dynamicLockScreen.status")
     private let configurationLock = NSRecursiveLock()
@@ -234,7 +234,10 @@ final class DynamicLockScreenManager: ObservableObject {
 
     func prepareAtLaunch() {
         if !isEnabled { clearConfiguration() }
-        extensionQueue.async { ScreenSaverManager.shared.refreshInstalledVersionIfNeeded() }
+        wallpaperServices.prepare(refresh: { ScreenSaverManager.shared.refreshInstalledVersionIfNeeded() },
+                                  restart: { try ScreenSaverManager.shared.restartForWallpaperStoreChange() })
+        if isEnabled { setEnabled(true) }
+        if restorationTask == nil { wallpaperServices.finishLaunch() }
     }
 
     var isAvailable: Bool {
@@ -1611,16 +1614,16 @@ final class DynamicLockScreenManager: ObservableObject {
         connectionState = .preparing
         registrationErrorMessage = nil
         let initialTimeout: TimeInterval = (!forceRestart && !forceRegistration && ProcessInfo.processInfo.systemUptime < 120) ? 25 : 8
-        registrationQueue.async { [weak self] in
+        wallpaperServices.register { [weak self] liveSystem, pendingRestart in
             guard requests.isCurrent(requestID) else { return }
             let log: (String) -> Void = { MirageLogService.shared.append($0, source: "wallpaper-extension") }
-            var system = WallpaperExtensionController.System.live
+            var system = liveSystem
             system.log = log
             system.run = { WallpaperExtensionController.runTool($0, arguments: $1, log: log) }
             let result = Result {
                 try WallpaperExtensionController.register(
                     appURL: appURL, extensionURL: extensionURL, container: container,
-                    previousFingerprint: previousFingerprint, forceRestart: forceRestart,
+                    previousFingerprint: previousFingerprint, forceRestart: forceRestart || pendingRestart,
                     forceRegistration: forceRegistration, requireAcknowledgement: needsAcknowledgement,
                     initialAcknowledgementTimeout: initialTimeout,
                     system: system,
@@ -1667,6 +1670,9 @@ final class DynamicLockScreenManager: ObservableObject {
             registrationErrorMessage = L("系统返回的动态锁屏扩展记录异常；详细原因已写入日志")
         case .commandFailed:
             registrationErrorMessage = L("动态锁屏扩展注册命令执行失败；详细原因已写入日志")
+        case .runtimeMismatch:
+            registrationErrorMessage = L("系统载入的动态锁屏扩展与当前版本不匹配。请检查是否有其他 Mirage 副本，然后重试。扩展位置：%@",
+                                         failure.conflictingPaths.joined(separator: "\n"))
         case .connectionFailed:
             registrationErrorMessage = L("动态锁屏恢复失败，请重试；详细原因已写入日志")
         }
@@ -1723,21 +1729,32 @@ final class DynamicLockScreenManager: ObservableObject {
     private func refreshConnectionStatus() {
         guard canUse, let active = activeProbe else { return }
         statusUpdates.submit(key: "status") { [weak self] in
-            let reports = WallpaperExtensionController.liveReports(
-                probe: active.probe, identity: active.identity, container: active.container)
+            let reports = WallpaperExtensionController.runningReports(
+                probe: active.probe, identifier: active.identity.identifier, container: active.container)
             let selection = WallpaperExtensionController.selectionState(
                 identifier: active.identity.identifier)
-            let health: (report: MirageLockReport?, errorMessage: String?)
+            let health: WallpaperExtensionController.Health
             do {
                 let data = try Data(contentsOf: active.container.appendingPathComponent(MirageLockBridge.configurationName))
                 health = WallpaperExtensionController.connectionHealth(
-                    reports: reports, configurationDigest: MirageLockBridge.digest(data))
+                    reports: reports, probe: active.probe, identity: active.identity,
+                    configurationDigest: MirageLockBridge.digest(data))
             } catch {
-                health = (nil, error.localizedDescription)
+                health = .init(errorMessage: error.localizedDescription)
             }
             Task { @MainActor [weak self] in
                 guard let self, self.canUse, self.activeProbe?.probe.id == active.probe.id else { return }
-                if let error = health.errorMessage {
+                if let mismatch = health.mismatch {
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if let last = self.lastMismatchRecovery,
+                       now - last < WallpaperExtensionController.restartAcknowledgementTimeout {
+                        self.applyRegistrationFailure(mismatch)
+                        return
+                    }
+                    self.lastMismatchRecovery = now
+                    MirageLogService.shared.append(mismatch.diagnostics, source: "wallpaper-extension")
+                    self.registerExtension(forceRestart: true, forceRegistration: true)
+                } else if let error = health.errorMessage {
                     self.connectionState = .failed
                     self.registrationErrorMessage = L("动态锁屏恢复失败，请重试；详细原因已写入日志")
                     MirageLogService.shared.append(error, source: "wallpaper-extension")
@@ -1764,13 +1781,19 @@ final class DynamicLockScreenManager: ObservableObject {
         registrationErrorMessage = nil
         connectionState = .preparing
         restorationTask = Task { @MainActor [weak self] in
-            guard let self, !Task.isCancelled, canUse, restorationRequestID == requestID else { return }
+            guard let self else { return }
             defer {
                 if restorationRequestID == requestID {
                     restorationRequestID = nil
                     restorationTask = nil
                     resumePreviewRecoveryIfNeeded()
                 }
+                if restorationTask == nil { wallpaperServices.finishLaunch() }
+            }
+            guard !Task.isCancelled, restorationRequestID == requestID else { return }
+            guard canUse else {
+                applyRegistrationFailure(.wrapping(DynamicLockScreenError.appGroupUnavailable))
+                return
             }
             var repairingPreviews = false
             do {
