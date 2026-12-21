@@ -1,335 +1,333 @@
-<!--
-  MirageWallpaper
-  Copyright © 2026 王孝慈. All rights reserved.
--->
+<div align="center">
 
-<p align="center">
-  <img src="Mirage/Mirage%20Wallpaper/Resources/Assets.xcassets/AppIcon.appiconset/icon_256.png" width="128" alt="Mirage 图标">
+<img src="Mirage/Mirage%20Wallpaper/Resources/Assets.xcassets/AppIcon.appiconset/icon_512.png" width="120" height="120" alt="Mirage Icon" />
+
+# Mirage
+
+**为 macOS 打造的次世代原生动态壁纸引擎与跨端生态**
+
+*场景 · 网页 · 视频 · 屏保与动态锁屏 · 配套壁纸编辑器 · 安卓客户端互传*
+
+<p>
+  <strong>简体中文</strong> &nbsp;·&nbsp;
+  <a href="README_EN.md">English</a>
 </p>
 
-<h1 align="center">Mirage</h1>
+<p>
+  <a href="https://mirage.simplehac.cn">官网</a> &nbsp;·&nbsp;
+  <a href="https://github.com/laobamac/MirageWallpaper/releases">下载发行版</a> &nbsp;·&nbsp;
+  <a href="#mirage-editor">配套编辑器</a> &nbsp;·&nbsp;
+  <a href="#mirage-mobile">配套安卓端</a> &nbsp;·&nbsp;
+  <a href="https://github.com/laobamac/MirageWallpaper/issues/new/choose">问题反馈</a>
+</p>
 
-<p align="center">
-  <a href="README_EN.md">English</a> · 简体中文
+<p>
+  <a href="https://github.com/laobamac/MirageWallpaper/releases"><img src="https://img.shields.io/github/v/release/laobamac/MirageWallpaper?style=for-the-badge&logo=github&label=Release&color=6366F1" alt="Latest Release" /></a>
+  <a href="https://github.com/laobamac/MirageWallpaper/releases"><img src="https://img.shields.io/github/downloads/laobamac/MirageWallpaper/total?style=for-the-badge&logo=github&label=Downloads&color=10B981" alt="Total Downloads" /></a>
+  <a href="https://github.com/laobamac/MirageWallpaper/stargazers"><img src="https://img.shields.io/github/stars/laobamac/MirageWallpaper?style=for-the-badge&logo=github&label=Stars&color=F59E0B" alt="GitHub Stars" /></a>
+  <img src="https://img.shields.io/badge/macOS-14.2%2B-0F172A?style=for-the-badge&logo=apple&logoColor=white" alt="macOS 14.2+" />
+  <img src="https://img.shields.io/badge/Arch-Apple%20Silicon%20%7C%20Intel-1E293B?style=for-the-badge&logo=apple&logoColor=white" alt="Apple Silicon and Intel" />
+</p>
+<p>
+  <a href="https://github.com/laobamac/MirageWallpaper/actions/workflows/build-macos.yml"><img src="https://img.shields.io/github/actions/workflow/status/laobamac/MirageWallpaper/build-macos.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=Build" alt="macOS Build Status" /></a>
+  <a href="https://github.com/laobamac/MirageWallpaper/actions/workflows/editor-native-arm64.yml"><img src="https://img.shields.io/github/actions/workflow/status/laobamac/MirageWallpaper/editor-native-arm64.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=Editor%20ARM64" alt="Editor ARM64 Build Status" /></a>
+  <a href="https://github.com/dawalishi821/MirageMobile/"><img src="https://img.shields.io/badge/Android-Mirage%20Mobile-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Mirage Mobile for Android" /></a>
+  <img src="https://img.shields.io/badge/QQ%20%E4%BA%A4%E6%B5%81%E7%BE%A4-2160040437-12B7F5?style=for-the-badge&logo=tencentqq&logoColor=white" alt="QQ 交流群 2160040437" />
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/laobamac/MirageWallpaper?style=for-the-badge&color=0EA5E9" alt="GPL-3.0 License" /></a>
 </p>
 
 <p align="center">
-  面向 macOS 的原生动态壁纸管理器与 Wallpaper Engine 兼容运行时。
+  <a href="https://trendshift.io/repositories/119636?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-119636" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/119636/daily?language=C%2B%2B" alt="laobamac%2FMirageWallpaper | Trendshift" width="250" height="55" /></a>
 </p>
 
-<p align="center">
-<a href="https://trendshift.io/repositories/119636?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-119636" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/119636/daily?language=C%2B%2B" alt="laobamac%2FMirageWallpaper | Trendshift" width="250" height="55"/></a>
-</p>
+<br />
 
-<p align="center">
-  <a href="https://github.com/laobamac/MirageWallpaper/actions/workflows/build-macos.yml"><img alt="Build macOS App" src="https://github.com/laobamac/MirageWallpaper/actions/workflows/build-macos.yml/badge.svg"></a>
-  <img alt="macOS" src="https://img.shields.io/badge/macOS-14.2%2B-000000?logo=apple&logoColor=white">
-  <img alt="Architecture" src="https://img.shields.io/badge/architecture-x86__64%20%7C%20arm64-blue">
-  <img alt="Swift" src="https://img.shields.io/badge/Swift-5-F05138?logo=swift&logoColor=white">
-  <img alt="C++" src="https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white">
-  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
-</p>
+<img src="website/public/images/product/rendered-scene.webp" width="960" alt="Mirage 在 macOS 桌面实时渲染场景壁纸" />
 
-<p align="center">
-  <a href="#开发团队">开发团队</a>
-</p>
+<sub>Mirage 在 macOS 桌面原生实时渲染高帧率交互式场景壁纸</sub>
+
+</div>
+
+---
+
+## ✨ 为什么选择 Mirage
+
+Mirage 不是套壳播放器，而是从渲染底层到桌面体验**全链路原生重构**的 macOS 动态壁纸平台：三个独立隔离的原生渲染进程分别驱动场景、视频与网页壁纸，结合系统级屏保、双方案动态锁屏、内置 Steam 创意工坊、配套壁纸编辑器（**Mirage Editor**）与配套安卓客户端（**Mirage Mobile**），将完整的动态壁纸工作流带入 Apple 生态。
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🎬 三大独立原生渲染引擎</h3>
+      <p><b>SceneRenderer</b>（Vulkan + MoltenVK + MetalFX + QuickJS）、<b>VideoRenderer</b>（AVFoundation + VideoToolbox + 定制 FFmpeg 8.1.2 + dav1d）与 <b>WebRenderer</b>（零外部依赖原生 WKWebView）彼此独立运行，低占用、高稳定、不拖累主界面。</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>🔒 系统屏保与双方案动态锁屏</h3>
+      <p>独立 <code>MirageScreenSaver.saver</code> 支持场景、网页与视频且无需主程序常驻；内置「自动跟随桌面」同步，并提供 <b>macOS 26+ 系统壁纸扩展（方案 A）</b> 与 <b>macOS 14.2+ 锁屏槽位接管（方案 B）</b> 两套动态锁屏能力。</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🌐 发现流与内置创意工坊</h3>
+      <p>内置基于 <b>.NET 10 + SteamKit2</b> 的独立 Steam 服务，支持登录鉴权、发现页推荐、创意工坊搜索筛选、已订阅管理与分块断点下载；同时无缝识别本地 <code>431960</code> 工坊目录与自定义导入目录。</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>🎨 Mirage Editor 配套壁纸编辑器</h3>
+      <p>面向 macOS 深度适配的配套壁纸编辑器，按需独立拉取运行时不膨胀主程序体积。在 Apple Silicon 上通过原生 <b>ARM64 Wine + FEX + DXVK + MoltenVK + D3D11MetalInterop</b> 直出 Metal 共享纹理。</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>📱 配套安卓端与跨设备互传</h3>
+      <p>通过 <b>Mirage Sync v2</b> 局域网加密协议，与官方配套安卓客户端 <a href="https://github.com/dawalishi821/MirageMobile/"><b>Mirage Mobile</b></a> 及其他 Mac 双向互传原版场景/网页/视频壁纸；同时原生兼容 Wallpaper Engine Android <code>.mpkg</code> 无线转换导出。</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>⚡ 极致节能与 4K 离线烘焙</h3>
+      <p>支持 MetalFX 超分、MSAA ×2/×4/×8、10–120 FPS 与细粒度播放规则（窗口覆盖率阈值、全屏、播音、休眠、电池策略）；内置离线烘焙引擎，可将任意壁纸批量导出为最高 4K 60fps 视频壁纸。</p>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 🚀 三大原生渲染引擎
+
+每个壁纸类型均由独立的原生渲染器进程承载，故障隔离、内存可控，并共用统一的控制通道与布局规范：
+
+| 渲染引擎 | 核心技术栈 | 硬件加速与画质 | 交互与音频能力 | 独立产物工具 |
+| :--- | :--- | :--- | :--- | :--- |
+| **SceneRenderer** | C++20 Modules · Vulkan · MoltenVK · QuickJS · glslang · SPIRV-Reflect · Eigen · VMA | **MetalFX** 超分 · MSAA (×2/×4/×8) · 50%/75%/原生分辨率缩放 · 10–120 FPS | 场景脚本引擎 · 实时属性调节 · Core Audio (`wavsen`) 音频响应 | `SceneWallpaper` · `SceneScreenSaver` · `SceneBaker` · `SceneViewer` |
+| **VideoRenderer** | C++20 / ObjC++ · AVFoundation · 定制纯解码器 FFmpeg 8.1.2 · `dav1d` | **VideoToolbox** 全系硬解（H.264 / HEVC / VP9 / AV1 / MPEG-2 / MPEG-4 / ProRes）+ 自动转码回退 | 磁盘/内存双加载模式 · 填充/位置/色彩调节 · 无缝循环播放 | `VideoWallpaper` · `VideoBaker` · `VideoViewer` |
+| **WebRenderer** | C++20 / ObjC++ · 原生 **WKWebView**（无重型 CEF 负担，零第三方依赖） | 原生 WebKit GPU 合成 · 高 DPI 清晰渲染 · 网页信任安全机制 | 桌面鼠标输入透传 · Live2D 兼容层 · Core Audio + vDSP 64 频段实时频谱 · NowPlaying 媒体信息桥接 | `WebWallpaper` · `WebScreenSaver` · `WebBaker` · `WebViewer` |
+
+---
+
+## 🧩 配套生态：编辑器与安卓客户端
+
+<a id="mirage-editor"></a>
+
+### 🎨 Mirage Editor（`StandaloneEditor`）
+
+<table>
+  <tr>
+    <td width="96" align="center" valign="middle">
+      <img src="StandaloneEditor/assets/MirageEditor.png" width="76" height="76" alt="Mirage Editor Icon" />
+    </td>
+    <td valign="middle">
+      <b>专为 macOS 深度适配的配套壁纸编辑器</b><br />
+      在 Mirage 设置中一键安装、修复与管理，支持直接创作和编辑场景、网页与视频壁纸，无缝融入 macOS 体验。
+    </td>
+  </tr>
+</table>
+
+- **按需独立分发**：编辑器运行环境按需下载并独立签名公证，主程序 `Mirage.app` 始终保持轻量化（CI 严控包体小于 110 MB）。
+- **Apple Silicon 原生管线（`arm64`）**：基于固定开源版本构建的原生 **ARM64 Wine + FEX** 组合，结合 **DXVK + MoltenVK** 与自研 **`D3D11MetalInterop`** 跨进程共享 GPU 纹理直出 Metal，配合 `ShaderOptimizer`、`NativeCompositor`、`NativeBridge` 原生项目选择器与系统音频桥接。
+- **Intel 原生支持（`x86_64`）**：独立构建、签名与公证的 Intel 架构运行环境。
+- **正版资格校验与安全启动**：启动前通过内置 Steam 服务自动核验 Wallpaper Engine 正版所有权，并采用一次性票据（`--launch-ticket`）与单实例窗口激活机制。
 
 > [!IMPORTANT]
-> **Mirage 当前仍处于早期阶段。** 如果遇到问题，请认真撰写 [GitHub Issue](https://github.com/laobamac/MirageWallpaper/issues/new/choose)，说明系统与 App 版本、复现步骤、预期结果、实际现象和相关日志；也可以加入 **QQ 交流群 2160040437** 反馈。
+> **Mirage Editor** 启动与内容拉取需要登录拥有 Wallpaper Engine 正版授权的 Steam 账号。
 
-Mirage 使用 SwiftUI 与 AppKit 提供壁纸浏览、管理和系统集成，并通过三个独立渲染进程播放场景、网页和视频壁纸。应用可以读取本地 Wallpaper Engine 风格的壁纸包，也可以直接浏览 Steam 创意工坊、登录 Steam 并下载壁纸。
+<a id="mirage-mobile"></a>
 
-> Mirage 正在持续开发，Wallpaper Engine 场景格式的兼容性仍在完善。复杂作品可能存在特效、脚本或材质表现差异。
+### 📱 配套安卓客户端（Mirage Mobile）与跨端互传
 
-## 支持 Mirage
+Mirage 提供两套原生跨设备无线互联方案，满足不同移动端使用习惯：
 
-Mirage 会继续免费开放开发。如果它为你的桌面带来了价值，欢迎按自己的意愿赞助；每一份支持都会用于持续维护、兼容性改进和新功能开发。赞助完全自愿，不影响任何功能使用。
+| 互联方案 | 适配端 | 协议与安全机制 | 支持能力 |
+| :--- | :--- | :--- | :--- |
+| **Mirage 互传（Mirage Sync v2）** | [**Mirage Mobile（官方配套安卓端）**](https://github.com/dawalishi821/MirageMobile/) 及其他 macOS Mirage 设备 | `MRGSYNC1` 协议 · Bonjour (`_mirage-sync._tcp`) 自动发现 · **SPAKE2 / ECDH-P256** 密钥交换 · **AES-GCM** 加密传输 · 6 位 PIN / 二维码配对 | **双向原版无损互传** `scene` / `web` / `video` 壁纸 · 信任设备持久化 · 断点续传 · 冲突策略控制 |
+| **Wallpaper Engine Android 兼容** | Wallpaper Engine Android（Android 10+） | 原生兼容官方组播发现与 PIN 配对协议 | 内置纯 C++20 **`SceneMobileConverter`**（着色器重写 + 纹理转码）与预渲染烘焙，生成 `.mpkg` 无线直传或批量导出 |
 
-| 爱发电 | 微信支付 | 支付宝 |
-| --- | --- | --- |
-| <a href="https://www.ifdian.net/a/laobamac"><img src="Mirage/Mirage%20Wallpaper/Resources/Sponsorship/afdian.jpg" width="180" alt="在爱发电赞助 laobamac"></a><br>点击二维码或图片打开爱发电 | <img src="Mirage/Mirage%20Wallpaper/Resources/Sponsorship/wechat-pay.png" width="180" alt="微信支付赞助二维码"> | <img src="Mirage/Mirage%20Wallpaper/Resources/Sponsorship/alipay.jpg" width="180" alt="支付宝赞助二维码"> |
+---
 
-海外用户也可以赞助 USDT：
+## 🏗️ 系统架构
 
-```text
-0xFc0a5C52e3A085FEc7b077FE3D2C413114Bf880D
+```mermaid
+flowchart LR
+    subgraph UI["Mirage.app (SwiftUI 控制面)"]
+        Lib["已安装库 / 发现 / 创意工坊 / 已订阅"]
+        Ctrl["多显示器控制 / 播放列表 / 智能节能 / 烘焙队列"]
+    end
+
+    subgraph Renderers["独立渲染与烘焙进程"]
+        Scene["SceneWallpaper & SceneBaker (Vulkan + MoltenVK + MetalFX)"]
+        Video["VideoWallpaper & VideoBaker (AVFoundation + FFmpeg 8.1.2)"]
+        Web["WebWallpaper & WebBaker (Native WKWebView + Core Audio FFT)"]
+    end
+
+    subgraph System["macOS 系统集成"]
+        Saver["MirageScreenSaver.saver (独立屏保 / 动态锁屏方案 B)"]
+        Ext["MirageWallpaperExtension.appex (动态锁屏方案 A, macOS 26+)"]
+        Login["Mirage Login Item (开机自启)"]
+    end
+
+    subgraph Ecosystem["服务与配套生态"]
+        Steam["MirageSteamService (.NET 10 + SteamKit2)"]
+        Editor["Mirage Editor.app (ARM64 Wine+FEX / x86_64 + D3D11MetalInterop)"]
+        Mobile["Mirage Mobile (Android) & 局域网 Mac (Mirage Sync v2)"]
+        WEAndroid["Wallpaper Engine Android (.mpkg / SceneMobileConverter)"]
+    end
+
+    UI -->|控制通道| Renderers
+    UI -->|配置同步 / XPC| System
+    UI -->|JSON IPC| Steam
+    UI -->|按需运行时 & 票据启动| Editor
+    Steam -->|所有权校验 & 内容拉取| Editor
+    UI -->|Bonjour + SPAKE2 + AES-GCM| Mobile
+    UI -->|原生配对 + C++20 转码| WEAndroid
 ```
 
-转账前请自行确认网络、地址和金额。
+---
 
-## 主要功能
+## 🎛️ 桌面体验与智能节能
 
-- 支持 `scene`、`web`、`video` 三类动态壁纸。
-- 浏览已安装壁纸，支持搜索、排序、类型/来源/标签/内容分级筛选和收藏。
-- 直接导入包含 `project.json` 的目录，或把 `.mp4`、`.mov`、`.m4v` 视频转换为本地壁纸包。
-- 浏览 Steam 创意工坊的趋势、最新、热门、评分和标签分类内容。
-- 识别并下载创意工坊预设；缺少基础壁纸时会先征求同意再加入下载队列，依赖已安装时可直接应用。
-- 内置基于 [SteamKit2 3.4.0](https://github.com/SteamRE/SteamKit) 的 Steam 服务，支持二维码、密码和 Steam Guard 登录，刷新令牌保存在 macOS 钥匙串。
-- 创意工坊下载器直接调用 SteamKit2 的清单与 CDN API，实现参考 [DepotDownloader](https://github.com/SteamRE/DepotDownloader) 的成熟下载流程，但不捆绑或启动 DepotDownloader 可执行程序。
-- 复用一个长驻 Steam 会话，避免每次下载前重复启动和登录。
-- 最多同时下载三个创意工坊作品，实时显示 CDN 接收字节、下载速度、进度和预计剩余时间；每个任务可独立取消。
-- 已下载作品可直接播放，并打开音量、速度、填充模式、画面位置及作品自定义属性侧栏。
-- 支持按显示器保存播放列表，可按计时器、登录、当日时间、星期或视频结束自动切换，并提供有序/随机顺序和过渡效果。
-- 支持多显示器覆盖、菜单栏控制、登录启动、已订阅作品页和桌面占位图恢复。
-- 可安装 Mirage 自带的动态屏保，独立播放视频、场景和网页壁纸，并保留当前预设与自定义属性。
-- 设置中提供两套实验性动态锁屏方案。方案 A 需要 macOS 26+，方案 B 需要 macOS 14.2+。两者均支持视频、场景和已信任的网页壁纸，网页在锁屏上实时静音播放。
-- 可分别开启屏保、动态锁屏跟随桌面壁纸与播放列表切换，默认跟随系统主显示器，多显示器时可指定来源。
-- 可在全屏应用、其他应用播放音频、屏幕休眠或电池供电时选择继续、静音、暂停或停止。
-- 使用 macOS“点按墙纸以显示桌面”时会自动恢复播放。
-- 网页壁纸首次运行前显示安全确认，并支持 Wallpaper Engine 用户属性与鼠标事件。
+- **多显示器与刘海屏适配**：为每块外接/内置显示器独立指定壁纸、播放列表与启停状态；内置 MacBook 刘海区域顶部遮罩（`DesktopWallpaperNotchMask`），与系统菜单栏自然融合。
+- **播放列表与实时自定义**：支持按顺序/随机切换、定时与过渡效果配置；支持实时修改壁纸用户属性、色彩偏移、填充位置与预设，并自动同步至屏保与动态锁屏。
+- **细粒度播放与节能规则**：
+  - **其他应用获焦 / 播放音频**：保持运行、静音或暂停。
+  - **窗口覆盖率检测**：可自定义 1%–100% 屏幕遮挡阈值，超过即自动暂停渲染。
+  - **其他应用全屏 / 显示器休眠 / 笔记本电池模式**：保持运行、暂停或**彻底停止并释放内存**。
+  - **多语言原生界面**：完整支持简体中文、繁体中文与 English。
 
-## 渲染架构
+> [!NOTE]
+> **动态锁屏说明**：**方案 A**（macOS 26+）基于逆向系统壁纸扩展接口实现，可能随未来 macOS 更新变动；**方案 B**（macOS 14.2+）通过 Mirage 屏保组件在锁屏时临时接管系统墙纸槽位并在解锁后自动恢复。两者均支持场景、网页与视频壁纸，并可开启「跟随桌面」自动同步。
 
-| 组件 | 技术 | 职责 |
-| --- | --- | --- |
-| Mirage | SwiftUI、AppKit | 界面、壁纸库、创意工坊、设置、进程管理和系统集成 |
-| SceneWallpaper | C++20、Vulkan、MoltenVK | `scene.pkg` / `scene.json`、材质、粒子、LUT、文字和用户属性 |
-| WebWallpaper | Objective-C++、WKWebView | HTML 壁纸、JavaScript、媒体、鼠标事件和用户属性 |
-| VideoWallpaper | Objective-C++、AVFoundation | 视频循环、音量、速度和填充模式 |
-| MirageScreenSaver | Swift、WebKit、AVFoundation、Metal | 独立安装的动态屏保宿主 |
+---
 
-渲染器作为独立进程运行。Mirage 通过标准输入发送逐行 JSON 控制消息，因此单个渲染器异常不会直接破坏主应用状态。
+## 📦 下载与安装
 
-## Steam 创意工坊
+Mirage 官方发行版提供 **Apple Silicon (`arm64`)** 与 **Intel (`x86_64`)** 双架构原生压缩包，均经 **Apple Developer ID 签名与公证（Notarized & Stapled）**，并内置 **Sparkle EdDSA 签名自动更新**（支持 Stable 稳定版与 Beta 预览版通道）。
 
-Mirage 对 Steam 的两类访问彼此独立：
+| 项目 | 要求 |
+| :--- | :--- |
+| **操作系统** | macOS 14.2 Sonoma 及以上（动态锁屏方案 A 需 macOS 26 及以上） |
+| **处理器架构** | Apple Silicon (`arm64`) 或 Intel (`x86_64`) |
+| **下载渠道** | [GitHub Releases](https://github.com/laobamac/MirageWallpaper/releases) · [官方网站 mirage.simplehac.cn](https://mirage.simplehac.cn) |
+| **配套安卓端** | [dawalishi821/MirageMobile](https://github.com/dawalishi821/MirageMobile/) |
 
-| 用途 | 服务 | 是否需要 API Key |
-| --- | --- | --- |
-| 浏览、搜索和读取作品信息 | Steam Web API | 是 |
-| 登录、Steam Guard 和下载作品 | 内置 Steam 服务（SteamKit2；下载流程参考 DepotDownloader） | 否，需要 Steam 账户 |
+1. 前往 [Releases](https://github.com/laobamac/MirageWallpaper/releases) 下载对应架构的 `Mirage-*-macOS-arm64.zip`（Apple Silicon）或 `Mirage-*-macOS-x86_64.zip`（Intel）。
+2. 解压并将 `Mirage.app` 拖入 `/Applications`（应用程序）目录即可启动。
+3. 首次打开后，可直接导入本地壁纸、关联已有 Steam 创意工坊目录（`431960`），或登录 Steam 账号在内置创意工坊中浏览与下载。
 
-应用内置的 Steam Web API Key 只用于首次浏览，并由所有用户共享。建议在“设置 → 通用 → Steam API Key”中填写自己的 Key，以避免共享额度繁忙。Key 可在 [Steam Web API Key 申请页面](https://steamcommunity.com/dev/apikey) 获取。
+---
 
-中国大陆用户可以在设置中选择 SteamCF 浏览镜像。镜像只代理创意工坊浏览 API，不会加速 Steam 登录或内容下载，并且仅允许中国大陆用户访问。
+## 🛠️ 从源码构建
 
-Mirage 将下载内容写入自己的目录，不复用系统 Steam 客户端的数据：
+<details>
+<summary><b>展开查看完整本地编译步骤与依赖清单</b></summary>
 
-```text
-~/Library/Application Support/Mirage/Workshop/content/431960
-```
+### 前置依赖
 
-登录成功后，Steam 会话会在 Mirage 运行期间持续保持。Mirage 使用共享会话并行解析作品，并通过受限的 CDN 分块并发公平地服务最多三个作品；取消一个任务不会中断其他下载。
-
-Mirage 直接依赖 SteamKit2 与 Valve 服务通信。清单解析、CDN 服务器选择、分块下载、校验和断点复用的整体设计参考了 DepotDownloader；Mirage 使用自己的应用内服务和任务调度，不包含 DepotDownloader 命令行程序，也不会启动外部下载器。
-
-创意工坊预设会在浏览页、详情页、下载管理和“已安装”中明确标记。预设本身只保存属性与附带素材，并依赖一个基础壁纸：基础壁纸已经安装时，点击预设会直接应用并打开自定义侧栏；尚未安装时，Mirage 会显示基础壁纸名称和大小，询问是否一起下载。预设与基础壁纸都会保留为独立的已安装项目。
-
-## 壁纸包格式
-
-壁纸目录以 `project.json` 为入口：
-
-```text
-wallpaper-folder/
-├── project.json
-├── preview.jpg
-└── wallpaper-file
-```
-
-最小视频壁纸示例：
-
-```json
-{
-  "title": "My Wallpaper",
-  "type": "video",
-  "file": "demo.mp4",
-  "preview": "preview.jpg"
-}
-```
-
-| `type` | 常见入口 | 渲染方式 |
-| --- | --- | --- |
-| `scene` | `scene.pkg`、`scene.json` | SceneWallpaper |
-| `web` | HTML 文件，通常为 `index.html` | WebWallpaper |
-| `video` | 常见视频文件 | VideoWallpaper |
-
-Mirage 会解析作品声明的入口文件，并对部分非标准目录布局进行兼容查找。目录仍必须包含有效的 `project.json`。
-
-## 系统与构建要求
-
-- Intel Mac（`x86_64`）或 Apple Silicon Mac（`arm64`）
-- macOS 14.2 或更高版本
-- 完整版 Xcode
-- Homebrew
-- CMake 4.3.1 或更高版本
-- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
-- Homebrew LLVM、Ninja、pkg-config、MoltenVK、Vulkan Loader/Headers、glslang、GLFW、FreeType、Fontconfig、LZ4 和 FFmpeg
-
-安装依赖：
+- **Xcode**（包含 **macOS 26 SDK**，用于链接当前系统 UI 与壁纸扩展）
+- **CMake ≥ 4.3.1**（`SceneRenderer` 使用 C++20 Modules + Clang 22，CMake 4.3.0 及以下版本不被支持）
+- **.NET 10 SDK**（用于构建自包含单文件 `MirageSteamService`）
+- **Homebrew 构建工具链与库**：
 
 ```bash
-xcode-select --install
-brew install cmake ninja pkg-config llvm molten-vk vulkan-loader vulkan-headers \
+brew install cmake ninja pkg-config llvm@22 vulkan-loader vulkan-headers \
   glslang glfw freetype fontconfig lz4 ffmpeg dav1d nasm
 ```
 
-渲染器构建脚本会自动构建固定版本的仅解码 FFmpeg。场景移动端导出使用内置的 C++ 转换器，不依赖外部 `ffmpeg` CLI 或 `EtcTool`。dav1d 用于 AV1 解码，nasm 用于 Intel 汇编优化。
-
-## 从源码构建
+### 一键构建
 
 ```bash
+# 1. 克隆仓库
 git clone https://github.com/laobamac/MirageWallpaper.git
 cd MirageWallpaper
 
-./scripts/build_all.sh
+# 2. 构建定制纯解码器 FFmpeg 8.1.2（启用 VideoToolbox 与 dav1d）
+./scripts/build_ffmpeg.sh
 
-open "Mirage/dist/Mirage.app"
+# 3. 依次构建三大渲染器与 Mirage.app（默认 Release）
+LLVM_FORMULA=llvm@22 ./scripts/build_all.sh
 ```
 
-最终 App 位于：
+构建完成后，完整应用包位于 `Mirage/dist/Mirage.app`。
 
-```text
-Mirage/dist/Mirage.app
-```
+### 常用构建参数与环境变量
 
-App 内包含可在“设置 → 屏保”中安装的 `MirageScreenSaver.saver`。屏保组件会被复制到当前用户的 `~/Library/Screen Savers`，不要求 Mirage 主程序保持运行。场景屏保运行库和所需资源由打包脚本一并嵌入。
+| 命令 / 变量 | 说明 |
+| :--- | :--- |
+| `./scripts/build_all.sh debug` | 构建 Debug 版本 |
+| `./scripts/build_all.sh renderers` | 仅编译 `SceneRenderer` / `WebRenderer` / `VideoRenderer` |
+| `./scripts/build_all.sh scene \| web \| video` | 单独编译指定渲染器 |
+| `./scripts/build_all.sh app` | 仅编译并打包 `Mirage.app`（假定渲染器已就绪） |
+| `./scripts/build_all.sh clean` | 清理所有子项目构建目录与产物 |
+| `JOBS=N` | 指定并行编译线程数（默认使用全部逻辑核心） |
+| `MIRAGE_ARCH=arm64\|x86_64` | 指定目标架构（默认为当前宿主机架构） |
+| `MIRAGE_STEAM_WEB_API_KEY=<32位HEX>` | 可选，内置 Steam Web API Key（不提供亦可正常构建，可在应用设置中填写） |
 
-`build_all.sh` 会按顺序构建三个渲染器、Steam 服务和主程序，并完成 App Bundle 打包。Debug 构建使用 `./scripts/build_all.sh debug`；只重建主程序时可使用 `./scripts/build_all.sh app`。
+</details>
 
-### 本地配置内置 Steam Web API Key
+---
 
-源码不包含默认 API Key。本地完整打包时，可以把 Key 放入已被 Git 忽略的文件：
+## 🗂️ 仓库结构
 
-```bash
-mkdir -p .secrets
-chmod 700 .secrets
-printf '%s\n' 'YOUR_32_CHARACTER_STEAM_WEB_API_KEY' > .secrets/steam_web_api_key
-chmod 600 .secrets/steam_web_api_key
-```
+| 目录 | 说明 |
+| :--- | :--- |
+| [`Mirage/`](Mirage) | macOS 主程序（SwiftUI）、屏保组件（`MirageScreenSaver`）、动态锁屏扩展（`MirageWallpaperExtension`）、开机登录项与原生移动场景转换器 |
+| [`SceneRenderer/`](SceneRenderer) | C++20 场景壁纸渲染引擎（Vulkan / MoltenVK / QuickJS / Core Audio）及烘焙、屏保与预览工具 |
+| [`VideoRenderer/`](VideoRenderer) | C++20 / ObjC++ 视频壁纸渲染引擎（AVFoundation / VideoToolbox / FFmpeg）及烘焙与预览工具 |
+| [`WebRenderer/`](WebRenderer) | 零外部依赖原生 `WKWebView` 网页壁纸渲染引擎、音频频谱捕获与 Live2D 兼容层 |
+| [`StandaloneEditor/`](StandaloneEditor) | 配套壁纸编辑器（`Mirage Editor.app`）适配源码、Metal 纹理互操作层、原生桥接与运行时打包工具 |
+| [`SteamService/`](SteamService) | 基于 .NET 10 与 SteamKit2 的独立 Steam 登录、创意工坊下载与编辑器所有权校验服务 |
+| [`scripts/`](scripts) | 顶层一键构建脚本与 FFmpeg 纯解码器构建脚本 |
+| [`website/`](website) | Mirage 官方网站（Astro）源码 |
+| [`LinuxUI/`](LinuxUI) | 独立的 Qt6 / QML 实验性 Linux 界面工程 |
 
-`Mirage/scripts/build.sh` 会读取该文件，通过临时 xcconfig 写入 App 的 Info.plist，并在构建结束后删除临时配置。也可以只对当前命令传入环境变量：
+---
 
-```bash
-MIRAGE_STEAM_WEB_API_KEY='YOUR_32_CHARACTER_STEAM_WEB_API_KEY' \
-  ./Mirage/scripts/build.sh Release
-```
+## 🤝 开发团队、致谢与支持
 
-没有内置 Key 时 App 仍可正常编译，开发者可以在运行后的设置中填写自己的 Key。
+### 核心团队
 
-## GitHub Actions 自动打包
+| 开发者 | 角色 | GitHub |
+| :--- | :--- | :--- |
+| **Xiaoci Wang** | 项目作者 · 核心开发者 | [@laobamac](https://github.com/laobamac) |
+| **Jiale Yu** | 核心开发者 · Mirage Mobile 作者 | [@dawalishi821](https://github.com/dawalishi821) |
+| **Pikachu Ren** | 开发者 | [@PIKACHUIM](https://github.com/PIKACHUIM) |
+| **Yinan Qin** | 开发者 | [@elysia-best](https://github.com/elysia-best) |
 
-[Build macOS App](.github/workflows/build-macos.yml) 会在以下情况使用 `macos-15-intel` 和 `macos-15` 自动构建三个渲染器和 Mirage（x86_64 和 arm64）：
+### 开源致谢
 
-- 推送到 `main`；
-- 推送名称以 `v` 开头的标签；
-- 在 Actions 页面手动运行。
+Mirage 的实现离不开众多优秀开源项目的支持，在此一并致谢：
+[MoltenVK](https://github.com/KhronosGroup/MoltenVK) · [FFmpeg](https://ffmpeg.org/) · [dav1d](https://code.videolan.org/videolan/dav1d) · [QuickJS](https://bellard.org/quickjs/) · [glslang](https://github.com/KhronosGroup/glslang) · [SPIRV-Reflect](https://github.com/KhronosGroup/SPIRV-Reflect) · [VulkanMemoryAllocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) · [Eigen](https://eigen.tuxfamily.org/) · [SteamKit2](https://github.com/SteamRE/SteamKit) · [DepotDownloader](https://github.com/SteamRE/DepotDownloader) · [Sparkle](https://sparkle-project.org/) · [Wine](https://www.winehq.org/) · [FEX](https://github.com/FEX-Emu/FEX) · [DXVK](https://github.com/doitsujin/dxvk)
 
-首次运行前，在仓库的 **Settings → Secrets and variables → Actions** 中添加 Repository Secret：
+### 💬 社区与反馈
 
-```text
-MIRAGE_STEAM_WEB_API_KEY      32 位 Steam Web API Key
-MIRAGE_SPARKLE_PRIVATE_KEY    Mirage 专用 Sparkle Ed25519 私钥
-APPLE_DEVELOPER_ID_APPLICATION_P12             Base64 编码的 Developer ID Application P12 证书
-APPLE_DEVELOPER_ID_APPLICATION_P12_PASSWORD    P12 证书密码
-APPLE_NOTARY_APPLE_ID                          Apple ID
-APPLE_NOTARY_PASSWORD                          Apple ID 专用密码
-APPLE_DEVELOPER_TEAM_ID                        Apple Developer Team ID
-```
+- **提交问题与建议**：[GitHub Issues](https://github.com/laobamac/MirageWallpaper/issues/new/choose)
+- **QQ 交流群**：`2160040437`
 
-如果本机安装了 GitHub CLI，也可以执行：
+### 💖 支持 Mirage
 
-```bash
-gh secret set MIRAGE_STEAM_WEB_API_KEY < .secrets/steam_web_api_key
-```
+Mirage 将持续保持免费与开源开发。如果它为你的桌面带来了愉悦与效率，欢迎按意愿赞助支持持续维护与兼容性改进：
 
-`MIRAGE_SPARKLE_PRIVATE_KEY` 只用于 Actions 生成 Ed25519 签名的更新包和 appcast。它绝不能提交到仓库；应保留登录钥匙串中的原始密钥，并另存一份离线备份。客户端仅包含可公开的公钥。
+- **爱发电**：[ifdian.net/a/laobamac](https://www.ifdian.net/a/laobamac)
+- **USDT**：`0xFc0a5C52e3A085FEc7b077FE3D2C413114Bf880D`
 
-如需在同一次 Action 中编译免登录下载组件，将组件源码放在独立的 **Private** 仓库，再为 MirageWallpaper 配置：
+<details>
+<summary><b>展开查看微信支付 / 支付宝 / 爱发电赞助二维码</b></summary>
 
-| 类型 | 名称 | 内容 |
-| --- | --- | --- |
-| Repository Variable | `MIRAGE_DIRECT_WORKSHOP_REPOSITORY` | 私有组件仓库的 `owner/name` |
-| Repository Variable | `MIRAGE_DIRECT_WORKSHOP_REF` | 私有组件的完整 40 位提交 SHA，两种架构使用同一版本 |
-| Repository Secret | `MIRAGE_DIRECT_WORKSHOP_DEPLOY_KEY` | 仅用于读取上述私有仓库的 SSH 部署私钥；对应公钥加入私有仓库 Deploy keys，不启用写权限 |
+<br />
 
-私有仓库须包含 `Service`、`Tests/Tests.csproj`、`Tests/Program.cs`、`build.sh` 和 `LICENSE`；保留原来的 `Service/VerificationKey.cs` 公钥，不要重新生成签名身份。`secrets/`、签发私钥和测试激活码均不提交，也不配置到 Actions。工作流在 runner 临时目录读取指定提交，运行私有组件测试并编译，仅将 `dist` 二进制打入 App；私有源码和编译日志不会作为 artifact 上传。打包后会验证辅助进程可以运行，并拒绝无效激活码。
+<div align="center">
+  <table>
+    <tr>
+      <td align="center"><img src="website/public/images/support/afdian.jpg" width="160" alt="爱发电" /><br /><sub><b>爱发电</b></sub></td>
+      <td align="center"><img src="website/public/images/support/wechat-pay.png" width="160" alt="微信支付" /><br /><sub><b>微信支付</b></sub></td>
+      <td align="center"><img src="website/public/images/support/alipay.jpg" width="160" alt="支付宝" /><br /><sub><b>支付宝</b></sub></td>
+    </tr>
+  </table>
+</div>
 
-三项全部未配置时构建普通版本；配置不完整或私有组件构建失败时整个任务失败，避免悄悄发布缺少功能的版本。更新组件后修改 `MIRAGE_DIRECT_WORKSHOP_REF`，再手动运行 Action 或触发下一次主仓库构建。只更新私有仓库不会自动触发主仓库。
+</details>
 
-Workflow 为每次构建自动将完整 Git commit 与 `git rev-list --count` 生成的递增构建号写入 App，因此不需要手动更新版本号。只有构建号更高的 commit 才会被安装，避免把较新的开发构建降级为较旧 Release。
+---
 
-- 推送 `v*` 标签会创建正式 GitHub Release，并写入稳定更新源；
-- 推送 `main` 会替换滚动的 `prerelease` GitHub Release，并写入 beta 更新源；
-- App 默认自动检查并下载正式版；在“设置 → 软件更新”关闭自动更新后不再后台检查或下载，但仍可手动检查；开启“接收测试版更新”后，Sparkle 会同时检查 beta channel；
-- 两个架构各自使用独立 appcast，更新包、appcast 和更新说明均经 Sparkle Ed25519 签名。
+## 📄 开源协议
 
-App 更新后的下一次启动会同时检查已经安装到 `~/Library/Screen Savers` 的 Mirage 屏保组件；仅当其构建号落后于 App 内置组件时才会原子替换并重启相关系统屏保服务。
+本项目基于 **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)** 协议开源。第三方组件许可证详见各子目录 `Licenses/` 文件夹。
 
-GitHub Secrets 可以避免 Key 出现在仓库和普通构建日志中，但无法让客户端内置 Key 成为真正的秘密：发布后的 App 必须包含它，有能力分析 App 的人仍可以提取。若未来需要不可提取的凭据，应把对应请求放到受控服务端，由服务端持有 Key；不要依赖客户端混淆。
-
-Workflow 会在临时钥匙串中导入 Developer ID Application 证书，以 Hardened Runtime 和安全时间戳签名完整 App，提交 Apple 公证、装订公证凭证，并在打包前通过签名、公证凭证和 Gatekeeper 校验。Sparkle Ed25519 签名继续独立保护后续更新的真实性。
-
-## 数据目录
-
-| 数据 | 默认位置 |
-| --- | --- |
-| Mirage 本地壁纸 | `~/Library/Application Support/Mirage/Wallpapers` |
-| Mirage 创意工坊下载内容 | `~/Library/Application Support/Mirage/Workshop/content/431960` |
-| 系统 Steam 创意工坊内容 | `~/Library/Application Support/Steam/steamapps/workshop/content/431960` |
-| 创意工坊预览缓存 | `~/Library/Caches/Mirage/WorkshopCache` |
-| 壁纸运行时设置 | `UserDefaults` |
-| 动态屏保配置 | `~/Library/Application Support/Mirage/screensaver.json` |
-| 已安装动态屏保 | `~/Library/Screen Savers/MirageScreenSaver.saver` |
-
-Mirage 会同时发现系统 Steam、Mirage 下载目录和自定义目录中的有效作品。
-
-## 仓库结构
-
-```text
-.
-├── Mirage/                 # SwiftUI / AppKit 主应用与打包脚本
-│   └── Mirage Screen Saver/ # 独立动态屏保目标
-├── SteamService/           # SteamKit2 登录服务与参考 DepotDownloader 设计的下载器
-├── SceneRenderer/          # C++20 + Vulkan/MoltenVK 场景渲染器
-├── WebRenderer/            # WKWebView 网页渲染器
-├── VideoRenderer/          # AVFoundation 视频渲染器
-├── assets/                 # 场景运行时资源、材质、着色器、字体和 LUT
-├── .github/workflows/      # macOS 自动构建与打包
-└── LICENSE
-```
-
-## 独立调试渲染器
-
-```bash
-SceneRenderer/build/macos-clang-release/Tools/SceneViewer/SceneViewer <scene.pkg>
-WebRenderer/build/release/Tools/WebViewer/WebViewer <web-wallpaper-directory>
-VideoRenderer/build/release/Tools/VideoViewer/VideoViewer <video-wallpaper-directory>
-```
-
-桌面 Host 分别输出到各项目构建目录下的 `Tools/SceneWallpaper`、`Tools/WebWallpaper` 和 `Tools/VideoWallpaper`。
-
-## 贡献
-
-提交前请至少确认：
-
-1. 三个渲染器可以独立构建；
-2. `./scripts/build_all.sh` 能生成完整 App Bundle；
-3. App Bundle 中包含三个渲染器、运行时动态库、MoltenVK ICD 和 `assets`；
-4. 没有提交 API Key、Steam 登录数据、构建目录或用户壁纸。
-
-## 开发团队
-
-| 姓名 | 身份 | GitHub |
-| --- | --- | --- |
-| Xiaoci Wang | 项目作者 · 开发者 | [@laobamac](https://github.com/laobamac) |
-| Jiale Yu | 开发者 | [@dawalishi821](https://github.com/dawalishi821) |
-| Pikachu Ren | 开发者 | [@PIKACHUIM](https://github.com/PIKACHUIM) |
-| Yinan Qin | 开发者 | [@elysia-best](https://github.com/elysia-best) |
-
-## 鸣谢
-
-- [SteamKit2](https://github.com/SteamRE/SteamKit) — Mirage 内置 Steam 服务的直接依赖，版本 3.4.0，使用 LGPL-2.1 许可证
-- [DepotDownloader](https://github.com/SteamRE/DepotDownloader) — 创意工坊清单、CDN 分块下载与校验流程的重要设计参考，使用 GPL-2.0 许可证；Mirage 不捆绑其可执行程序
-- [MoltenVK](https://github.com/KhronosGroup/MoltenVK) 提供运行时转译
-- [wallpaper-engine-mac](https://github.com/MrWindDog/wallpaper-engine-mac) 的UI框架 
-- [waywallen/ParticleSystem](https://github.com/waywallen/open-wallpaper-engine/blob/main/src/Scene/Particle/ParticleSystem.cpp) 的粒子系统 
-- [laobamac/OpenMetalWallpaper](https://github.com/laobamac/OpenMetalWallpaper) 的模型解析 
-- [rstd](https://github.com/hypengw/rstd)
-
-## 许可证
-
-Mirage 使用 [GPL-3.0](LICENSE) 发布。Steam 服务相关第三方声明位于 [`SteamService/Licenses`](SteamService/Licenses)，其余第三方代码与资源继续遵循各自许可证。Mirage 与 Valve、Steam 或 Wallpaper Engine 没有关联，也未获得其官方认可。
-
-`StandaloneEditor/` 中的独立编辑器适配代码按其 [README](StandaloneEditor/README.md#许可与商业条款) 所述专有条款提供，不属于主项目的 GPL-3.0 授权范围。Wallpaper Engine 的专有程序、界面代码及资源不包含在本仓库中。
-
-可选的免登录工坊下载默认关闭，需要在「设置 → 通用」输入本机专用激活码。该模式仅支持下载，不支持 Steam 订阅、收藏或评论。其独立辅助组件不包含在本开源仓库中；未提供该组件的构建仍可正常使用 Steam 下载。发布构建通过 `MIRAGE_DIRECT_WORKSHOP_BUNDLE` 指定预编译组件目录，勿将私有源码或激活签发材料加入仓库。
+<div align="center">
+  <sub>Copyright © 2026 王孝慈. All rights reserved.</sub>
+</div>

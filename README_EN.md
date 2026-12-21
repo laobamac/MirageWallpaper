@@ -1,335 +1,333 @@
-<!--
-  MirageWallpaper
-  Copyright © 2026 王孝慈. All rights reserved.
--->
+<div align="center">
 
-<p align="center">
-  <img src="Mirage/Mirage%20Wallpaper/Resources/Assets.xcassets/AppIcon.appiconset/icon_256.png" width="128" alt="Mirage icon">
+<img src="Mirage/Mirage%20Wallpaper/Resources/Assets.xcassets/AppIcon.appiconset/icon_512.png" width="120" height="120" alt="Mirage Icon" />
+
+# Mirage
+
+**Next-Generation Native Live Wallpaper Engine & Ecosystem for macOS**
+
+*Scene · Web · Video · Screen Saver & Dynamic Lock Screen · Companion Editor · Android Sync*
+
+<p>
+  <a href="README.md">简体中文</a> &nbsp;·&nbsp;
+  <strong>English</strong>
 </p>
 
-<h1 align="center">Mirage</h1>
+<p>
+  <a href="https://mirage.simplehac.cn">Website</a> &nbsp;·&nbsp;
+  <a href="https://github.com/laobamac/MirageWallpaper/releases">Releases</a> &nbsp;·&nbsp;
+  <a href="#mirage-editor">Mirage Editor</a> &nbsp;·&nbsp;
+  <a href="#mirage-mobile">Mirage Mobile (Android)</a> &nbsp;·&nbsp;
+  <a href="https://github.com/laobamac/MirageWallpaper/issues/new/choose">Issues</a>
+</p>
 
-<p align="center">
-  English · <a href="README.md">简体中文</a>
+<p>
+  <a href="https://github.com/laobamac/MirageWallpaper/releases"><img src="https://img.shields.io/github/v/release/laobamac/MirageWallpaper?style=for-the-badge&logo=github&label=Release&color=6366F1" alt="Latest Release" /></a>
+  <a href="https://github.com/laobamac/MirageWallpaper/releases"><img src="https://img.shields.io/github/downloads/laobamac/MirageWallpaper/total?style=for-the-badge&logo=github&label=Downloads&color=10B981" alt="Total Downloads" /></a>
+  <a href="https://github.com/laobamac/MirageWallpaper/stargazers"><img src="https://img.shields.io/github/stars/laobamac/MirageWallpaper?style=for-the-badge&logo=github&label=Stars&color=F59E0B" alt="GitHub Stars" /></a>
+  <img src="https://img.shields.io/badge/macOS-14.2%2B-0F172A?style=for-the-badge&logo=apple&logoColor=white" alt="macOS 14.2+" />
+  <img src="https://img.shields.io/badge/Arch-Apple%20Silicon%20%7C%20Intel-1E293B?style=for-the-badge&logo=apple&logoColor=white" alt="Apple Silicon and Intel" />
+</p>
+<p>
+  <a href="https://github.com/laobamac/MirageWallpaper/actions/workflows/build-macos.yml"><img src="https://img.shields.io/github/actions/workflow/status/laobamac/MirageWallpaper/build-macos.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=Build" alt="macOS Build Status" /></a>
+  <a href="https://github.com/laobamac/MirageWallpaper/actions/workflows/editor-native-arm64.yml"><img src="https://img.shields.io/github/actions/workflow/status/laobamac/MirageWallpaper/editor-native-arm64.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=Editor%20ARM64" alt="Editor ARM64 Build Status" /></a>
+  <a href="https://github.com/dawalishi821/MirageMobile/"><img src="https://img.shields.io/badge/Android-Mirage%20Mobile-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Mirage Mobile for Android" /></a>
+  <img src="https://img.shields.io/badge/QQ%20Group-2160040437-12B7F5?style=for-the-badge&logo=tencentqq&logoColor=white" alt="QQ Group 2160040437" />
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/laobamac/MirageWallpaper?style=for-the-badge&color=0EA5E9" alt="GPL-3.0 License" /></a>
 </p>
 
 <p align="center">
-  A native macOS live-wallpaper manager and a compatible runtime for Wallpaper Engine content.
+  <a href="https://trendshift.io/repositories/119636?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-119636" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/119636/daily?language=C%2B%2B" alt="laobamac%2FMirageWallpaper | Trendshift" width="250" height="55" /></a>
 </p>
 
-<p align="center">
-<a href="https://trendshift.io/repositories/119636?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-119636" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/119636/daily?language=C%2B%2B" alt="laobamac%2FMirageWallpaper | Trendshift" width="250" height="55"/></a>
-</p>
+<br />
 
-<p align="center">
-  <a href="https://github.com/laobamac/MirageWallpaper/actions/workflows/build-macos.yml"><img alt="Build macOS App" src="https://github.com/laobamac/MirageWallpaper/actions/workflows/build-macos.yml/badge.svg"></a>
-  <img alt="macOS" src="https://img.shields.io/badge/macOS-14.2%2B-000000?logo=apple&logoColor=white">
-  <img alt="Architecture" src="https://img.shields.io/badge/architecture-x86__64%20%7C%20arm64-blue">
-  <img alt="Swift" src="https://img.shields.io/badge/Swift-5-F05138?logo=swift&logoColor=white">
-  <img alt="C++" src="https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white">
-  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
-</p>
+<img src="website/public/images/product/rendered-scene.webp" width="960" alt="Mirage rendering a live interactive scene wallpaper on macOS" />
 
-<p align="center">
-  <a href="#development-team">Development Team</a>
-</p>
+<sub>Mirage rendering a high-framerate interactive scene wallpaper natively on macOS</sub>
+
+</div>
+
+---
+
+## ✨ Why Mirage
+
+Mirage is not a wrapper or web-shell player—it is a **ground-up native macOS live wallpaper platform**. Three isolated native renderer processes power Scene, Video, and Web wallpapers independently, paired with a standalone Screen Saver, dual-mode Dynamic Lock Screen, built-in Steam Workshop integration, the adapted **Mirage Editor**, and the companion Android client **Mirage Mobile**.
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🎬 Three Isolated Native Renderers</h3>
+      <p><b>SceneRenderer</b> (Vulkan + MoltenVK + MetalFX + QuickJS), <b>VideoRenderer</b> (AVFoundation + VideoToolbox + custom FFmpeg 8.1.2 + dav1d), and <b>WebRenderer</b> (zero-dependency native WKWebView) run in isolated processes for low overhead and rock-solid stability.</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>🔒 Screen Saver & Dual Dynamic Lock Screen</h3>
+      <p>Standalone <code>MirageScreenSaver.saver</code> renders Scene, Web, and Video wallpapers even when the main app is closed. Includes automatic desktop sync plus two Dynamic Lock Screen modes: <b>Scheme A (macOS 26+ WallpaperExtension)</b> and <b>Scheme B (macOS 14.2+ lock-slot takeover)</b>.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🌐 Discover Feed & Built-in Workshop</h3>
+      <p>Powered by a dedicated <b>.NET 10 + SteamKit2</b> background service supporting Steam sign-in, curated discovery, Workshop search/filtering, subscriptions, and resumable chunked downloads—alongside direct support for existing local <code>431960</code> libraries and imported folders.</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>🎨 Mirage Editor (Companion Authoring)</h3>
+      <p>A deeply adapted macOS wallpaper editor with an on-demand runtime that keeps the main app slim. On Apple Silicon, native <b>ARM64 Wine + FEX + DXVK + MoltenVK + D3D11MetalInterop</b> shares GPU textures straight into Metal.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>📱 Companion Android App & Encrypted Sync</h3>
+      <p>Transfer original Scene, Web, and Video wallpapers bidirectionally with the official Android companion <a href="https://github.com/dawalishi821/MirageMobile/"><b>Mirage Mobile</b></a> and other Macs over <b>Mirage Sync v2</b>, or export <code>.mpkg</code> packages wirelessly to Wallpaper Engine Android.</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>⚡ Power Intelligence & 4K Offline Baking</h3>
+      <p>Fine-grained playback rules (window coverage threshold, fullscreen, audio playback, display sleep, battery mode), MetalFX upscaling, MSAA ×2/×4/×8, 10–120 FPS control, and a batch offline baker outputting up to 4K 60fps video wallpapers.</p>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 🚀 Native Rendering Engines
+
+Each wallpaper format runs inside a dedicated native process with fault isolation, unified layout/color adjustments, and purpose-built tooling:
+
+| Engine | Core Stack | Hardware Acceleration & Visuals | Interactive & Audio Features | Companion Tools |
+| :--- | :--- | :--- | :--- | :--- |
+| **SceneRenderer** | C++20 Modules · Vulkan · MoltenVK · QuickJS · glslang · SPIRV-Reflect · Eigen · VMA | **MetalFX** upscaling · MSAA (×2/×4/×8) · 50% / 75% / Native resolution scale · 10–120 FPS | Scene script runtime · live property editing · Core Audio (`wavsen`) audio reactivity | `SceneWallpaper` · `SceneScreenSaver` · `SceneBaker` · `SceneViewer` |
+| **VideoRenderer** | C++20 / ObjC++ · AVFoundation · Custom decoder-only FFmpeg 8.1.2 · `dav1d` | **VideoToolbox** decode (H.264 / HEVC / VP9 / AV1 / MPEG-2 / MPEG-4 / ProRes) + automatic transcode fallback | Disk or memory loading · fill/position/color controls · seamless looping | `VideoWallpaper` · `VideoBaker` · `VideoViewer` |
+| **WebRenderer** | C++20 / ObjC++ · Native **WKWebView** (no heavy CEF, zero third-party deps) | Native WebKit GPU compositing · crisp HiDPI output · persistent web trust guard | Desktop pointer forwarding · Live2D compatibility layer · Core Audio + vDSP 64-band FFT spectrum · NowPlaying media bridge | `WebWallpaper` · `WebScreenSaver` · `WebBaker` · `WebViewer` |
+
+---
+
+## 🧩 Companion Ecosystem: Editor & Android
+
+<a id="mirage-editor"></a>
+
+### 🎨 Mirage Editor (`StandaloneEditor`)
+
+<table>
+  <tr>
+    <td width="96" align="center" valign="middle">
+      <img src="StandaloneEditor/assets/MirageEditor.png" width="76" height="76" alt="Mirage Editor Icon" />
+    </td>
+    <td valign="middle">
+      <b>Deeply Adapted Wallpaper Editor for macOS</b><br />
+      Install, repair, or manage directly from Mirage Settings to create and customize Scene, Web, and Video wallpapers with native macOS integration.
+    </td>
+  </tr>
+</table>
+
+- **On-Demand Runtime Delivery**: The editor runtime is signed, notarized, and downloaded separately on demand, keeping `Mirage.app` lightweight (CI enforces a < 110 MB app bundle ceiling).
+- **Native Apple Silicon Pipeline (`arm64`)**: Built from pinned open-source **ARM64 Wine + FEX**, paired with **DXVK + MoltenVK** and Mirage's **`D3D11MetalInterop`** for shared GPU textures straight to Metal, alongside `ShaderOptimizer`, `NativeCompositor`, a native macOS `ProjectPicker` bridge, and system audio routing.
+- **Native Intel Support (`x86_64`)**: Dedicated signed and notarized Intel runtime package.
+- **Ownership Verification & Safe Launch**: Verifies Wallpaper Engine ownership via the embedded Steam service prior to launch, guarded by single-use launch tickets (`--launch-ticket`) and single-instance window activation.
 
 > [!IMPORTANT]
-> **Mirage is still in an early stage.** If you encounter a problem, please file a detailed [GitHub Issue](https://github.com/laobamac/MirageWallpaper/issues/new/choose) with your macOS/App version, reproduction steps, expected and actual results, and relevant logs. You can also join the QQ feedback group: **2160040437**.
+> Launching **Mirage Editor** and retrieving editor assets requires signing in with a Steam account that owns a legitimate copy of Wallpaper Engine.
 
-Mirage uses SwiftUI and AppKit for wallpaper browsing, management, and macOS integration. Three independent renderer processes play scene, web, and video wallpapers. It can discover local Wallpaper Engine-style wallpaper packages, browse the Steam Workshop, sign in to Steam, and download supported Workshop items.
+<a id="mirage-mobile"></a>
 
-> Mirage is actively developed. Compatibility with Wallpaper Engine scene content is still improving, and complex works may differ in effects, scripts, or materials.
+### 📱 Companion Android Client (Mirage Mobile) & Cross-Device Sync
 
-## Support Mirage
+Mirage ships two native wireless transfer pipelines to cover both the Mirage ecosystem and existing Android setups:
 
-Mirage will remain free and open for development. If it brings value to your desktop, voluntary support is warmly appreciated; every contribution helps fund maintenance, compatibility improvements, and new features. Sponsorship is entirely optional and never affects functionality.
+| Pipeline | Target Client | Protocol & Security | Capabilities |
+| :--- | :--- | :--- | :--- |
+| **Mirage Sync v2** | [**Mirage Mobile (Official Android App)**](https://github.com/dawalishi821/MirageMobile/) & peer macOS Mirage devices | `MRGSYNC1` · Bonjour (`_mirage-sync._tcp`) discovery · **SPAKE2 / ECDH-P256** key exchange · **AES-GCM** encrypted frames · 6-digit PIN / QR pairing | **Bidirectional lossless transfer** of original `scene`, `web`, and `video` wallpapers · persistent trust store · resumable transfers · conflict policies |
+| **Wallpaper Engine Android** | Wallpaper Engine Android (Android 10+) | Native multicast discovery & PIN pairing compatibility | Built-in C++20 **`SceneMobileConverter`** (shader rewriting & texture transcoding) and pre-rendered video export into `.mpkg` packages |
 
-| Afdian | WeChat Pay | Alipay |
-| --- | --- | --- |
-| <a href="https://www.ifdian.net/a/laobamac"><img src="Mirage/Mirage%20Wallpaper/Resources/Sponsorship/afdian.jpg" width="180" alt="Sponsor laobamac on Afdian"></a><br>Click the image to open Afdian | <img src="Mirage/Mirage%20Wallpaper/Resources/Sponsorship/wechat-pay.png" width="180" alt="WeChat Pay sponsorship QR code"> | <img src="Mirage/Mirage%20Wallpaper/Resources/Sponsorship/alipay.jpg" width="180" alt="Alipay sponsorship QR code"> |
+---
 
-International users may also support via USDT:
+## 🏗️ Architecture
 
-```text
-0xFc0a5C52e3A085FEc7b077FE3D2C413114Bf880D
+```mermaid
+flowchart LR
+    subgraph UI["Mirage.app (SwiftUI Control Plane)"]
+        Lib["Library / Discover / Workshop / Subscriptions"]
+        Ctrl["Multi-Display / Playlists / Power Rules / Bake Queue"]
+    end
+
+    subgraph Renderers["Isolated Renderers & Offline Bakers"]
+        Scene["SceneWallpaper & SceneBaker (Vulkan + MoltenVK + MetalFX)"]
+        Video["VideoWallpaper & VideoBaker (AVFoundation + FFmpeg 8.1.2)"]
+        Web["WebWallpaper & WebBaker (Native WKWebView + Core Audio FFT)"]
+    end
+
+    subgraph System["macOS System Integration"]
+        Saver["MirageScreenSaver.saver (Standalone Saver / Lock Scheme B)"]
+        Ext["MirageWallpaperExtension.appex (Lock Scheme A, macOS 26+)"]
+        Login["Mirage Login Item (Launch at Login)"]
+    end
+
+    subgraph Ecosystem["Services & Companion Ecosystem"]
+        Steam["MirageSteamService (.NET 10 + SteamKit2)"]
+        Editor["Mirage Editor.app (ARM64 Wine+FEX / x86_64 + D3D11MetalInterop)"]
+        Mobile["Mirage Mobile (Android) & Peer Macs (Mirage Sync v2)"]
+        WEAndroid["Wallpaper Engine Android (.mpkg / SceneMobileConverter)"]
+    end
+
+    UI -->|Control Channel| Renderers
+    UI -->|Config Sync / XPC| System
+    UI -->|JSON IPC| Steam
+    UI -->|On-Demand Runtime & Ticket| Editor
+    Steam -->|Ownership & Assets| Editor
+    UI -->|Bonjour + SPAKE2 + AES-GCM| Mobile
+    UI -->|Native Pairing + C++20 Converter| WEAndroid
 ```
 
-Please independently verify the network, address, and amount before transferring.
+---
 
-## Highlights
+## 🎛️ Desktop Polish & Power Intelligence
 
-- Supports `scene`, `web`, and `video` live wallpapers.
-- Browses installed wallpapers with search, sorting, type/source/tag/content-rating filters, and favorites.
-- Imports directories containing `project.json`, or turns `.mp4`, `.mov`, and `.m4v` files into local wallpaper packages.
-- Browses Workshop trending, recent, popular, top-rated, and tag-based content.
-- Detects and downloads Workshop presets; asks before downloading a required base wallpaper.
-- Includes an embedded Steam service based on [SteamKit2 3.4.0](https://github.com/SteamRE/SteamKit), with QR, password, and Steam Guard sign-in. Refresh tokens are stored in macOS Keychain.
-- Calls SteamKit2 manifest and CDN APIs directly for Workshop downloads. The implementation follows proven design patterns from [DepotDownloader](https://github.com/SteamRE/DepotDownloader) without bundling or launching its executable.
-- Reuses one persistent Steam session instead of starting and signing in again for every download.
-- Downloads up to three Workshop items concurrently with live CDN byte counts, speed, progress, and estimated time remaining. Each task can be canceled independently.
-- Plays downloaded works directly and exposes volume, playback rate, fill mode, position, and wallpaper-provided properties.
-- Per-display playlists can rotate wallpapers by timer, logon, time of day, day of week, or video end, with sorted/random order and transitions.
-- Supports multi-display coverage, menu-bar controls, login launch, the subscribed-items tab, and restoring a desktop placeholder image.
-- Installs Mirage's standalone dynamic screen saver, which independently plays video and scene wallpapers while retaining the selected preset and custom properties.
-- Offers two experimental dynamic lock-screen schemes. Scheme A requires macOS 26+, and Scheme B requires macOS 14.2+. Both support video, scene, and trusted web wallpapers. Web wallpapers render live and stay muted on the lock screen.
-- Optionally follows desktop wallpaper selections and playlist changes for the screen saver and dynamic lock screen independently, using the system main display by default or a selected source display.
-- Lets you continue, mute, pause, or stop playback when another app is fullscreen, another app plays audio, the display sleeps, or the Mac is on battery.
-- Restores playback after macOS "click wallpaper to reveal desktop" interaction.
-- Shows a security confirmation before first running a web wallpaper and supports Wallpaper Engine user properties and mouse events.
+- **Multi-Display & Notch Support**: Independent wallpaper selection, playlists, and stop controls per connected display; built-in MacBook notch mask (`DesktopWallpaperNotchMask`) for clean menu bar blending.
+- **Playlists & Live Customization**: Ordered/shuffled playback with schedule and transition controls; real-time user properties, color adjustments, and fill/position presets automatically synced to Screen Saver and Dynamic Lock Screen.
+- **Granular Power & Playback Rules**:
+  - **Other app focused / playing audio**: Keep running, mute, or pause.
+  - **Window coverage pause**: Configurable 1%–100% screen coverage threshold to automatically pause rendering when occluded.
+  - **Fullscreen app / display asleep / laptop on battery**: Keep running, pause, or **stop & free memory**.
+  - **Localized Interface**: Native Simplified Chinese, Traditional Chinese, and English UI.
 
-## Rendering Architecture
+> [!NOTE]
+> **Dynamic Lock Screen**: **Scheme A** (macOS 26+) uses reverse-engineered system wallpaper extension APIs and may be affected by future macOS updates; **Scheme B** (macOS 14.2+) temporarily takes over the system wallpaper slot while locked using Mirage's screen saver module and restores your desktop on unlock. Both support Scene, Web, and Video wallpapers with optional desktop-follow sync.
 
-| Component | Technology | Responsibility |
-| --- | --- | --- |
-| Mirage | SwiftUI, AppKit | UI, wallpaper library, Workshop, settings, process management, and macOS integration |
-| SceneWallpaper | C++20, Vulkan, MoltenVK | `scene.pkg` / `scene.json`, materials, particles, LUTs, text, and user properties |
-| WebWallpaper | Objective-C++, WKWebView | HTML wallpapers, JavaScript, media, mouse events, and user properties |
-| VideoWallpaper | Objective-C++, AVFoundation | Video looping, volume, playback rate, and fill mode |
-| MirageScreenSaver | Swift, WebKit, AVFoundation, Metal | Independently installed dynamic screen-saver host |
+---
 
-Renderers run as separate processes. Mirage sends line-delimited JSON control messages through standard input, so a renderer failure does not directly corrupt the main application.
+## 📦 Download & Installation
 
-## Steam Workshop
+Official releases ship native **Apple Silicon (`arm64`)** and **Intel (`x86_64`)** archives—**Apple Developer ID signed, notarized, and stapled**—with **Sparkle EdDSA-signed auto-updates** across Stable and Beta channels.
 
-Mirage uses two independent Steam integrations:
+| Item | Requirement |
+| :--- | :--- |
+| **Operating System** | macOS 14.2 Sonoma or newer (macOS 26+ required for Dynamic Lock Screen Scheme A) |
+| **Architecture** | Apple Silicon (`arm64`) or Intel (`x86_64`) |
+| **Downloads** | [GitHub Releases](https://github.com/laobamac/MirageWallpaper/releases) · [mirage.simplehac.cn](https://mirage.simplehac.cn) |
+| **Android Companion** | [dawalishi821/MirageMobile](https://github.com/dawalishi821/MirageMobile/) |
 
-| Purpose | Service | API key required? |
-| --- | --- | --- |
-| Browsing, search, and Workshop metadata | Steam Web API | Yes |
-| Sign-in, Steam Guard, and downloading works | Embedded Steam service (SteamKit2; download flow informed by DepotDownloader) | No; a Steam account is required |
+1. Download `Mirage-*-macOS-arm64.zip` (Apple Silicon) or `Mirage-*-macOS-x86_64.zip` (Intel) from [Releases](https://github.com/laobamac/MirageWallpaper/releases).
+2. Extract and move `Mirage.app` into `/Applications`.
+3. Import local wallpapers, point Mirage to an existing Steam Workshop folder (`431960`), or sign in with Steam to browse and download directly from the built-in Workshop.
 
-The built-in Steam Web API key is only used for initial browsing and is shared by all users. To avoid shared-rate-limit congestion, set your own key in **Settings → General → Steam API Key**. Obtain one from the [Steam API Key page](https://steamcommunity.com/dev/apikey).
+---
 
-Users in mainland China can choose the SteamCF browsing mirror in Settings. It only proxies Workshop browsing APIs; it does not accelerate Steam sign-in or content downloads and is only available in mainland China.
+## 🛠️ Build from Source
 
-Mirage writes downloaded content to its own directory instead of reusing the system Steam client's data:
+<details>
+<summary><b>Expand prerequisites and local build commands</b></summary>
 
-```text
-~/Library/Application Support/Mirage/Workshop/content/431960
-```
+### Prerequisites
 
-After sign-in, the Steam session remains active while Mirage runs. Mirage resolves items concurrently through the shared session and uses bounded CDN chunk concurrency to serve up to three items fairly. Canceling one task does not interrupt other downloads.
-
-Mirage directly depends on SteamKit2 to communicate with Valve services. Its overall approach to manifest resolution, CDN server selection, chunk transfer, validation, and resumable reuse is informed by DepotDownloader. Mirage uses its own embedded service and task scheduler; it does not include the DepotDownloader command-line application or launch an external downloader.
-
-Workshop presets are explicitly marked in browsing, details, download management, and installed views. A preset contains property values and optional assets, but depends on a base wallpaper. If the dependency is installed, selecting the preset applies it immediately and opens customization. Otherwise, Mirage displays the dependency's name and size and asks whether to download it as well. Presets and base wallpapers remain separate installed items.
-
-## Wallpaper Package Format
-
-A wallpaper directory uses `project.json` as its entry point:
-
-```text
-wallpaper-folder/
-├── project.json
-├── preview.jpg
-└── wallpaper-file
-```
-
-Minimal video-wallpaper example:
-
-```json
-{
-  "title": "My Wallpaper",
-  "type": "video",
-  "file": "demo.mp4",
-  "preview": "preview.jpg"
-}
-```
-
-| `type` | Typical entry | Renderer |
-| --- | --- | --- |
-| `scene` | `scene.pkg`, `scene.json` | SceneWallpaper |
-| `web` | An HTML file, usually `index.html` | WebWallpaper |
-| `video` | A common video file | VideoWallpaper |
-
-Mirage resolves the declared entry point and supports some non-standard directory layouts for compatibility. A valid `project.json` is still required.
-
-## System and Build Requirements
-
-- Intel (`x86_64`) or Apple Silicon (`arm64`) Mac
-- macOS 14.2 or later
-- Full Xcode installation
-- Homebrew
-- CMake 4.3.1 or later
-- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
-- Homebrew LLVM, Ninja, pkg-config, MoltenVK, Vulkan Loader/Headers, glslang, GLFW, FreeType, Fontconfig, LZ4, and FFmpeg
-
-Install dependencies:
+- **Xcode** with the **macOS 26 SDK**
+- **CMake ≥ 4.3.1** (required for `SceneRenderer` C++20 module BMI generation with Clang 22)
+- **.NET 10 SDK** (for publishing the self-contained `MirageSteamService` binary)
+- **Homebrew dependencies**:
 
 ```bash
-xcode-select --install
-brew install cmake ninja pkg-config llvm molten-vk vulkan-loader vulkan-headers \
+brew install cmake ninja pkg-config llvm@22 vulkan-loader vulkan-headers \
   glslang glfw freetype fontconfig lz4 ffmpeg dav1d nasm
 ```
 
-Renderer scripts automatically build a pinned decoder-only FFmpeg. Mobile scene export uses the built-in C++ converter with no external `ffmpeg` CLI or `EtcTool` dependency. dav1d supplies AV1 decoding; nasm supplies Intel assembly support.
-
-## Build from Source
+### Build Steps
 
 ```bash
+# 1. Clone the repository
 git clone https://github.com/laobamac/MirageWallpaper.git
 cd MirageWallpaper
 
-./scripts/build_all.sh
+# 2. Build the custom decoder-only FFmpeg 8.1.2 (VideoToolbox + dav1d)
+./scripts/build_ffmpeg.sh
 
-open "Mirage/dist/Mirage.app"
+# 3. Build all three renderers and Mirage.app (Release by default)
+LLVM_FORMULA=llvm@22 ./scripts/build_all.sh
 ```
 
-The resulting application is located at:
+The assembled app bundle is output to `Mirage/dist/Mirage.app`.
 
-```text
-Mirage/dist/Mirage.app
-```
+### Useful Targets & Environment Variables
 
-The app includes `MirageScreenSaver.saver`, which can be installed from **Settings → Screen Saver**. It is copied to `~/Library/Screen Savers` for the current user and does not require Mirage to remain running. The packaging script embeds the scene screen-saver runtime and required resources.
+| Target / Variable | Description |
+| :--- | :--- |
+| `./scripts/build_all.sh debug` | Debug build |
+| `./scripts/build_all.sh renderers` | Build only `SceneRenderer`, `WebRenderer`, and `VideoRenderer` |
+| `./scripts/build_all.sh scene \| web \| video` | Build a single renderer |
+| `./scripts/build_all.sh app` | Build and bundle `Mirage.app` (assumes renderers are built) |
+| `./scripts/build_all.sh clean` | Clean all sub-project build directories and outputs |
+| `JOBS=N` | Override parallel build jobs (defaults to logical CPU count) |
+| `MIRAGE_ARCH=arm64\|x86_64` | Target architecture (defaults to current host architecture) |
+| `MIRAGE_STEAM_WEB_API_KEY=<32-hex>` | Optional built-in Steam Web API Key (can also be configured in-app) |
 
-`build_all.sh` builds the three renderers, Steam service, and main app in order, then packages the complete app bundle. Use `./scripts/build_all.sh debug` for a Debug build or `./scripts/build_all.sh app` to rebuild only the app.
+</details>
 
-### Configure a Built-in Steam Web API Key Locally
+---
 
-The source tree does not contain a default API key. For a complete local package, place your key in a Git-ignored file:
+## 🗂️ Repository Layout
 
-```bash
-mkdir -p .secrets
-chmod 700 .secrets
-printf '%s\n' 'YOUR_32_CHARACTER_STEAM_WEB_API_KEY' > .secrets/steam_web_api_key
-chmod 600 .secrets/steam_web_api_key
-```
+| Directory | Description |
+| :--- | :--- |
+| [`Mirage/`](Mirage) | Main macOS SwiftUI app, `MirageScreenSaver`, `MirageWallpaperExtension`, Login Item, and native C++20 `SceneMobileConverter` |
+| [`SceneRenderer/`](SceneRenderer) | C++20 Scene wallpaper engine (Vulkan / MoltenVK / QuickJS / Core Audio) with Baker, ScreenSaver, and Viewer tools |
+| [`VideoRenderer/`](VideoRenderer) | C++20 / ObjC++ Video wallpaper engine (AVFoundation / VideoToolbox / FFmpeg) with Baker and Viewer tools |
+| [`WebRenderer/`](WebRenderer) | Zero-dependency native `WKWebView` Web wallpaper engine, Core Audio FFT spectrum capture, and Live2D compatibility layer |
+| [`StandaloneEditor/`](StandaloneEditor) | Companion `Mirage Editor.app` adaptation sources, `D3D11MetalInterop`, native bridge, and runtime packaging tools |
+| [`SteamService/`](SteamService) | Dedicated .NET 10 + SteamKit2 service for authentication, Workshop downloads, and editor ownership checks |
+| [`scripts/`](scripts) | Top-level build orchestration and decoder-only FFmpeg build scripts |
+| [`website/`](website) | Official Mirage website (Astro) |
+| [`LinuxUI/`](LinuxUI) | Separate experimental Qt6 / QML Linux frontend |
 
-`Mirage/scripts/build.sh` reads this file, writes it through a temporary xcconfig into the App's `Info.plist`, and removes the temporary configuration when the build ends. You can instead provide the environment variable for one command:
+---
 
-```bash
-MIRAGE_STEAM_WEB_API_KEY='YOUR_32_CHARACTER_STEAM_WEB_API_KEY' \
-  ./Mirage/scripts/build.sh Release
-```
+## 🤝 Team, Credits & Sponsorship
 
-Without a built-in key, the App still builds normally; set a key in Settings after launching it.
+### Core Team
 
-## GitHub Actions Packaging
+| Developer | Role | GitHub |
+| :--- | :--- | :--- |
+| **Xiaoci Wang** | Creator · Core Developer | [@laobamac](https://github.com/laobamac) |
+| **Jiale Yu** | Core Developer · Mirage Mobile Author | [@dawalishi821](https://github.com/dawalishi821) |
+| **Pikachu Ren** | Developer | [@PIKACHUIM](https://github.com/PIKACHUIM) |
+| **Yinan Qin** | Developer | [@elysia-best](https://github.com/elysia-best) |
 
-[Build macOS App](.github/workflows/build-macos.yml) uses `macos-15-intel` and `macos-15` to build all three renderers and Mirage for x86_64 and arm64 when:
+### Open-Source Acknowledgments
 
-- changes are pushed to `main`;
-- a tag beginning with `v` is pushed; or
-- the workflow is run manually from the Actions page.
+Mirage stands on the shoulders of remarkable open-source projects:
+[MoltenVK](https://github.com/KhronosGroup/MoltenVK) · [FFmpeg](https://ffmpeg.org/) · [dav1d](https://code.videolan.org/videolan/dav1d) · [QuickJS](https://bellard.org/quickjs/) · [glslang](https://github.com/KhronosGroup/glslang) · [SPIRV-Reflect](https://github.com/KhronosGroup/SPIRV-Reflect) · [VulkanMemoryAllocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) · [Eigen](https://eigen.tuxfamily.org/) · [SteamKit2](https://github.com/SteamRE/SteamKit) · [DepotDownloader](https://github.com/SteamRE/DepotDownloader) · [Sparkle](https://sparkle-project.org/) · [Wine](https://www.winehq.org/) · [FEX](https://github.com/FEX-Emu/FEX) · [DXVK](https://github.com/doitsujin/dxvk)
 
-Before the first run, add these Repository Secrets in **Settings → Secrets and variables → Actions**:
+### 💬 Community & Feedback
 
-```text
-MIRAGE_STEAM_WEB_API_KEY      32-character Steam Web API key
-MIRAGE_SPARKLE_PRIVATE_KEY    Mirage's Sparkle Ed25519 private key
-APPLE_DEVELOPER_ID_APPLICATION_P12             Base64-encoded Developer ID Application P12 certificate
-APPLE_DEVELOPER_ID_APPLICATION_P12_PASSWORD    P12 certificate password
-APPLE_NOTARY_APPLE_ID                          Apple ID
-APPLE_NOTARY_PASSWORD                          Apple ID app-specific password
-APPLE_DEVELOPER_TEAM_ID                        Apple Developer Team ID
-```
+- **Bug Reports & Feature Requests**: [GitHub Issues](https://github.com/laobamac/MirageWallpaper/issues/new/choose)
+- **QQ Group**: `2160040437`
 
-If GitHub CLI is installed locally, you can run:
+### 💖 Support Mirage
 
-```bash
-gh secret set MIRAGE_STEAM_WEB_API_KEY < .secrets/steam_web_api_key
-```
+Mirage remains free and open source. If it brightens your desktop, voluntary sponsorship directly supports ongoing maintenance and compatibility work:
 
-`MIRAGE_SPARKLE_PRIVATE_KEY` is only used by Actions to generate Ed25519-signed updates and appcasts. Never commit it. Keep the original key in a logged-in keychain and maintain an offline backup. The client only contains the public key.
+- **Afdian**: [ifdian.net/a/laobamac](https://www.ifdian.net/a/laobamac)
+- **USDT**: `0xFc0a5C52e3A085FEc7b077FE3D2C413114Bf880D`
 
-To compile the optional sign-in-free download component in the same Action, keep its source in a separate **private** repository and configure MirageWallpaper as follows:
+<details>
+<summary><b>Expand Afdian / WeChat Pay / Alipay QR Codes</b></summary>
 
-| Type | Name | Value |
-| --- | --- | --- |
-| Repository variable | `MIRAGE_DIRECT_WORKSHOP_REPOSITORY` | The private component repository's `owner/name` |
-| Repository variable | `MIRAGE_DIRECT_WORKSHOP_REF` | Its full 40-character commit SHA, shared by both architecture builds |
-| Repository secret | `MIRAGE_DIRECT_WORKSHOP_DEPLOY_KEY` | An SSH deploy private key restricted to reading that repository; add its public key under the private repository's Deploy keys without write access |
+<br />
 
-The private repository must contain `Service`, `Tests/Tests.csproj`, `Tests/Program.cs`, `build.sh`, and `LICENSE`. Preserve the existing public `Service/VerificationKey.cs`; do not regenerate the signing identity. Do not commit `secrets/`, the activation signing private key, or test activation codes, or supply them to Actions. The workflow fetches the pinned commit into the runner's temporary directory, tests and compiles the helper, and bundles only its `dist` binaries. Private source and compiler logs are never uploaded as artifacts. Packaging verification checks that the helper starts and rejects an invalid activation code.
+<div align="center">
+  <table>
+    <tr>
+      <td align="center"><img src="website/public/images/support/afdian.jpg" width="160" alt="Afdian" /><br /><sub><b>Afdian</b></sub></td>
+      <td align="center"><img src="website/public/images/support/wechat-pay.png" width="160" alt="WeChat Pay" /><br /><sub><b>WeChat Pay</b></sub></td>
+      <td align="center"><img src="website/public/images/support/alipay.jpg" width="160" alt="Alipay" /><br /><sub><b>Alipay</b></sub></td>
+    </tr>
+  </table>
+</div>
 
-Leaving all three settings unset builds the standard edition. Partial configuration or a private build failure fails the job rather than silently omitting the feature. After updating the component, update `MIRAGE_DIRECT_WORKSHOP_REF` and run the Action manually or trigger the next main repository build. Changes to the private repository alone do not trigger the main workflow.
+</details>
 
-The workflow writes the full Git commit and an incrementing build number from `git rev-list --count` into the App. No manual version bump is required. Only a build with a greater build number is installed, preventing a newer development build from being downgraded to an older release.
+---
 
-- Pushing a `v*` tag creates a normal GitHub Release and stable update feed.
-- Pushing to `main` replaces the rolling `prerelease` GitHub Release and beta update feed.
-- The App checks and downloads stable updates automatically by default. Turning off automatic updates in **Settings → Software Update** stops background checking/downloading but keeps manual checks available. Enabling prerelease updates also checks the beta channel.
-- Each architecture uses an independent appcast. Update archives, appcasts, and release notes are signed with Sparkle Ed25519.
+## 📄 License
 
-On the next launch after updating, Mirage also checks any installed `MirageScreenSaver.saver`. It atomically replaces the installed component and restarts relevant screen-saver services only when its build number is older than the App's bundled component.
+Licensed under the **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)**. Third-party notices and licenses are included in the respective `Licenses/` directories across the repository.
 
-GitHub Secrets prevent a key from appearing in the repository and ordinary build logs, but they cannot make a key embedded in a distributed client truly secret. Anyone capable of inspecting the App can extract it. If a non-extractable credential is required later, move the request to a controlled server that holds the key; do not rely on client-side obfuscation.
-
-The workflow imports the Developer ID Application certificate into a temporary keychain, signs the complete App with Hardened Runtime and a secure timestamp, submits it to Apple for notarization, staples the ticket, and verifies its signature, ticket, and Gatekeeper acceptance before packaging. Sparkle Ed25519 signing continues to protect the authenticity of subsequent updates independently.
-
-## Data Directories
-
-| Data | Default location |
-| --- | --- |
-| Mirage local wallpapers | `~/Library/Application Support/Mirage/Wallpapers` |
-| Mirage Workshop downloads | `~/Library/Application Support/Mirage/Workshop/content/431960` |
-| System Steam Workshop content | `~/Library/Application Support/Steam/steamapps/workshop/content/431960` |
-| Workshop preview cache | `~/Library/Caches/Mirage/WorkshopCache` |
-| Wallpaper runtime settings | `UserDefaults` |
-| Dynamic screen-saver configuration | `~/Library/Application Support/Mirage/screensaver.json` |
-| Installed dynamic screen saver | `~/Library/Screen Savers/MirageScreenSaver.saver` |
-
-Mirage discovers valid works from the system Steam client, the Mirage download directory, and custom directories.
-
-## Repository Layout
-
-```text
-.
-├── Mirage/                 # SwiftUI / AppKit application and packaging scripts
-│   └── Mirage Screen Saver/ # Standalone dynamic screen-saver target
-├── SteamService/           # SteamKit2 authentication service and DepotDownloader-informed downloader
-├── SceneRenderer/          # C++20 + Vulkan/MoltenVK scene renderer
-├── WebRenderer/            # WKWebView web renderer
-├── VideoRenderer/          # AVFoundation video renderer
-├── assets/                 # Scene runtime assets, materials, shaders, fonts, and LUTs
-├── .github/workflows/      # macOS build and packaging automation
-└── LICENSE
-```
-
-## Run Renderers Independently
-
-```bash
-SceneRenderer/build/macos-clang-release/Tools/SceneViewer/SceneViewer <scene.pkg>
-WebRenderer/build/release/Tools/WebViewer/WebViewer <web-wallpaper-directory>
-VideoRenderer/build/release/Tools/VideoViewer/VideoViewer <video-wallpaper-directory>
-```
-
-Desktop hosts are produced under each renderer's build directory: `Tools/SceneWallpaper`, `Tools/WebWallpaper`, and `Tools/VideoWallpaper`.
-
-## Contributing
-
-Before submitting a change, verify at least that:
-
-1. All three renderers build independently.
-2. `./scripts/build_all.sh` produces a complete App bundle.
-3. The App bundle contains all three renderers, runtime libraries, the MoltenVK ICD, and `assets`.
-4. No API keys, Steam sign-in data, build directories, or user wallpapers are committed.
-
-## Development Team
-
-| Name | Role | GitHub |
-| --- | --- | --- |
-| Xiaoci Wang | Project Author · Developer | [@laobamac](https://github.com/laobamac) |
-| Jiale Yu | Developer | [@dawalishi821](https://github.com/dawalishi821) |
-| Pikachu Ren | Developer | [@PIKACHUIM](https://github.com/PIKACHUIM) |
-| Yinan Qin | Developer | [@elysia-best](https://github.com/elysia-best) |
-
-## Acknowledgements
-
-- [SteamKit2](https://github.com/SteamRE/SteamKit) — direct dependency of Mirage's embedded Steam service; version 3.4.0, licensed under LGPL-2.1.
-- [DepotDownloader](https://github.com/SteamRE/DepotDownloader) — an important design reference for Workshop manifest, CDN chunk download, and validation flows; licensed under GPL-2.0. Mirage does not bundle its executable.
-- [MoltenVK](https://github.com/KhronosGroup/MoltenVK) for runtime translation.
-- [wallpaper-engine-mac](https://github.com/MrWindDog/wallpaper-engine-mac) for the UI framework.
-- [waywallen/ParticleSystem](https://github.com/waywallen/open-wallpaper-engine/blob/main/src/Scene/Particle/ParticleSystem.cpp) for the particle-system reference.
-- [laobamac/OpenMetalWallpaper](https://github.com/laobamac/OpenMetalWallpaper) for model parsing.
-- [rstd](https://github.com/hypengw/rstd).
-
-## License
-
-Mirage is released under [GPL-3.0](LICENSE). Steam service notices are stored in [`SteamService/Licenses`](SteamService/Licenses); all other third-party code and resources remain under their respective licenses. Mirage is not affiliated with or endorsed by Valve, Steam, or Wallpaper Engine.
-
-The standalone editor integration in `StandaloneEditor/` is provided under the proprietary terms in its [README](StandaloneEditor/README.md#许可与商业条款), outside the main project's GPL-3.0 license scope. Wallpaper Engine's proprietary executables, interface code, and resources are not included in this repository.
-
-Optional sign-in-free Workshop downloads are disabled by default and require a device-specific activation code in Settings → General. This mode supports downloads only, without Steam subscriptions, favorites or comments. Its independent helper is not included in this open-source repository; builds without it retain normal Steam downloads. Release builds can supply a precompiled component using `MIRAGE_DIRECT_WORKSHOP_BUNDLE`. Do not include private source or activation signing material in this repository.
+<div align="center">
+  <sub>Copyright © 2026 Xiaoci Wang. All rights reserved.</sub>
+</div>
