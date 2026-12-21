@@ -6,6 +6,116 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Mirage</title>
         <item>
+            <title>1.1.7</title>
+            <pubDate>Mon, 21 Dec 2026 15:48:03 +0000</pubDate>
+            <link>https://github.com/laobamac/MirageWallpaper</link>
+            <sparkle:version>620</sparkle:version>
+            <sparkle:shortVersionString>1.1.7</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.2</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[# Mirage 1.1.7
+
+本版本新增「Mirage 互传」，可在 Mac 和 Android 设备间双向传送原版壁纸。壁纸库和创意工坊现已支持批量操作，三类壁纸都能独立调色，网页壁纸也能用作屏保和动态锁屏。
+
+## 重大更新 · Mirage 互传
+
+- 在「移动端 → Mirage 互传」中，与同一局域网内的另一台 Mac 或装有 Mirage Mobile 的 Android 设备互传原版场景、网页和视频壁纸，无需转换为 `.mpkg`。可发送的类型取决于接收端支持情况（PR #103）。
+- 自动发现附近设备，支持 6 位 PIN 配对，也可用手机扫描 Mac 上的配对二维码。找不到设备时可手动输入地址和端口。
+- 支持查看收发进度、取消传输和断点续传。Mac 收到的壁纸通过文件校验后会自动加入壁纸库。
+
+## 多选与批量操作
+
+- 在「已安装」、创意工坊和「已订阅」中长按一张壁纸再拖动，即可框选多张壁纸。按住 ⌘ 点按可增减单项，按住 Shift 点按可连续选择，按 Esc 退出多选（PR #107、#110）。
+- 已安装壁纸可批量发送、导出 `.mpkg` 或按统一参数烘焙为视频。发送和导出任务依次执行，可取消当前任务或清空队列。
+- 创意工坊和「已订阅」支持批量下载，自动跳过已安装、排队中和正在下载的作品。
+
+## 画面调节与桌面显示
+
+- 场景、网页和视频壁纸均可调节亮度、对比度和饱和度，范围为 0%–200%。设置按显示器和壁纸分别保存，可一键重置（Issue #67）。
+- 新增「刘海屏优化」，默认关闭。开启后，Mirage 只将静态桌面图顶部的刘海区域设为黑色，动态壁纸布局保持不变（Issue #52）。
+- 修复 macOS 15.7 上系统墙纸使用 `Files` 记录时静态图不随壁纸切换的问题，并迁移旧版备份（Issue #106）。多个空间仅共用屏保时，也能正确识别各自的桌面图片（PR #108）。
+
+## 屏保与动态锁屏
+
+- 恢复网页壁纸屏保支持（Issue #102），动态锁屏方案 A 和 B 也可使用已信任的网页壁纸。网页动画和视频静音播放，支持跟随桌面切换。
+- 改进动态锁屏扩展的注册和预览生成，缩短设置等待时间，修复睡眠唤醒、重启或更新 Mirage 后动态锁屏可能失效的问题。
+- 减少切换壁纸、唤醒和解锁时系统墙纸短暂闪现的情况，修复解锁后锁屏画面短暂残留的问题。
+
+## 场景渲染与 Android 导出
+
+- 修正裁切、缩放和透视变换后的特效定位（PR #104），恢复跟随鼠标的 X-Ray 效果，并修正部分字体与倒影错位的问题（相关 PR #105）。
+- 修复部分合成图层的背景残影和紫色覆盖，支持脚本通过 `getLayerByID` 查找嵌套图层。此项对应 Issue #50 中作品 `3798688689` 的补充反馈（PR #109）。
+- 新增 BC7 纹理支持，修复部分特效读取错误图层、着色器变量名与 Metal 保留字冲突导致的渲染异常。
+- 面向 Wallpaper Engine Android 的动态场景 `.mpkg` 导出改用内置转换器，支持未打包的场景目录、嵌套预设、自定义属性和替换纹理（PR #101）。
+
+## 性能、界面与编辑器
+
+- 精简安装包，减少重复加载图片和刷新界面的开销。自动清理过期的工坊预览图，并在视频转码缓存过大时优先移除旧文件。
+- 修复登录自启后壁纸预览可能为空的问题。统一搜索框样式，翻页后壁纸网格回到顶部。
+- Mirage Editor 安装时从 Steam 获取与当前适配组件匹配的 Wallpaper Engine 文件，避免上游更新导致版本不兼容。
+
+## 下载
+
+- `arm64`：Apple Silicon Mac
+- `x86_64`：Intel Mac
+- 应用、屏保和动态锁屏方案 B 需要 macOS 14.2 或更高版本，方案 A 需要 macOS 26 或更高版本
+- 安装 Mirage Editor 需要持有 Wallpaper Engine 永久自有许可证的 Steam 账号，Apple Silicon Mac 另需 macOS 26.5 或更高版本
+
+---
+
+
+# Mirage 1.1.7
+
+Mirage Sync brings two-way transfers of original wallpapers to Mac and Android. This release also adds batch actions in the library and Workshop, color controls for all three wallpaper types, and web wallpapers on the screen saver and lock screen.
+
+## Major Update · Mirage Sync
+
+- Open Mobile → Mirage Sync to exchange original scene, web, and video wallpapers with another Mac running Mirage or an Android device running Mirage Mobile on the same local network. No `.mpkg` conversion is needed. Available formats depend on the receiving device (PR #103).
+- Discover nearby devices and pair with a six-digit PIN, or scan the QR code on your Mac with your phone. You can also enter an address and port manually.
+- Track incoming and outgoing transfers, cancel a transfer, or resume an interrupted one. Your Mac adds received wallpapers to the library after verifying the files.
+
+## Selection and Batch Actions
+
+- In Installed, Workshop, and Subscribed, press and hold a wallpaper, then drag to select a rectangular group. Command-click to toggle individual items, Shift-click to select a range, and press Esc to leave selection mode (PR #107, #110).
+- Send installed wallpapers, export `.mpkg` files, or bake videos with shared settings in batches. Transfers and exports run in sequence. You can cancel the current task or clear the queue.
+- Batch downloads in Workshop and Subscribed skip items that are already installed, queued, or downloading.
+
+## Image Adjustments and Desktop Display
+
+- Adjust brightness, contrast, and saturation from 0% to 200% for scene, web, and video wallpapers. Settings are saved per wallpaper and display and can be reset in one click (Issue #67).
+- Added Notch Optimization, off by default. It turns the notch area black on the static desktop image without changing the live wallpaper layout (Issue #52).
+- Fixed static desktop images falling out of sync on macOS 15.7 when the system stores wallpaper paths in `Files`, and migrated older backups (Issue #106). Mirage now identifies each Space’s desktop image when only the screen saver is shared (PR #108).
+
+## Screen Saver and Dynamic Lock Screen
+
+- Restored web wallpapers in the screen saver (Issue #102) and added support for trusted web wallpapers in both dynamic lock-screen schemes. Animations and videos play silently and can follow desktop wallpaper changes.
+- Improved lock-screen extension registration and preview generation, shortened setup time, and fixed dynamic wallpapers sometimes failing to return after sleep, a restart, or a Mirage update.
+- Reduced flashes of the system wallpaper when switching wallpapers, waking, or unlocking. Fixed a lock-screen frame lingering after unlock.
+
+## Scene Rendering and Android Export
+
+- Corrected effect positioning after cropping, scaling, and perspective transforms (PR #104). Restored cursor-driven X-Ray effects and fixed misaligned reflections with certain fonts (related PR #105).
+- Fixed ghosting and purple overlays in certain composite layers. Scripts can now find nested layers with `getLayerByID`. This addresses the follow-up report for Workshop item `3798688689` in Issue #50 (PR #109).
+- Added BC7 texture support and fixed rendering errors caused by effects reading the wrong layer or shader variables conflicting with Metal reserved words.
+- Dynamic scene export to `.mpkg` for Wallpaper Engine on Android now uses a built-in converter. It supports unpacked scene folders, nested presets, custom properties, and replacement textures (PR #101).
+
+## Performance, Interface, and Editor
+
+- Reduced download size, repeated image loads, and unnecessary interface updates. Mirage clears expired Workshop previews and removes older transcoded videos when the cache grows too large.
+- Fixed missing wallpaper previews after launching at login. Search fields now look consistent across views, and wallpaper grids scroll to the top on page changes.
+- Mirage Editor now downloads a compatible version of the Wallpaper Engine files from Steam to avoid mismatches after upstream updates.
+
+## Downloads
+
+- `arm64` for Apple Silicon Mac
+- `x86_64` for Intel Mac
+- The app, screen saver, and dynamic lock-screen Scheme B require macOS 14.2 or later. Scheme A requires macOS 26 or later.
+- Mirage Editor requires a Steam account with a permanent Wallpaper Engine license. Apple Silicon Macs also require macOS 26.5 or later.
+
+]]></description>
+            <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/v1.1.7/Mirage-620-443e1dc9a270-macOS-arm64.zip" length="59733548" type="application/octet-stream" sparkle:edSignature="vr29fHF/VprVV28x9XGocph8WMRn8jXgrnv38vX9DY0sb6RI7+GVQk7HQtpCExT6HzSX4vQ6wmSJ4VaECFKkBw=="/>
+        </item>
+        <item>
             <title>1.1.6</title>
             <pubDate>Sun, 20 Dec 2026 06:07:12 +0000</pubDate>
             <link>https://github.com/laobamac/MirageWallpaper</link>
@@ -22,96 +132,6 @@ fix(steam): preserve DefaultValueAttribute metadata under trimming
 
 ]]></description>
             <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-616-a7119e680bf4-macOS-arm64.zip" length="59724498" type="application/octet-stream" sparkle:edSignature="SaSyN5/T2T7l2CIeEai3sekQClCfzuhmgLsPVtDg6sY+mCgSGuGJ9y4vw7BIwOngWKpYi6BnjX9F7YKzrpHvDw=="/>
-        </item>
-        <item>
-            <title>1.1.6</title>
-            <pubDate>Sun, 20 Dec 2026 04:44:55 +0000</pubDate>
-            <link>https://github.com/laobamac/MirageWallpaper</link>
-            <sparkle:channel>beta</sparkle:channel>
-            <sparkle:version>614</sparkle:version>
-            <sparkle:shortVersionString>1.1.6</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.2</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="plain-text"><![CDATA[Commit: 768e56030ca684af7a35cf83c512019b34c1cbe9
-Channel: beta
-
-perf(ui): optimize macOS UI rendering, image caching, and view updates
-
-
-]]></description>
-            <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-614-768e56030ca6-macOS-arm64.zip" length="59418278" type="application/octet-stream" sparkle:edSignature="TxBzljKPfR1ImPaKdJM/9dJoLiozq7wuOf86DVt4xXEnuyt/H8xHmGVir8J2DVN20Yaj7Voq/LbYmkJR1tCABw=="/>
-        </item>
-        <item>
-            <title>1.1.6</title>
-            <pubDate>Sat, 19 Dec 2026 17:00:16 +0000</pubDate>
-            <link>https://github.com/laobamac/MirageWallpaper</link>
-            <sparkle:channel>beta</sparkle:channel>
-            <sparkle:version>613</sparkle:version>
-            <sparkle:shortVersionString>1.1.6</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.2</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="plain-text"><![CDATA[Commit: cf7a2d8424d70243a616b2851cd33048ff10b8cc
-Channel: beta
-
-refactor(ui): unify search field styling across all pages
-
-
-]]></description>
-            <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-613-cf7a2d8424d7-macOS-arm64.zip" length="59392935" type="application/octet-stream" sparkle:edSignature="jEcO1AZJkOJK3JI2SXWet0Kss83MZ2EchV7cScucQO16Qo9ro6Hl7RR9qUadgjDC5XCFYR2NggJ0req8Rp2AAg=="/>
-        </item>
-        <item>
-            <title>1.1.6</title>
-            <pubDate>Sat, 19 Dec 2026 15:11:48 +0000</pubDate>
-            <link>https://github.com/laobamac/MirageWallpaper</link>
-            <sparkle:channel>beta</sparkle:channel>
-            <sparkle:version>612</sparkle:version>
-            <sparkle:shortVersionString>1.1.6</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.2</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="plain-text"><![CDATA[Commit: 72d623ec5c427545f02f39b4c7d36cab4f1d4e51
-Channel: beta
-
-fix(pagination): reset wallpaper grids to the top when new pages load
-
-
-]]></description>
-            <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-612-72d623ec5c42-macOS-arm64.zip" length="59394912" type="application/octet-stream" sparkle:edSignature="JJKQbU0Nee0X4bqLzB28jTI202P1O/DyMfpX3JZtWjDFdpebaxssN6rn3Orq3+IAaWSuzgTtTiB51ro5NXMeDA=="/>
-        </item>
-        <item>
-            <title>1.1.6</title>
-            <pubDate>Sat, 19 Dec 2026 14:43:58 +0000</pubDate>
-            <link>https://github.com/laobamac/MirageWallpaper</link>
-            <sparkle:channel>beta</sparkle:channel>
-            <sparkle:version>611</sparkle:version>
-            <sparkle:shortVersionString>1.1.6</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.2</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="plain-text"><![CDATA[Commit: 3a67124990730565c5f07957f8efe848e7b93044
-Channel: beta
-
-fix(build): avoid bash 3.2 unbound empty array expansion in build scripts
-
-
-]]></description>
-            <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-611-3a6712499073-macOS-arm64.zip" length="59398384" type="application/octet-stream" sparkle:edSignature="beN7RYmvca3mp/i+w3gdjHi2qbBUvvaqCyfuHTMXw/FEzvMAiu4QnZ6fKU34oemKUAHeBBJpD4S2fb/h8zKUBg=="/>
-        </item>
-        <item>
-            <title>1.1.6</title>
-            <pubDate>Thu, 17 Dec 2026 19:20:44 +0000</pubDate>
-            <link>https://github.com/laobamac/MirageWallpaper</link>
-            <sparkle:channel>beta</sparkle:channel>
-            <sparkle:version>608</sparkle:version>
-            <sparkle:shortVersionString>1.1.6</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.2</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="plain-text"><![CDATA[Commit: 918ac763df3db1858f127673e61cc89f919485f2
-Channel: beta
-
-fix(lockscreen): speed up lock screen setup and preserve wallpaper across reboot
-
-
-]]></description>
-            <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-608-918ac763df3d-macOS-arm64.zip" length="110349972" type="application/octet-stream" sparkle:edSignature="ty978XzdUrcXJEZ8FNeFQ741+D5430ZvvFmFm26A0BDEIMZdiOGv+xeeAwxdfvHM1VuF1Q48IukDtEbT+VCKCQ=="/>
         </item>
         <item>
             <title>1.1.6</title>
@@ -547,85 +567,9 @@ Builds use ad-hoc signing; macOS may require “Open Anyway” under System Sett
 ]]></description>
             <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/v1.1.2/Mirage-403-eb915b7383fd-macOS-arm64.zip" length="362460518" type="application/octet-stream" sparkle:edSignature="CG0xxT8ar3gatPiwVnJMAPYkNzi6z0wmoz4Vj89kuwcwQ0SpZ3xMW+hFlMQtdG3BbU1oS8QouLSqYaDRsmOABA=="/>
         </item>
-        <item>
-            <title>1.1.1</title>
-            <pubDate>Tue, 01 Sep 2026 17:57:01 +0000</pubDate>
-            <link>https://github.com/laobamac/MirageWallpaper</link>
-            <sparkle:version>392</sparkle:version>
-            <sparkle:shortVersionString>1.1.1</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.2</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="markdown"><![CDATA[# Mirage 1.1.1
-
-本版本新增兼容场景对 macOS「正在播放」信息的联动，并集中修复场景纹理、光照、文字、合成效果、脚本交互以及动态锁屏唤醒与权限引导问题。
-
-## 系统媒体联动
-
-- 新增 macOS「正在播放」场景联动：兼容的 Wallpaper Engine 场景现在可以接收播放状态、曲名、艺术家、专辑、播放进度与封面，并使用从封面提取的配色动态更新画面。
-- 加强媒体封面请求与曲目切换刷新：主动请求封面数据，在曲目信息变化时正确更新当前与上一张封面，减少封面缺失、延迟或沿用上一首内容的问题。
-
-## 场景渲染与交互修复
-
-- 修复带旋转方向信息的嵌入纹理被错误拉伸或显示异常色块的问题，并校正各级纹理上传尺寸（Issue #39）。
-- 修复旧版预乘光照在半径外未正确衰减导致的局部过曝，以及文字图层绑定、对齐和换行不正确的问题（Issue #49）。
-- 修复合成图层链接到错误来源、独占效果错误共享渲染目标，以及脚本控制的隐藏图层错误参与主合成的问题，避免图层内容串用、效果缺失或合成位置异常。
-- 补齐场景脚本兼容性：正确提供场景画布尺寸与图层枚举，兼容带分量选择声明的旧版着色器，并支持在用户点击时打开壁纸定义的本地路径、网页或邮件快捷方式。
-- 修复交互图层按未对齐边界进行命中测试的问题；鼠标点击和悬停现在会按屏幕空间范围与图层对齐偏移正确响应。
-
-## 动态锁屏修复
-
-- 加强原生动态锁屏扩展的注册流程：先写入配置再注册扩展，重新注册主程序、重试系统选举并清理重复实例，同时在注册失败时显示明确错误信息。
-- 修复 Mac 睡眠并唤醒后动态锁屏状态未恢复的问题；Mirage 现在会同步睡眠与唤醒事件并重新激活动态锁屏渲染。
-- 当临时签名导致 Mirage 无法与动态锁屏扩展共享部署文件时，新增完全磁盘访问权限提示和系统设置入口，避免设置失败但没有可操作说明。
-
-## 下载
-
-- `arm64`：Apple Silicon Mac
-- `x86_64`：Intel Mac
-- 应用与屏保组件要求 macOS 14.2 或更高版本；原生动态锁屏功能要求 macOS 26 或更高版本
-
-当前构建使用临时签名，首次打开时可能需要在「系统设置 → 隐私与安全性」中选择“仍要打开”。
-
----
-
-
-# Mirage 1.1.1
-
-This release adds macOS Now Playing integration for compatible Scene wallpapers and fixes Scene texture, lighting, text, composition, scripting, interaction, and dynamic lock-screen wake and permission-handling issues.
-
-## System Media Integration
-
-- Added macOS Now Playing integration for compatible Wallpaper Engine scenes. Scenes can now receive playback state, title, artist, album, timeline, and artwork data, and use colors extracted from the artwork to update their visuals dynamically.
-- Improved artwork requests and track-change refreshes. Mirage now requests artwork data and updates the current and previous artwork correctly when media metadata changes, reducing missing, delayed, or stale cover art.
-
-## Scene Rendering and Interaction Fixes
-
-- Fixed embedded textures with rotation metadata being stretched or rendered with invalid color blocks, and corrected upload extents across mip levels (Issue #39).
-- Fixed legacy premultiplied lights failing to fall off outside their radius, which could cause local overexposure, and corrected text-layer binding, alignment, and wrapping (Issue #49).
-- Fixed composite layers linking to the wrong source, unique effects sharing render targets, and script-controlled hidden layers incorrectly participating in the main composition. This prevents content from leaking between layers, missing effects, and misplaced composition results.
-- Expanded Scene script compatibility by reporting the correct canvas dimensions and layer enumeration, accepting legacy shader declarations with component swizzles, and allowing user clicks to open wallpaper-defined local paths, web links, or email shortcuts.
-- Fixed interactive layers being hit-tested against unaligned bounds. Mouse clicks and hover events now follow screen-space bounds and authored layer alignment offsets.
-
-## Dynamic Lock Screen Fixes
-
-- Hardened native dynamic lock-screen extension registration by writing configuration before registration, re-registering the containing app, retrying system election, removing duplicate instances, and surfacing actionable registration errors.
-- Fixed dynamic lock-screen state not recovering after the Mac sleeps and wakes. Mirage now propagates sleep and wake events and reactivates dynamic lock-screen rendering.
-- Added a Full Disk Access prompt and direct System Settings entry when ad-hoc signing prevents Mirage and its dynamic lock-screen extension from sharing deployment files, replacing silent setup failures with actionable guidance.
-
-## Downloads
-
-- `arm64` for Apple Silicon Mac
-- `x86_64` for Intel Mac
-- The app and screen-saver component require macOS 14.2 or later; native dynamic lock-screen features require macOS 26 or later
-
-Builds use ad-hoc signing; macOS may require “Open Anyway” under System Settings → Privacy & Security on first launch.
-
-]]></description>
-            <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/v1.1.1/Mirage-392-6d52caf802bb-macOS-arm64.zip" length="361498271" type="application/octet-stream" sparkle:edSignature="1TjjNwxVaUMt9aGxYMep6/b9/1UnqKE+gZIwVqdEsvluyJFdmnDXIW+pwL89Y/DrYqRGorj6MvzO2TO1QzIwDA=="/>
-        </item>
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: FDgzCP1ex3e8SE8a9xpkuc/gMd4mCU5x+M+zr54QgswEJXKguucmH8r28lameViocYQo226TV1JIHgHbIvb/Cg==
-length: 49854
+edSignature: RG9X9hGVn/4M81xCgnyXXqnKsvkm93hHN6NPaVnzbtFGCU6rkmpUDYLaH+zbZjT1txjRpvEvby+R5eKXCmc+BQ==
+length: 47644
 -->
