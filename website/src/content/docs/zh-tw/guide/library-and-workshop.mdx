@@ -1,0 +1,56 @@
+---
+title: 桌布庫與內建工作坊
+description: 透過基於 .NET 10 + SteamKit2 的內建 Steam 服務探索推薦、搜尋訂閱、分塊斷點下載並管理本機桌布庫。
+section: guide
+order: 3
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import WallpaperCard from '../../../../components/mdx/WallpaperCard.astro';
+
+Mirage 主視窗圍繞四個核心檢視組織你的桌布工作流：**已安裝（Installed）**、**探索（Discover）**、**工作坊（Workshop）** 與 **已訂閱（Subscribed）**。
+
+## 內建 Steam 服務架構（`MirageSteamService`）
+
+Mirage 隨應用程式內嵌基於 **.NET 10 + SteamKit2** 建置的自包含單檔服務行程 `MirageSteamService`，透過標準 JSON IPC 與主程式通訊：
+
+- **獨立驗證與工作階段隔離**：支援標準 Steam 帳號登入與 Steam Guard 驗證；Steam 憑證僅由該服務管理，絕不洩漏給外部渲染行程或編輯器網頁環境。
+- **節點輪詢與分塊斷點下載**：支援多 CDN 節點自動選擇與並行分塊傳輸，網路波動或取消任務後再次繼續僅拉取缺失分塊。
+- **API 端點切換**：在「設定」中支援官方 Steam Web API 端點與鏡像端點切換，並可按需填寫個人 32 位 HEX Steam Web API Key。
+
+## 真實工作坊桌布範例
+
+以下為 Mirage 實際運行的真實 Steam 創意工作坊桌布（均標註原作者）：
+
+<div class="grid grid-cols-1 sm:grid-cols-2 gap-4 my-6">
+  <WallpaperCard
+    title="麻匪 NIXEU 黄泉"
+    author="Hope麻匪 · NIXEU"
+    engine="Scene"
+    mediaSrc="/media/wallpapers/mafei-huangquan.mp4"
+    posterSrc="/media/wallpapers/mafei-huangquan.jpg"
+    isVideo={true}
+    baked={true}
+    workshopId="3396722575"
+  />
+  <WallpaperCard
+    title="太卜司夏日派对"
+    author="夜来枫羽生"
+    engine="Video"
+    mediaSrc="/media/wallpapers/taibusi-video.mp4"
+    posterSrc="/media/wallpapers/taibusi-video.jpg"
+    isVideo={true}
+    workshopId="3782096586"
+  />
+</div>
+
+## 本機目錄掛載與匯入管理
+
+1. **內建工作坊儲存位置**：預設存放於 `~/Library/Application Support/Mirage/Workshop/content/431960/`。
+2. **自訂外部目錄**：可在設定中加入任意本機 `431960` 目錄或個人桌布資料夾，Mirage 會自動增量索引並快取大小資訊。
+3. **動態預覽播放策略**：可在「效能設定」中將桌布網格的動態預覽設為 **懸停播放（Hover）** 或 **可見即播（Visible）**。
+4. **收藏與篩選**：支援按桌布類型（Scene / Video / Web）、解析度、標籤、內容分級與收藏狀態快速檢索。
+
+<Callout type="important" title="正版授權與社群條款">
+存取 Steam 創意工作坊下載內容須遵守 Steam 訂戶協議及 Wallpaper Engine 工作坊附加條款；使用 Mirage Editor 拉取原版編輯器檔案須登入擁有 Wallpaper Engine 永久自有授權的 Steam 帳號。
+</Callout>

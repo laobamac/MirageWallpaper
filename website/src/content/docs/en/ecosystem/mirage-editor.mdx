@@ -1,0 +1,69 @@
+---
+title: Mirage Editor (StandaloneEditor)
+description: Deeply adapted companion macOS wallpaper editor with on-demand runtime distribution, Steam ownership checks, and Apple Silicon ARM64 Wine + FEX + D3D11MetalInterop.
+section: ecosystem
+order: 12
+badge: ARM64
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import MotionShowcase from '../../../../components/mdx/MotionShowcase';
+
+**Mirage Editor (`StandaloneEditor`)** is a companion wallpaper editor deeply adapted for macOS. It lets you open, author, and save Scene, Web, and Video projects—editing layers, materials, shaders, particles, and project properties with real-time GPU preview and native system audio reactivity.
+
+<MotionShowcase
+  client:visible
+  src="/media/motion/editor-metal-interop.mp4"
+  poster="/media/motion/editor-metal-interop.jpg"
+  caption="Mirage Editor's Apple Silicon pipeline: ARM64 Wine + FEX + DXVK + MoltenVK + D3D11MetalInterop shared textures"
+/>
+
+<Callout type="important" title="Proprietary License & Steam Ownership">
+1. **Mirage Editor is closed-source proprietary software**, governed separately from Mirage Wallpaper's GPL-3.0 open-source license.
+2. Installing and launching Mirage Editor requires signing in with a Steam account holding a **permanent owned license of Wallpaper Engine**. Mirage Editor is an unofficial adaptation with no affiliation with or endorsement from Wallpaper Engine Team, Skutta Software GmbH, or Valve.
+</Callout>
+
+## On-Demand Distribution Architecture
+
+To keep `Mirage.app` strictly under **110 MB**, standard releases ship only a tiny signed component manifest instead of bundling editor runtimes:
+
+1. Click **Editor** in Mirage's bottom-left corner, reusing your active `MirageSteamService` session.
+2. On first use, Mirage verifies your permanent owned Wallpaper Engine license and displays download size, install footprint, and temporary disk requirements.
+3. `EditorContentService` and `EditorDownloadQueue` download the pinned Steam snapshot (`431961 / 3687007859740550172`) across a shared queue of up to **16 concurrent chunks**, then fetch the notarized architecture-specific runtime package from versioned GitHub Releases.
+4. Every archive and extracted file is strictly SHA-256 verified before assembly. Mirage launches the editor via a one-time `--launch-ticket` and fades out the main window; Steam credentials are never passed into Wine or editor webviews.
+
+## Dual-Architecture Native Pipelines
+
+| Layer | Apple Silicon (`arm64`) | Intel (`x86_64`) |
+| :--- | :--- | :--- |
+| **Execution Stack** | Native **ARM64 Wine + FEX** (zero Rosetta); macOS launcher, Wine, helpers, and Metal bridge are pure `arm64` | Signed & notarized native **Wine 11.18 (`x86_64`)** |
+| **GPU Interop** | **DXVK + MoltenVK + `D3D11MetalInterop`** cross-process shared Metal textures with `NativeCompositor` async present | **DXVK 1.10.3 + MoltenVK** D3D11-to-Metal shared texture preview |
+| **Pinned Editor Version** | Wallpaper Engine Editor **2.8.42** | Wallpaper Engine Editor **2.8.42** |
+| **Minimum macOS** | **macOS 26.5** for high-address ARM64 Wine variant (no Win32 32-bit apps) | Metal-capable Intel macOS |
+
+## Preview Optimization & Native System Audio
+
+- **`ShaderOptimizer`**: Automatically detects provably read-only stereo 64-band FFT arrays and rewrites them to read directly from constant buffers while preserving dynamic indexing and bounds checks—falling back cleanly if mismatched.
+- **Native Core Audio Taps**: System audio capture runs via macOS 14.2+ Core Audio Taps in a private process device without creating recording files or modifying the system default output device.
+- **macOS Native UX**: Adapts to system Light/Dark mode, provides native file/project pickers via `NativeBridge`, and follows system language.
+
+## Storage Layout, Maintenance & CLI
+
+All editor files live under `~/Library/Application Support/Mirage/Editor/`:
+
+| Folder | Purpose |
+| :--- | :--- |
+| `active/` | Active assembled editor installation |
+| `downloads/` | Reusable Steam chunk downloads |
+| `runtime-downloads/` & `runtime-cache/` | Resumable runtime archives & verified component cache |
+| `Projects/` & `UserData/` | User wallpaper projects and editor preferences |
+
+Use **Settings → General → Manage Editor** (or right-click the Editor entry) to **Repair**, **Clear Cache** (keeps preferences & active install), or **Uninstall** (preserves `Projects/`). Standalone CLI commands:
+
+```bash
+# Restart standalone editor and open a specific project
+python3 StandaloneEditor/tools/run_standalone.py --project '/full/path/project.json'
+
+# Stop standalone editor and helper processes (save your project first)
+python3 StandaloneEditor/tools/run_standalone.py --stop
+```

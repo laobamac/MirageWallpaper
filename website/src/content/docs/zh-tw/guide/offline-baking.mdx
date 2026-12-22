@@ -1,0 +1,44 @@
+---
+title: 4K 離線烘焙引擎
+description: 透過 SceneBaker、WebBaker 與 VideoBaker 將任意動態桌布確定性烘焙為最高 4K 60fps 的輕量影片桌布。
+section: guide
+order: 6
+badge: 4K
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import MotionShowcase from '../../../../components/mdx/MotionShowcase';
+
+部分重型 3D 場景或複雜特效網頁桌布即時渲染開銷較高。Mirage 內建三大離線烘焙工具（`SceneBaker`、`WebBaker`、`VideoBaker`），由 `WallpaperBakeService` 統一調度佇列，可將任意場景、網頁或影片桌布離線渲染並編碼為高畫質、超低功耗的本機影片桌布。
+
+<MotionShowcase
+  client:visible
+  src="/media/motion/offline-baker-flow.mp4"
+  poster="/media/motion/offline-baker-flow.jpg"
+  caption="SceneBaker 按固定隨機種子與預熱視窗離線逐幀烘焙 4K 60fps 影片桌布"
+  creditTitle="麻匪 NIXEU 黄泉"
+  creditAuthor="Hope麻匪 · NIXEU"
+/>
+
+## 烘焙參數規範
+
+| 參數 | 支援範圍 / 選項 | 說明 |
+| :--- | :--- | :--- |
+| **輸出解析度** | `128 × 128` 至 `4096 × 4096`（偶數） | 最高支援原生 4K UHD（`3840 × 2160`）與超寬螢幕比例 |
+| **輸出幀率** | `24` / `30` / `60` FPS | 對應不同螢幕更新率與功耗目標 |
+| **錄製時長** | `1` – `600` 秒 | 預設 `30` 秒，便於擷取自然循環片段 |
+| **預熱時長（Warmup）** | `0` – `10` 秒 | 跳過開場粒子生成或過渡動畫 |
+| **畫質檔位** | 標準 / 高畫質（High Quality） | 動態計算位元率（`2 Mbps` – `80 Mbps` 封頂）並即時預估磁碟佔用 |
+| **音軌選項** | 關閉 / 包含音訊（192 kbps） | 可選將原桌布音訊一併混入匯出影片 |
+| **隨機種子（Seed）** | 確定性 `UInt32` 種子 | 保證相同設定下產出可重現的粒子與物理結果 |
+
+## 三大烘焙器分工
+
+- **`SceneBaker`**：基於離屏 Vulkan / MoltenVK 上下文逐幀確定性步進，不受螢幕更新率與視窗遮擋影響。
+- **`VideoBaker`**：對非標準封裝或高負載來源影片進行裁切、調色、變速與硬體編碼重封裝。
+- **`WebBaker`**：透過原生 `WKWebView` 擷取動態網頁幀序列並硬體編碼輸出。
+
+<Callout type="warning" title="網頁桌布烘焙與 HDR 說明">
+1. 使用 **WebBaker** 烘焙網頁桌布需要授予 Mirage macOS「螢幕錄製」權限；授權後請重啟 Mirage。
+2. 目前離線烘焙輸出僅支援 **SDR** 色彩空間，不支援直接烘焙 HDR 影片來源。
+</Callout>

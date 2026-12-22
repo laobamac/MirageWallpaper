@@ -1,0 +1,111 @@
+---
+//
+//  BaseLayout.astro
+//  Mirage Website
+//
+//  Created on 2026/12/22.
+//  Copyright © 2026 王孝慈. All rights reserved.
+//
+
+import { ClientRouter } from 'astro:transitions';
+import { LOCALE_META, LOCALES, switchLocaleUrl, type Locale } from '../i18n/config';
+import { SITE_STRINGS } from '../i18n/translations';
+import '../styles/global.css';
+
+interface Props {
+  title: string;
+  description?: string;
+  locale: Locale;
+  isDocs?: boolean;
+}
+
+const { title, description, locale, isDocs = false } = Astro.props;
+const strings = SITE_STRINGS[locale];
+const metaDescription = description ?? strings.brandTagline;
+const htmlLang = LOCALE_META[locale].htmlLang;
+const pathname = Astro.url.pathname;
+const canonicalUrl = new URL(pathname, Astro.site);
+---
+
+<!doctype html>
+<html lang={htmlLang} class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>{title}</title>
+    <meta name="description" content={metaDescription} />
+    <link rel="icon" type="image/png" href="/favicon.png" />
+    <link rel="canonical" href={canonicalUrl.href} />
+    {
+      LOCALES.map((loc) => (
+        <link
+          rel="alternate"
+          hreflang={LOCALE_META[loc].htmlLang}
+          href={new URL(switchLocaleUrl(pathname, loc), Astro.site).href}
+        />
+      ))
+    }
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={metaDescription} />
+    <meta property="og:url" content={canonicalUrl.href} />
+    <meta property="og:image" content="https://mirage.simplehac.cn/media/wallpapers/mafei-huangquan.jpg" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <ClientRouter />
+    <script is:inline>
+      (function () {
+        const applyTheme = () => {
+          const saved = localStorage.getItem('mirage-theme');
+          const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+          const theme = saved || (prefersDark ? 'dark' : 'dark');
+          document.documentElement.classList.toggle('dark', theme === 'dark');
+        };
+        applyTheme();
+        document.addEventListener('astro:after-swap', applyTheme);
+      })();
+    </script>
+  </head>
+  <body
+    class:list={[
+      'min-h-screen flex flex-col antialiased selection:bg-indigo-500/30',
+      isDocs ? 'bg-[var(--bg-page)]' : 'bg-[var(--bg-page)]',
+    ]}
+    data-locale={locale}
+  >
+    <slot />
+    <script is:inline>
+      document.addEventListener('astro:page-load', () => {
+        const copyLabel = document.documentElement.lang.startsWith('en')
+          ? 'Copy'
+          : document.documentElement.lang === 'zh-TW'
+            ? '複製'
+            : '复制';
+        const copiedLabel = document.documentElement.lang.startsWith('en')
+          ? 'Copied'
+          : document.documentElement.lang === 'zh-TW'
+            ? '已複製'
+            : '已复制';
+
+        document.querySelectorAll('.doc-prose pre').forEach((pre) => {
+          if (pre.querySelector('.code-copy-btn')) return;
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className =
+            'code-copy-btn absolute top-2.5 right-2.5 px-2.5 py-1 text-xs font-medium rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-strong)]/90 text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition cursor-pointer';
+          btn.textContent = copyLabel;
+          btn.addEventListener('click', async () => {
+            const code = pre.querySelector('code')?.innerText ?? pre.innerText;
+            try {
+              await navigator.clipboard.writeText(code);
+              btn.textContent = copiedLabel;
+              setTimeout(() => {
+                btn.textContent = copyLabel;
+              }, 1600);
+            } catch {}
+          });
+          pre.appendChild(btn);
+        });
+      });
+    </script>
+  </body>
+</html>

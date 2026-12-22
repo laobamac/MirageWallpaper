@@ -1,0 +1,36 @@
+---
+title: 自訂、多螢幕與瀏海適配
+description: 即時調整桌布屬性與色彩、編排播放清單與轉場動畫，並為每塊螢幕與 MacBook 瀏海螢幕精細客製。
+section: guide
+order: 4
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import NotchMultiDisplayDiagram from '../../../../components/diagrams/NotchMultiDisplayDiagram';
+
+Mirage 讓你在不中斷渲染的前提下即時調整每一張桌布的呈現效果，並針對 macOS 多螢幕延伸與 MacBook Pro 瀏海螢幕做了原生級打磨。
+
+## 多螢幕與瀏海頂部遮罩
+
+點擊下方示意圖中的按鈕，直觀體驗 `DesktopWallpaperNotchMask` 在 MacBook 內建瀏海螢幕上的視覺融合效果：
+
+<NotchMultiDisplayDiagram client:visible locale="zh-tw" />
+
+- **每螢幕獨立綁定**：`DisplayRegistry` 記錄每塊內建及外接螢幕的穩定識別鍵，斷線重連後自動恢復對應桌布、版面模式與啟停狀態。
+- **瀏海螢幕優化（`DesktopWallpaperNotchMask`）**：開啟後在 MacBook 瀏海螢幕頂部選單列區域疊加平滑純黑遮罩，消除異形瀏海割裂感。
+- **覆蓋系統桌面桌布**：可選同步更新系統靜態桌面桌布（`DesktopOverrideService`），讓 Mission Control 預覽與半透明選單列色調與動態桌布保持一致。
+
+## 即時自訂與預設管理
+
+- **場景 / 網頁使用者屬性**：動態解析 `project.json` 宣告的滑桿、色彩選擇器、布林開關、下拉選單與條件表達式（`WEConditionEvaluator`），無需重啟渲染行程。
+- **畫面佈局與色彩**：支援填滿（Fill）、置中（Center）、拉伸（Stretch）等定位策略，以及對齊偏移與色彩微調。
+- **預設（Presets）**：可將同一張桌布的多組自訂參數存為獨立預設，一鍵切換不同氛圍並自動同步至螢幕保護程式與動態鎖定畫面。
+
+## 播放清單與轉場效果
+
+- 為不同螢幕分別建立獨立播放清單，支援順序或隨機輪播、定時切換與登入切換。
+- 內建 `PlaylistTransitionOverlay` 在切換期間提供絲滑視覺過渡，避免黑畫面閃爍。
+
+<Callout type="tip" title="全域音訊控制">
+Mirage 支援主音量滑桿、一鍵全域靜音、切換系統音訊輸出裝置時自動重載音訊鏈路，以及獨立開關系統音訊頻譜響應。
+</Callout>

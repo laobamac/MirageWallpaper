@@ -1,0 +1,50 @@
+---
+title: 动态锁屏双方案指南
+description: 深入对比 macOS 26+ 系统壁纸扩展（方案 A）与 macOS 14.2+ 屏保槽位接管（方案 B）动态锁屏实现。
+section: macos
+order: 8
+badge: A / B
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import MotionShowcase from '../../../../components/mdx/MotionShowcase';
+import LockScreenCompareDiagram from '../../../../components/diagrams/LockScreenCompareDiagram';
+
+Mirage 为 macOS 提供了两套完整的动态锁屏实现方案，均原生支持 **场景（Scene）**、**网页（Web）** 与 **视频（Video）** 壁纸，并支持一键开启「锁屏自动跟随桌面」。
+
+<MotionShowcase
+  client:visible
+  src="/media/motion/lock-screen-modes.mp4"
+  poster="/media/motion/lock-screen-modes.jpg"
+  caption="方案 A（macOS 26+ 系统扩展）与方案 B（macOS 14.2+ 槽位接管）动态锁屏效果演示"
+  creditTitle="芙莉莲 轻涟与水之语"
+  creditAuthor="夜莺Night"
+/>
+
+## 交互式双方案对比
+
+点击切换下方标签，对比两套方案在锁屏触发与解锁恢复阶段的执行链路：
+
+<LockScreenCompareDiagram client:visible locale="zh-cn" />
+
+## 方案 A vs 方案 B 详细对照
+
+| 对比维度 | 方案 A：系统壁纸扩展 | 方案 B：锁屏槽位接管 |
+| :--- | :--- | :--- |
+| **底层组件** | `MirageWallpaperExtension.appex` | `MirageDynamicLockScreen.saver` |
+| **最低系统要求** | **macOS 26** 及以上 | **macOS 14.2 Sonoma** 及以上 |
+| **实现机制** | 通过系统壁纸扩展注册表（`WallpaperExtensionRegistry`）直接接入系统原生锁屏渲染管线 | 监听锁屏事件，在锁屏瞬间将系统墙纸槽位临时切换至 Mirage 动态锁屏屏保，解锁后自动还原 |
+| **支持壁纸类型** | 场景 · 网页 · 视频 | 场景 · 网页 · 视频 |
+| **自动跟随桌面** | 支持（`lockScreenFollowsDesktop`） | 支持（`lockScreenFollowsDesktop`） |
+| **兼容性说明** | 依赖逆向系统壁纸扩展接口，可能随未来 macOS 大版本更新发生变动 | 兼容性极广，但锁屏前后依赖 Mirage 驻留完成槽位接管与恢复 |
+
+## 如何选择与启用
+
+1. 打开 Mirage「设置 → 屏保与锁屏」。
+2. **如果你使用 macOS 26 及以上系统**：优先推荐启用 **方案 A**，锁屏呈现最接近系统原生活动壁纸体验；若未来某次 macOS 更新影响扩展接口，可随时一键切换回方案 B。
+3. **如果你使用 macOS 14.2 – macOS 15**：启用 **方案 B**，按照确认弹窗指引完成权限与屏保组件部署即可。
+4. 两套方案由 `DynamicLockScreenModeStore` 互斥管理，切换方案时 Mirage 会自动停用旧方案并恢复系统配置，不会产生冲突。
+
+<Callout type="note" title="锁屏静态兜底画面">
+在系统刚冷启动尚未登录用户会话（FileVault 登录界面）时，macOS 出于加密与安全沙盒限制不会运行任何第三方动态渲染器；首次登录后，你的动态锁屏即全面生效。
+</Callout>

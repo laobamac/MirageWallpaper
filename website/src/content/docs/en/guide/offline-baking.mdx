@@ -1,0 +1,50 @@
+---
+title: 4K Offline Baking Engine
+description: Batch-bake any Scene, Web, or Video wallpaper up to 4K 60fps via SceneBaker, WebBaker, and VideoBaker.
+section: guide
+order: 6
+badge: 4K
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import MotionShowcase from '../../../../components/mdx/MotionShowcase';
+
+Complex 3D scenes or shader-heavy web wallpapers can demand noticeable GPU bandwidth during real-time playback. Mirage ships three dedicated offline bakers—`SceneBaker`, `WebBaker`, and `VideoBaker`—orchestrated by `WallpaperBakeService` to deterministically bake any wallpaper into an ultra-efficient hardware-decoded video wallpaper.
+
+<MotionShowcase
+  client:visible
+  src="/media/motion/offline-baker-flow.mp4"
+  poster="/media/motion/offline-baker-flow.jpg"
+  caption="Deterministic 4K 60fps frame sampling with configurable warmup window and random seed"
+  creditTitle="麻匪 NIXEU 黄泉"
+  creditAuthor="Hope麻匪 · NIXEU"
+/>
+
+## Baking Parameters
+
+Every job is validated before entering the `cn.laobamac.Mirage.baking` queue:
+
+| Parameter | Valid Range / Options | Details |
+| :--- | :--- | :--- |
+| **Resolution** | `128 × 128` to `4096 × 4096` (even) | Supports up to 4K UHD (`3840 × 2160`) and ultrawide ratios |
+| **Frame Rate** | `24` / `30` / `60` FPS | Match your display refresh rate and power budget |
+| **Duration** | `1` – `600` seconds | Defaults to `30s` for clean seamless loops |
+| **Warmup Window** | `0` – `10` seconds | Skips initial particle spawn or intro fades before capturing frame 0 |
+| **Quality Profile** | Standard / High Quality | Dynamically scales bitrate (`2 Mbps` – `80 Mbps` cap) with upfront disk size estimate |
+| **Audio Track** | Off / Include Audio (`192 kbps`) | Optionally mixes the wallpaper's audio track into the output video |
+| **Random Seed** | Deterministic `UInt32` | Ensures reproducible particle and physics trajectories across runs |
+
+## Specialized Bakers
+
+- **`SceneBaker`**: Steps an offscreen Vulkan / MoltenVK frame graph deterministically regardless of monitor refresh rate or window occlusion.
+- **`VideoBaker`**: Re-encodes, trims, or color-grades heavy or non-native video wallpapers into lean hardware-friendly streams.
+- **`WebBaker`**: Captures live `WKWebView` frames into a clean hardware-encoded video container.
+
+<Callout type="warning" title="Web Baking Permissions & SDR Output">
+1. **WebBaker** requires macOS **Screen Recording** permission; restart `Mirage.app` after granting permission.
+2. Offline baking currently outputs **SDR** video only and rejects HDR source video inputs.
+</Callout>
+
+## Queue Safety & Cancellation
+
+Jobs run sequentially on a dedicated worker queue with live progress telemetry. Canceling a job uses `WallpaperBakeCancellation` to cleanly terminate helper processes and delete partial files, while automatic guards catch disk-space exhaustion or mid-bake source file changes.

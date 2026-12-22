@@ -1,0 +1,69 @@
+---
+title: Mirage Editor 配套壁纸编辑器
+description: 深度适配 macOS 的独立壁纸编辑器（StandaloneEditor）：按需分发、正版票据校验、Apple Silicon ARM64 Wine + FEX + D3D11MetalInterop 直出 Metal 共享纹理。
+section: ecosystem
+order: 12
+badge: ARM64
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import MotionShowcase from '../../../../components/mdx/MotionShowcase';
+
+**Mirage Editor（`StandaloneEditor`）** 是专为 macOS 深度适配的配套壁纸编辑器，支持打开、创作和保存场景、网页与视频壁纸工程，编辑图层、材质、效果、粒子与工程属性，并通过 GPU 实时预览与系统音频响应。
+
+<MotionShowcase
+  client:visible
+  src="/media/motion/editor-metal-interop.mp4"
+  poster="/media/motion/editor-metal-interop.jpg"
+  caption="Mirage Editor 在 Apple Silicon 上通过 ARM64 Wine + FEX + DXVK + MoltenVK + D3D11MetalInterop 直出 Metal 共享纹理"
+/>
+
+<Callout type="important" title="正版授权与闭源许可声明">
+1. **Mirage Editor 为闭源专有软件**，独立于 Mirage Wallpaper 主项目的 GPL-3.0 开源协议管理。
+2. 首次安装与启动编辑器必须登录**拥有 Steam 版 Wallpaper Engine 永久自有许可证**的账号；Mirage Editor 为非官方适配项目，与 Wallpaper Engine Team、Skutta Software GmbH 或 Valve 无隶属关系。
+</Callout>
+
+## 按需独立分发机制
+
+为了保持主程序 `Mirage.app` 始终轻量化（CI 严格控制在 **110 MB** 以内），普通 Mirage 安装包仅内置极小的签名组件清单，不捆绑编辑器运行环境：
+
+1. 点击 Mirage 主窗口左下角「编辑器」入口，复用了内置 Steam 服务的登录会话。
+2. 首次使用会在主窗口浮层中核验当前账号的 Wallpaper Engine 永久自有许可证，并展示下载大小、预计安装占用与所需临时空间。
+3. 点击「下载并安装」后，`EditorContentService` 与 `EditorDownloadQueue` 通过共用分块队列（最多 **16 个并发分块**）从 Steam 获取锁定快照（`431961 / 3687007859740550172`）的原版文件，并按当前芯片架构从版本化 GitHub Release 下载经过 Apple 签名公证的运行组件包。
+4. 全部文件通过精确 SHA-256 校验并本地组装后，Mirage 通过一次性票据（`--launch-ticket`）启动编辑器并淡出主窗口；Steam 凭据绝不传入 Wine 或编辑器网页进程。
+
+## 双架构原生渲染管线
+
+| 维度 | Apple Silicon (`arm64`) | Intel (`x86_64`) |
+| :--- | :--- | :--- |
+| **执行路线** | 原生 **ARM64 Wine + FEX**（无 Rosetta），macOS 侧启动器/Wine/辅助服务/Metal 桥接全原生 ARM64 | 独立签名公证的原生 **Wine 11.18 (`x86_64`)** |
+| **图形与合成** | **DXVK + MoltenVK + `D3D11MetalInterop`** 跨进程共享 GPU 纹理直出 Metal，配合 `NativeCompositor` 异步呈现 | **DXVK 1.10.3 + MoltenVK** 转换 Direct3D 至 Metal 共享纹理 |
+| **绑定编辑器版本** | Wallpaper Engine 编辑器 **2.8.42** | Wallpaper Engine 编辑器 **2.8.42** |
+| **最低系统要求** | 当前高地址 Wine 变体最低要求 **macOS 26.5**（不支持 Win32 32 位程序） | 支持 Metal 的 Intel macOS |
+
+## 预览优化与原生系统音频
+
+- **`ShaderOptimizer`**：Metal 编译适配会自动识别可证明只读的双声道 64 项频谱数组，直接读取对应常量缓冲并保留动态索引与边界检查；不匹配或编译失败时自动回退原始路径。
+- **macOS 原生 Core Audio Taps**：系统音频响应使用 macOS 14.2+ 原生 Core Audio Taps 在进程私有设备中采集，经 Wine 音频链路送入编辑器，不产生录音文件，也不更改系统默认音频设备。
+- **原生体验集成**：提供 macOS 浅色/深色窗口外观、`NativeBridge` 原生工程选择器与语言跟随。
+
+## 本地目录、维护与命令行
+
+编辑器全部数据存放在 `~/Library/Application Support/Mirage/Editor/`：
+
+| 子目录 | 用途 |
+| :--- | :--- |
+| `active/` | 当前可运行的编辑器安装体 |
+| `downloads/` | 可复用的 Steam 原版分块下载缓存 |
+| `runtime-downloads/` & `runtime-cache/` | 可续传的架构运行组件包与已校验组件缓存 |
+| `Projects/` & `UserData/` | 用户壁纸工程与编辑器界面偏好 |
+
+在「设置 → 通用 → 管理编辑器」或编辑器入口右键菜单中，可执行**修复**、**清理缓存**（保留当前安装与偏好）与**卸载**（保留用户工程）。开发调试时亦可通过命令行控制独立编辑器：
+
+```bash
+# 重启独立编辑器并打开指定工程
+python3 StandaloneEditor/tools/run_standalone.py --project '/完整路径/project.json'
+
+# 停止独立编辑器及其辅助进程（请先保存工程）
+python3 StandaloneEditor/tools/run_standalone.py --stop
+```

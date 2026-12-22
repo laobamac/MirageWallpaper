@@ -1,0 +1,60 @@
+---
+//
+//  Callout.astro
+//  Mirage Website
+//
+//  Created on 2026/12/22.
+//  Copyright © 2026 王孝慈. All rights reserved.
+//
+
+interface Props {
+  type?: 'note' | 'tip' | 'important' | 'warning' | 'caution';
+  title?: string;
+}
+
+const { type = 'note', title } = Astro.props;
+
+const STYLES = {
+  note: {
+    border: 'border-indigo-500/35',
+    bg: 'bg-indigo-500/[0.08]',
+    accent: 'text-indigo-400',
+    defaultTitle: 'NOTE',
+  },
+  tip: {
+    border: 'border-emerald-500/35',
+    bg: 'bg-emerald-500/[0.08]',
+    accent: 'text-emerald-400',
+    defaultTitle: 'TIP',
+  },
+  important: {
+    border: 'border-cyan-500/35',
+    bg: 'bg-cyan-500/[0.08]',
+    accent: 'text-cyan-400',
+    defaultTitle: 'IMPORTANT',
+  },
+  warning: {
+    border: 'border-amber-500/35',
+    bg: 'bg-amber-500/[0.08]',
+    accent: 'text-amber-400',
+    defaultTitle: 'WARNING',
+  },
+  caution: {
+    border: 'border-rose-500/35',
+    bg: 'bg-rose-500/[0.08]',
+    accent: 'text-rose-400',
+    defaultTitle: 'CAUTION',
+  },
+};
+
+const s = STYLES[type];
+---
+
+<div class={`not-prose my-6 rounded-2xl border ${s.border} ${s.bg} px-5 py-4`}>
+  <div class={`text-xs font-semibold uppercase tracking-wider mb-1.5 ${s.accent}`}>
+    {title ?? s.defaultTitle}
+  </div>
+  <div class="text-sm leading-relaxed text-[var(--text-primary)]/90 [&>p]:mb-0">
+    <slot />
+  </div>
+</div>

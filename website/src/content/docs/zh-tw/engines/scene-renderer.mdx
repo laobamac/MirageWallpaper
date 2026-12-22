@@ -1,0 +1,69 @@
+---
+title: SceneRenderer 場景渲染引擎
+description: 基於 C++20 Modules、Vulkan、MoltenVK、MetalFX 與 QuickJS 建置的原生 macOS 場景桌布渲染引擎。
+section: engines
+order: 9
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import MotionShowcase from '../../../../components/mdx/MotionShowcase';
+import ScenePipelineDiagram from '../../../../components/diagrams/ScenePipelineDiagram';
+import WallpaperCard from '../../../../components/mdx/WallpaperCard.astro';
+
+`SceneRenderer` 是 Mirage 最核心的圖形引擎，採用現代 **C++20 Modules** 編寫，專為在 Apple Metal 硬體上高幀率、高相容度即時運行互動式 2D/3D 場景桌布而設計。
+
+<ScenePipelineDiagram client:visible locale="zh-tw" />
+
+## 核心技術堆疊
+
+| 模組 | 採用技術 | 職責說明 |
+| :--- | :--- | :--- |
+| **圖形 API 與轉譯** | **Vulkan + MoltenVK** | 標準 Vulkan 渲染管線零冗餘映射至 Apple Metal |
+| **超分與抗鋸齒** | **MetalFX + MSAA (×2/×4/×8)** | 結合 50% / 75% / 原生解析度縮放與空間超分，兼顧 4K/5K 銳利度與低功耗 |
+| **著色器管線** | **glslang + SPIRV-Reflect** | 動態編譯 GLSL 至 SPIR-V 並自動反射 Uniform 與採樣器綁定 |
+| **腳本引擎** | **QuickJS** | 輕量嵌入式 JavaScript 執行時期，驅動時鐘、視差互動、物理與條件動畫 |
+| **數學與顯存管理** | **Eigen + VMA** | 高效能矩陣運算與 VulkanMemoryAllocator 精細顯存池分配 |
+| **音訊響應** | **Core Audio (`wavsen`)** | 原生擷取系統音訊並驅動即時場景頻譜與光暈效果 |
+
+## 獨立產物工具集
+
+- `SceneWallpaper`：桌面常駐即時渲染行程。
+- `SceneScreenSaver`：供 `MirageScreenSaver.saver` 呼叫的獨立螢幕保護渲染器。
+- `SceneBaker`：離線 4K 60fps 確定性烘焙工具。
+- `SceneViewer`：獨立視窗除錯與預覽工具。
+
+<div class="grid grid-cols-1 sm:grid-cols-2 gap-4 my-6">
+  <WallpaperCard
+    title="麻匪 Astra GamingGear 明月"
+    author="Hope麻匪"
+    engine="Scene"
+    mediaSrc="/media/wallpapers/mafei-mingyue.mp4"
+    posterSrc="/media/wallpapers/mafei-mingyue.jpg"
+    isVideo={true}
+    baked={true}
+    workshopId="3842750517"
+  />
+  <WallpaperCard
+    title="wlop [sky2]"
+    author="WLOP"
+    engine="Scene"
+    mediaSrc="/media/wallpapers/wlop-sky2.mp4"
+    posterSrc="/media/wallpapers/wlop-sky2.jpg"
+    isVideo={true}
+    baked={true}
+    workshopId="2900431360"
+  />
+</div>
+
+<MotionShowcase
+  client:visible
+  src="/media/motion/render-engines.mp4"
+  poster="/media/motion/render-engines.jpg"
+  caption="Mirage 三大獨立渲染行程並行架構演示"
+  creditTitle="麻匪 NIXEU 黄泉 · 太卜司夏日派对 · NIKKE 梦境湖"
+  creditAuthor="Hope麻匪 · 夜来枫羽生 · kfimo"
+/>
+
+<Callout type="note" title="C++20 Modules 建置工具鏈">
+從原始碼編譯 `SceneRenderer` 必須使用 **CMake ≥ 4.3.1** 與 Homebrew **`llvm@22`（Clang 22）**。詳見[從原始碼建置指南](/zh-tw/docs/developers/build-from-source)。
+</Callout>

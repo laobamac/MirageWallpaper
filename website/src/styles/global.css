@@ -1,0 +1,312 @@
+/*
+ *  global.css
+ *  Mirage Website
+ *
+ *  Created on 2026/12/22.
+ *  Copyright © 2026 王孝慈. All rights reserved.
+ */
+
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Inter", "SF Pro Display", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --color-obsidian-950: #05070d;
+  --color-obsidian-900: #0a0e19;
+  --color-obsidian-850: #0f1524;
+  --color-obsidian-800: #151d31;
+
+  --color-mirage-indigo: #6366f1;
+  --color-mirage-cyan: #22d3ee;
+  --color-mirage-violet: #a855f7;
+  --color-mirage-emerald: #10b981;
+  --color-mirage-amber: #f59e0b;
+}
+
+:root {
+  --bg-page: #f8fafc;
+  --bg-surface: rgba(255, 255, 255, 0.82);
+  --bg-surface-strong: #ffffff;
+  --bg-elevated: #f1f5f9;
+  --bg-code: #f1f5f9;
+  --border-subtle: rgba(15, 23, 42, 0.09);
+  --border-strong: rgba(15, 23, 42, 0.16);
+  --text-primary: #0b1120;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --accent: #4f46e5;
+  --accent-soft: rgba(79, 70, 229, 0.1);
+  --accent-cyan: #0891b2;
+  --glass-bg: rgba(255, 255, 255, 0.72);
+  --glass-border: rgba(15, 23, 42, 0.08);
+  --glow-hero: radial-gradient(60% 50% at 50% 0%, rgba(99, 102, 241, 0.14) 0%, rgba(34, 211, 238, 0.06) 45%, transparent 100%);
+  color-scheme: light;
+}
+
+html.dark {
+  --bg-page: #05070d;
+  --bg-surface: rgba(15, 21, 36, 0.68);
+  --bg-surface-strong: #0c111f;
+  --bg-elevated: rgba(22, 30, 50, 0.76);
+  --bg-code: #0b101d;
+  --border-subtle: rgba(148, 163, 184, 0.13);
+  --border-strong: rgba(148, 163, 184, 0.24);
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+  --accent: #818cf8;
+  --accent-soft: rgba(129, 140, 248, 0.14);
+  --accent-cyan: #22d3ee;
+  --glass-bg: rgba(8, 12, 22, 0.74);
+  --glass-border: rgba(148, 163, 184, 0.14);
+  --glow-hero: radial-gradient(65% 55% at 50% 0%, rgba(99, 102, 241, 0.24) 0%, rgba(34, 211, 238, 0.11) 42%, transparent 100%);
+  color-scheme: dark;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--bg-page);
+    color: var(--text-primary);
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background-color: var(--bg-page);
+    color: var(--text-primary);
+    overflow-x: clip;
+  }
+
+  ::selection {
+    background-color: rgba(99, 102, 241, 0.32);
+    color: inherit;
+  }
+}
+
+.optical-glass {
+  background: var(--glass-bg);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  border: 1px solid var(--glass-border);
+}
+
+.surface-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  transition: border-color 0.25s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.25s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.surface-card:hover {
+  border-color: var(--border-strong);
+}
+
+.mirage-gradient-text {
+  background: linear-gradient(135deg, #6366f1 0%, #22d3ee 52%, #a855f7 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+html.dark .mirage-gradient-text {
+  background: linear-gradient(135deg, #a5b4fc 0%, #67e8f9 50%, #d8b4fe 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.hero-aura {
+  background-image: var(--glow-hero);
+}
+
+.grid-pattern {
+  background-size: 48px 48px;
+  background-image:
+    linear-gradient(to right, rgba(148, 163, 184, 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.06) 1px, transparent 1px);
+  mask-image: radial-gradient(ellipse 80% 60% at 50% 0%, black 20%, transparent 100%);
+}
+
+html.dark .astro-code,
+html.dark .astro-code span {
+  color: var(--shiki-dark) !important;
+  background-color: var(--bg-code) !important;
+}
+
+html:not(.dark) .astro-code {
+  background-color: var(--bg-code) !important;
+}
+
+.doc-prose {
+  max-width: 72ch;
+  font-size: 0.985rem;
+  line-height: 1.78;
+  color: var(--text-secondary);
+}
+
+.doc-prose h1 {
+  font-size: clamp(1.85rem, 3.2vw, 2.5rem);
+  font-weight: 750;
+  letter-spacing: -0.03em;
+  line-height: 1.18;
+  color: var(--text-primary);
+  margin: 0 0 1rem;
+}
+
+.doc-prose h2 {
+  font-size: 1.4rem;
+  font-weight: 680;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+  color: var(--text-primary);
+  margin: 2.75rem 0 1rem;
+  padding-bottom: 0.55rem;
+  border-bottom: 1px solid var(--border-subtle);
+  scroll-margin-top: 5.5rem;
+}
+
+.doc-prose h3 {
+  font-size: 1.12rem;
+  font-weight: 640;
+  letter-spacing: -0.015em;
+  line-height: 1.4;
+  color: var(--text-primary);
+  margin: 2rem 0 0.7rem;
+  scroll-margin-top: 5.5rem;
+}
+
+.doc-prose p {
+  margin: 0 0 1.15rem;
+}
+
+.doc-prose strong {
+  color: var(--text-primary);
+  font-weight: 620;
+}
+
+.doc-prose a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-color: rgba(129, 140, 248, 0.35);
+  text-underline-offset: 3px;
+  transition: text-decoration-color 0.2s ease, color 0.2s ease;
+}
+
+.doc-prose a:hover {
+  text-decoration-color: var(--accent);
+}
+
+.doc-prose ul,
+.doc-prose ol {
+  margin: 0 0 1.25rem;
+  padding-left: 1.4rem;
+}
+
+.doc-prose ul {
+  list-style-type: disc;
+}
+
+.doc-prose ol {
+  list-style-type: decimal;
+}
+
+.doc-prose li {
+  margin: 0.42rem 0;
+}
+
+.doc-prose li::marker {
+  color: var(--accent);
+}
+
+.doc-prose :not(pre) > code {
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+  padding: 0.16em 0.44em;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+}
+
+.doc-prose pre {
+  position: relative;
+  margin: 1.35rem 0 1.65rem;
+  padding: 1.1rem 1.25rem;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 0.845rem;
+  line-height: 1.65;
+}
+
+.doc-prose table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  margin: 1.5rem 0 1.85rem;
+  font-size: 0.9rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  overflow: hidden;
+  display: block;
+  overflow-x: auto;
+}
+
+.doc-prose thead {
+  background: var(--bg-elevated);
+}
+
+.doc-prose th {
+  text-align: left;
+  font-weight: 640;
+  color: var(--text-primary);
+  padding: 0.78rem 1rem;
+  border-bottom: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+
+.doc-prose td {
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid var(--border-subtle);
+  vertical-align: top;
+}
+
+.doc-prose tr:last-child td {
+  border-bottom: none;
+}
+
+.doc-prose blockquote {
+  margin: 1.4rem 0;
+  padding: 0.9rem 1.15rem;
+  border-left: 3px solid var(--accent);
+  background: var(--accent-soft);
+  border-radius: 0 12px 12px 0;
+  color: var(--text-primary);
+}
+
+.doc-prose hr {
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+  margin: 2.25rem 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

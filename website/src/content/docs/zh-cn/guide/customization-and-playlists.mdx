@@ -1,0 +1,39 @@
+---
+title: 自定义、多显示器与刘海屏适配
+description: 实时调节壁纸属性与色彩、编排播放列表与过渡动画，并为每块显示器与 MacBook 刘海屏精细定制。
+section: guide
+order: 4
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import NotchMultiDisplayDiagram from '../../../../components/diagrams/NotchMultiDisplayDiagram';
+
+Mirage 让你在不中断渲染的前提下实时调整每一张壁纸的呈现效果，并针对 macOS 多屏扩展与 MacBook Pro 刘海屏做了原生级打磨。
+
+## 多显示器与刘海屏顶部遮罩
+
+点击下方示意图中的按钮，直观体验 `DesktopWallpaperNotchMask` 在 MacBook 内建刘海屏上的视觉融合效果：
+
+<NotchMultiDisplayDiagram client:visible locale="zh-cn" />
+
+- **每屏独立绑定**：`DisplayRegistry` 会记录每一块内置及外接显示器的稳定标识，断线重连后自动恢复对应壁纸、位置模式与启停状态。
+- **刘海屏优化（`DesktopWallpaperNotchMask`）**：开启后在 MacBook 刘海屏幕顶部菜单栏区域叠加平滑纯黑遮罩，消除异形刘海割裂感，同时保持桌面主体内容完整展示。
+- **覆盖系统桌面壁纸**：可选同步更新系统静态桌面壁纸（`DesktopOverrideService`），使任务切换器（Mission Control）与透明菜单栏色调与当前动态壁纸保持一致。
+
+## 实时自定义与预设管理
+
+选中任意壁纸后，可在右侧检视面板实时调整参数并即时生效：
+
+- **场景 / 网页用户属性**：动态解析 `project.json` 中声明的滑块、颜色选择器、布尔开关、下拉组合框与条件表达式（`WEConditionEvaluator`），无需重启渲染进程。
+- **画面布局与色彩**：支持填充（Fill）、居中（Center）、拉伸（Stretch）等定位策略，以及对齐偏移与色彩调节。
+- **预设（Presets）**：可将针对同一张壁纸的多套自定义参数保存为独立预设，一键切换不同视觉氛围，并自动同步至系统屏保与动态锁屏。
+
+## 播放列表与过渡效果
+
+- **灵活编排**：为不同显示器分别创建独立播放列表，自由增删壁纸并调整播放顺序。
+- **切换策略**：支持按顺序或随机轮播、定时切换（分钟 / 小时）以及登录时切换。
+- **平滑过渡覆盖层**：内置 `PlaylistTransitionOverlay`，在壁纸切换期间提供丝滑的视觉过渡，避免黑屏闪烁。
+
+<Callout type="tip" title="音频全局控制">
+Mirage 支持主音量滑块、一键全局静音、更换系统音频输出设备时自动重载音频链路，以及独立开关音频频谱响应（Core Audio）。
+</Callout>

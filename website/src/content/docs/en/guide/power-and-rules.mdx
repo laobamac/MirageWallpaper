@@ -1,0 +1,39 @@
+---
+title: Smart Power & Playback Rules
+description: Fine-grained window coverage thresholds, fullscreen, audio, display sleep, and battery policies for zero-waste performance.
+section: guide
+order: 5
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import PowerRulesSimulator from '../../../../components/diagrams/PowerRulesSimulator';
+
+Live wallpapers should never compete with full-screen apps, video calls, or laptop battery life. Mirage continuously evaluates macOS window geometry, audio activity, and `IOKit.ps` power events to govern each isolated renderer process.
+
+## Interactive Window Coverage Simulator
+
+Drag the sliders or switch system triggers below to see how Mirage transitions between rendering, muting, pausing, and freeing memory:
+
+<PowerRulesSimulator client:visible locale="en" />
+
+## Four-Tier Response Actions (`GSPlayback`)
+
+| Action | Behavior | Best Used For |
+| :--- | :--- | :--- |
+| **Keep Running** | Full rendering and audio continue uninterrupted | Plugged-in desktop setups, secondary monitors |
+| **Mute** | Visuals keep running while wallpaper audio mutes automatically | Another app starts playing music or video |
+| **Pause** | Freezes render loop at 0 FPS (~0% GPU) with instant resume | Focused windows or coverage above threshold |
+| **Stop (Free Memory)** | Terminates the isolated renderer process and returns all VRAM/RAM | Fullscreen games, display sleep, laptop on battery |
+
+## Configurable Triggers
+
+1. **Window Coverage Threshold (`1%–100%`)**: Default `90%`. Automatically pauses rendering whenever open windows cover more than your chosen percentage of a display.
+2. **Other Application Focused**: Reacts whenever any foreground app window takes focus.
+3. **Other Application Fullscreen**: Detects native macOS fullscreen Spaces and games to pause or stop immediately.
+4. **Other Application Playing Audio**: Automatically mutes or pauses wallpaper audio when other apps emit sound.
+5. **Display Asleep**: Suspends or stops rendering whenever the screen sleeps.
+6. **Laptop on Battery**: Monitors `IOKit.ps` AC/battery state transitions and automatically switches to power-saving rules unplugged.
+
+<Callout type="tip" title="Recommended Efficiency Preset">
+On Apple Silicon laptops, pairing **30–60 FPS** with **MetalFX Upscaling** and **75% render scale** preserves razor-sharp Retina edges at a fraction of native GPU power.
+</Callout>

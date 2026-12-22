@@ -1,0 +1,41 @@
+---
+title: 動態鎖定畫面雙方案
+description: 深入對比 macOS 26+ 系統桌布擴充（方案 A）與 macOS 14.2+ 螢幕保護槽位接管（方案 B）動態鎖定畫面實作。
+section: macos
+order: 8
+badge: A / B
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import MotionShowcase from '../../../../components/mdx/MotionShowcase';
+import LockScreenCompareDiagram from '../../../../components/diagrams/LockScreenCompareDiagram';
+
+Mirage 為 macOS 提供兩套完整的動態鎖定畫面實作方案，皆原生支援 **場景（Scene）**、**網頁（Web）** 與 **影片（Video）** 桌布，並支援一鍵開啟「鎖定畫面自動跟隨桌面」。
+
+<MotionShowcase
+  client:visible
+  src="/media/motion/lock-screen-modes.mp4"
+  poster="/media/motion/lock-screen-modes.jpg"
+  caption="方案 A（macOS 26+ 系統擴充）與方案 B（macOS 14.2+ 槽位接管）動態鎖定畫面效果演示"
+  creditTitle="芙莉莲 轻涟与水之语"
+  creditAuthor="夜莺Night"
+/>
+
+## 互動式雙方案對比
+
+<LockScreenCompareDiagram client:visible locale="zh-tw" />
+
+## 方案 A vs 方案 B 詳細對照
+
+| 對比維度 | 方案 A：系統桌布擴充 | 方案 B：鎖屏槽位接管 |
+| :--- | :--- | :--- |
+| **底層元件** | `MirageWallpaperExtension.appex` | `MirageDynamicLockScreen.saver` |
+| **最低系統需求** | **macOS 26** 及以上 | **macOS 14.2 Sonoma** 及以上 |
+| **實作機制** | 透過 `WallpaperExtensionRegistry` 直接接入系統原生鎖屏渲染管線 | 監聽鎖屏事件，鎖屏瞬間暫時切換系統桌布槽位至 Mirage 鎖屏元件，解鎖後自動還原 |
+| **支援桌布類型** | 場景 · 網頁 · 影片 | 場景 · 網頁 · 影片 |
+| **自動跟隨桌面** | 支援（`lockScreenFollowsDesktop`） | 支援（`lockScreenFollowsDesktop`） |
+| **相容性說明** | 依賴逆向系統桌布擴充介面，可能隨未來 macOS 更新變動 | 相容性極廣，需 Mirage 駐留完成鎖屏前後槽位切換 |
+
+<Callout type="note" title="冷開機 FileVault 登入畫面">
+系統冷開機尚未首次登入使用者工作階段時，macOS 安全沙盒不會運行第三方擴充或螢幕保護程式；首次登入後動態鎖定畫面即全面生效。
+</Callout>

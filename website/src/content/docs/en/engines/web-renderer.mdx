@@ -1,0 +1,49 @@
+---
+title: WebRenderer Engine
+description: Zero-dependency native WKWebView wallpaper engine with desktop mouse passthrough, Live2D compatibility, 64-band vDSP FFT, and NowPlaying bridge.
+section: engines
+order: 11
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import WebPipelineDiagram from '../../../../components/diagrams/WebPipelineDiagram';
+import WallpaperCard from '../../../../components/mdx/WallpaperCard.astro';
+
+Instead of shipping a multi-hundred-megabyte Chromium Embedded Framework (CEF) bundle, Mirage's `WebRenderer` is built purely on macOS's native **`WKWebView`**—with **zero third-party dependencies**, leveraging WebKit's Metal GPU compositor and native Retina HiDPI crispness at a fraction of the RAM footprint.
+
+<WebPipelineDiagram client:visible locale="en" />
+
+## Native Bridges & Compatibility
+
+- **Desktop Mouse Passthrough**: Routes desktop cursor movement, hover, and clicks smoothly into web canvases for physics effects, particles, and Live2D gaze tracking.
+- **Live2D Compatibility Layer**: Smoothly drives skeletal Live2D web wallpapers and interactive touch regions.
+- **Core Audio + vDSP 64-Band FFT**: `SystemAudioSpectrumService` captures system audio natively and computes real-time stereo 64-band frequency data via Apple Accelerate `vDSP` (`wallpaperRegisterAudioListener`).
+- **NowPlaying Media Bridge**: `NowPlayingBridge.mm` feeds live track titles, artists, album art, and playback state into music visualizers and lyric wallpapers.
+- **Live Property Sync**: Streams real-time slider, color, and toggle updates via `wallpaperPropertyListener`.
+
+## Real Audio-Reactive Web Wallpaper
+
+<div class="my-6 max-w-lg">
+  <WallpaperCard
+    title="NIKKE 莉贝雷利奥：梦境湖"
+    author="kfimo"
+    engine="Web"
+    mediaSrc="/media/wallpapers/nikke-dreamlake-web.mp4"
+    posterSrc="/media/wallpapers/nikke-dreamlake-web.jpg"
+    isVideo={true}
+    baked={true}
+    workshopId="3731790838"
+  />
+</div>
+
+## Web Trust Security Boundary
+
+Because web wallpapers execute arbitrary HTML and JavaScript, Mirage enforces an explicit **Trust Gate**:
+
+- First-time launch of a web wallpaper prompts for user trust approval.
+- Untrusted web wallpapers cannot be installed into `MirageScreenSaver.saver` or Dynamic Lock Screen.
+- Standalone executables: `WebWallpaper`, `WebScreenSaver`, `WebBaker`, and `WebViewer`.
+
+<Callout type="tip" title="Audio Spectrum Permissions">
+If an audio-reactive web wallpaper stays flat, confirm audio spectrum capture is enabled in **Settings → Audio** and Mirage is authorized for system audio capture (macOS 14.2+ Core Audio Taps) under macOS Privacy & Security.
+</Callout>

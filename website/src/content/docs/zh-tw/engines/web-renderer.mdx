@@ -1,0 +1,39 @@
+---
+title: WebRenderer 網頁渲染引擎
+description: 零外部相依原生 WKWebView 網頁桌布引擎，整合桌面滑鼠透傳、Live2D 相容層、64 頻段 vDSP 音訊頻譜與 NowPlaying 橋接。
+section: engines
+order: 11
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import WebPipelineDiagram from '../../../../components/diagrams/WebPipelineDiagram';
+import WallpaperCard from '../../../../components/mdx/WallpaperCard.astro';
+
+不同於打包數百 MB Chromium Embedded Framework（CEF）的跨平台工具，Mirage 的 `WebRenderer` 完全基於 macOS 原生 **`WKWebView`** 建置——**零第三方相依**，直接使用系統 WebKit Metal GPU 合成管線與 Retina HiDPI 渲染。
+
+<WebPipelineDiagram client:visible locale="zh-tw" />
+
+## 核心橋接與相容能力
+
+- **桌面滑鼠輸入透傳**：將桌面層的滑鼠移動、點擊與懸停事件平滑映射至網頁桌布內部，支援粒子互動與 Live2D 視線跟隨。
+- **Live2D 相容層**：確保骨骼動畫與觸控互動正常觸發。
+- **Core Audio + vDSP 64 頻段即時頻譜**：由 `SystemAudioSpectrumService` 擷取系統音訊，透過 Apple Accelerate `vDSP` 硬體加速計算雙聲道 64 頻段頻譜（相容 `wallpaperRegisterAudioListener`）。
+- **NowPlaying 媒體資訊橋接**：透過 `NowPlayingBridge.mm` 取得系統目前播放曲目、藝人與專輯封面。
+- **網頁信任安全機制**：首次載入網頁桌布須經使用者明確信任；未獲信任之網頁桌布無法寫入系統螢幕保護或動態鎖定畫面。
+
+<div class="my-6 max-w-lg">
+  <WallpaperCard
+    title="NIKKE 莉贝雷利奥：梦境湖"
+    author="kfimo"
+    engine="Web"
+    mediaSrc="/media/wallpapers/nikke-dreamlake-web.mp4"
+    posterSrc="/media/wallpapers/nikke-dreamlake-web.jpg"
+    isVideo={true}
+    baked={true}
+    workshopId="3731790838"
+  />
+</div>
+
+<Callout type="tip" title="系統音訊擷取權限">
+若網頁桌布音訊頻譜沒有反應，請確認「設定 → 音訊」已開啟頻譜響應，並在 macOS「系統設定 → 隱私權與安全性」允許 Mirage 進行系統音訊擷取（macOS 14.2+ Core Audio Taps）。
+</Callout>

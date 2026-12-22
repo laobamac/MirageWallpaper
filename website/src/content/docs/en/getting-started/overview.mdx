@@ -1,0 +1,48 @@
+---
+title: Overview & Requirements
+description: Explore Mirage's full-stack native macOS architecture, process-isolated rendering engines, and hardware/OS requirements.
+section: getting-started
+order: 1
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import MotionShowcase from '../../../../components/mdx/MotionShowcase';
+import SystemArchitectureDiagram from '../../../../components/diagrams/SystemArchitectureDiagram';
+
+Mirage is a next-generation native live wallpaper platform built from the ground up for macOS. Instead of wrapping a generic video player or bundling a heavy browser engine, Mirage rebuilds the entire stack—from isolated GPU renderers to native Screen Saver, Dynamic Lock Screen, companion Editor, and cross-device sync.
+
+<MotionShowcase
+  client:visible
+  src="/media/motion/hero-showcase.mp4"
+  poster="/media/motion/hero-showcase.jpg"
+  caption="Mirage rendering interactive scene and video wallpapers natively on macOS with MetalFX and Notch Mask"
+  creditTitle="麻匪 NIXEU 黄泉 / 麻匪 Astra 明月"
+  creditAuthor="Hope麻匪 · NIXEU"
+/>
+
+## Architectural Pillars
+
+- **Strict Process Isolation**: `SceneWallpaper`, `VideoWallpaper`, and `WebWallpaper` each run in independent native helper processes. A heavy or misbehaving wallpaper never stalls the SwiftUI control plane, and stopping playback immediately returns all GPU/RAM memory to macOS.
+- **Zero Heavy Runtime Bloat**: Native SwiftUI + AppKit UI paired with a zero-dependency `WKWebView` web engine (no CEF bloat). Official `Mirage.app` bundles are strictly kept under **110 MB**.
+- **End-to-End Ecosystem**: Standalone macOS Screen Saver, dual-scheme Dynamic Lock Screen, built-in `.NET 10 + SteamKit2` Workshop service, on-demand **Mirage Editor**, and **Mirage Sync v2** encrypted LAN transfer for **Mirage Mobile**.
+
+## Interactive System Architecture
+
+Click any node below to inspect its technical stack and IPC boundary:
+
+<SystemArchitectureDiagram client:visible locale="en" />
+
+## System & Hardware Requirements
+
+| Item | Requirement |
+| :--- | :--- |
+| **Operating System** | **macOS 14.2 Sonoma** or later |
+| **Dynamic Lock Screen (Scheme A)** | **macOS 26** or later (`MirageWallpaperExtension.appex`) |
+| **Dynamic Lock Screen (Scheme B)** | **macOS 14.2** or later (`MirageDynamicLockScreen.saver`) |
+| **Architecture** | Native **Apple Silicon (`arm64`)** and **Intel (`x86_64`)** |
+| **Graphics** | Metal-capable Apple Silicon, AMD, or Intel GPU |
+| **Mirage Editor** | Valid owned Steam license for Wallpaper Engine; Apple Silicon high-address Wine variant requires macOS 26.5+ |
+
+<Callout type="note" title="Localization & Appearance">
+Mirage natively supports Simplified Chinese, Traditional Chinese, and English (following system locale by default) along with native Light, Dark, and translucent window appearances.
+</Callout>

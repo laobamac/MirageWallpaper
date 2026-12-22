@@ -1,0 +1,79 @@
+---
+//
+//  WallpaperCard.astro
+//  Mirage Website
+//
+//  Created on 2026/12/22.
+//  Copyright © 2026 王孝慈. All rights reserved.
+//
+
+interface Props {
+  title: string;
+  author: string;
+  engine: 'Scene' | 'Video' | 'Web';
+  mediaSrc: string;
+  posterSrc?: string;
+  isVideo?: boolean;
+  baked?: boolean;
+  workshopId?: string;
+}
+
+const { title, author, engine, mediaSrc, posterSrc, isVideo = false, baked = false, workshopId } = Astro.props;
+
+const BADGE_STYLE = {
+  Scene: 'bg-indigo-500/20 text-indigo-200 border-indigo-400/35',
+  Video: 'bg-cyan-500/20 text-cyan-200 border-cyan-400/35',
+  Web: 'bg-violet-500/20 text-violet-200 border-violet-400/35',
+}[engine];
+---
+
+<div class="not-prose group rounded-2xl overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] transition">
+  <div class="relative aspect-video overflow-hidden bg-[#060913]">
+    {
+      isVideo ? (
+        <video
+          src={mediaSrc}
+          poster={posterSrc}
+          autoplay
+          muted
+          loop
+          playsinline
+          preload="metadata"
+          class="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-500"
+        />
+      ) : (
+        <img
+          src={mediaSrc}
+          alt={title}
+          loading="lazy"
+          class="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-500"
+        />
+      )
+    }
+    <div class="absolute top-2.5 left-2.5 flex items-center gap-1.5">
+      <span class={`px-2 py-0.5 text-[10.5px] font-mono font-medium rounded-md border backdrop-blur-md ${BADGE_STYLE}`}>
+        {engine}
+      </span>
+      {
+        baked && (
+          <span class="px-2 py-0.5 text-[10px] font-mono font-medium rounded-md border border-emerald-400/35 bg-emerald-500/20 text-emerald-200 backdrop-blur-md">
+            Baked
+          </span>
+        )
+      }
+    </div>
+  </div>
+  <div class="px-4 py-3 flex items-center justify-between gap-3">
+    <div class="min-w-0">
+      <div class="text-sm font-semibold text-[var(--text-primary)] truncate">{title}</div>
+      <div class="text-xs text-[var(--text-muted)] truncate">by {author}</div>
+    </div>
+    {
+      workshopId && (
+        <span class="shrink-0 text-[10px] font-mono px-2 py-0.5 rounded-md bg-[var(--bg-elevated)] text-[var(--text-muted)]">
+          #{workshopId}
+        </span>
+      )
+    }
+  </div>
+</div>

@@ -1,0 +1,36 @@
+---
+title: Customization, Multi-Display & Notch Mask
+description: Live-edit wallpaper properties and presets, orchestrate per-monitor playlists, and blend seamlessly with MacBook Pro notches.
+section: guide
+order: 4
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import NotchMultiDisplayDiagram from '../../../../components/diagrams/NotchMultiDisplayDiagram';
+
+Mirage lets you customize every wallpaper live without restarting renderers, with native support for multi-monitor desks and MacBook Pro notch displays.
+
+## Multi-Display Routing & Notch Mask
+
+Toggle the switch below to preview `DesktopWallpaperNotchMask` blending a MacBook Pro menu bar into the notch:
+
+<NotchMultiDisplayDiagram client:visible locale="en" />
+
+- **Persistent Display Binding**: `DisplayRegistry` tracks each built-in and external display by stable hardware key so disconnecting and reconnecting monitors restores their exact wallpapers and playlists.
+- **Notch Optimization (`DesktopWallpaperNotchMask`)**: Overlays a clean black top band across the MacBook notch menu bar region so dynamic visuals frame cleanly underneath the camera housing.
+- **Desktop Static Sync (`DesktopOverrideService`)**: Optionally synchronizes macOS's static wallpaper slot so Mission Control previews and menu bar tinting match your live wallpaper.
+
+## Live Properties & Presets
+
+- **Dynamic Property Inspector**: Parses sliders, color pickers, booleans, dropdowns, and conditional visibility expressions (`WEConditionEvaluator`) straight from `project.json` and updates the running renderer in real time.
+- **Layout & Color**: Adjust Fill / Center / Stretch alignment, offset, and color tinting per display.
+- **Presets**: Save multiple curated property sets per wallpaper and switch instantaneously—automatically syncing to Screen Saver and Dynamic Lock Screen.
+
+## Playlists & Transitions
+
+- Create dedicated playlists per monitor with sequential or randomized rotation and timed or login-triggered transitions.
+- `PlaylistTransitionOverlay` provides smooth crossfades during wallpaper swaps with zero black-frame flicker.
+
+<Callout type="tip" title="Master Audio Controls">
+Adjust global master volume, one-click mute, automatic audio pipeline reload on output device switch, and system audio spectrum capture from Settings → Audio.
+</Callout>

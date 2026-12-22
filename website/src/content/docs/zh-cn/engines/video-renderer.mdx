@@ -1,0 +1,53 @@
+---
+title: VideoRenderer 视频渲染引擎
+description: 结合 AVFoundation、VideoToolbox 全系硬解与定制纯解码器 FFmpeg 8.1.2 + dav1d 的极致节能视频引擎。
+section: engines
+order: 10
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import VideoPipelineDiagram from '../../../../components/diagrams/VideoPipelineDiagram';
+import WallpaperCard from '../../../../components/mdx/WallpaperCard.astro';
+
+`VideoRenderer` 采用 C++20 与 Objective-C++ 编写，以最低功耗、零掉帧无缝循环播放 4K/60fps 乃至高码率视频壁纸为目标，兼顾 Apple 原生硬解效率与极致格式兼容性。
+
+<VideoPipelineDiagram client:visible locale="zh-cn" />
+
+## VideoToolbox 全系硬解与定制 FFmpeg 8.1.2
+
+Mirage 仓库自带定制构建脚本 `scripts/build_ffmpeg.sh`，专门裁剪出一套**纯解码器（Decoder-Only）FFmpeg 8.1.2**：
+
+- **零冗余体积与安全裁剪**：编译期禁用全部编码器、复用器、滤镜、网络协议与外设模块（`--disable-everything --disable-encoders --disable-muxers --disable-network`），仅保留视频壁纸所需的解封装器与解码器。
+- **全系 VideoToolbox 硬件加速**：启用 `h264_videotoolbox`、`hevc_videotoolbox`、`vp9_videotoolbox`、`av1_videotoolbox`、`mpeg2_videotoolbox`、`mpeg4_videotoolbox` 与 `prores_videotoolbox`。
+- **内置 `dav1d` 高速 AV1 解码**：在不支持 AV1 硬件解码的旧款芯片上自动通过 `libdav1d` 软解或自动转码回退，确保 AV1 / WebM / MKV 壁纸同样即点即播。
+
+## 双加载模式与实时调节
+
+| 特性 | 说明 |
+| :--- | :--- |
+| **磁盘流式加载（Disk）** | 默认模式；直接按需流式读取大体积 4K 视频，内存占用极低 |
+| **内存常驻加载（Memory）** | 将轻量循环视频预载入内存，彻底避免频繁磁盘唤醒，进一步提升循环顺滑度 |
+| **布局与色彩控制** | 实时调节填充模式、裁剪位置、亮度/饱和度/对比度色彩偏移与播放速度 |
+| **无缝循环播放** | 消除常规播放器在视频尾部重启时的黑帧或音画卡顿 |
+
+## 独立产物工具
+
+- `VideoWallpaper`：桌面视频壁纸独立渲染进程。
+- `VideoBaker`：离线视频裁切、调色与重封装烘焙工具。
+- `VideoViewer`：独立窗口视频预览工具。
+
+<div class="my-6 max-w-lg">
+  <WallpaperCard
+    title="太卜司夏日派对"
+    author="夜来枫羽生"
+    engine="Video"
+    mediaSrc="/media/wallpapers/taibusi-video.mp4"
+    posterSrc="/media/wallpapers/taibusi-video.jpg"
+    isVideo={true}
+    workshopId="3782096586"
+  />
+</div>
+
+<Callout type="tip" title="自动缓存清理">
+当遇非原生封装视频触发自动转码回退时，Mirage 会将转码结果缓存于本地以加速下次启动，并在「设置 → macOS」中默认开启 `automaticWallpaperCacheCleaning` 自动回收过期缓存。
+</Callout>

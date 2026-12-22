@@ -1,0 +1,39 @@
+---
+title: Native System Screen Saver
+description: Deploy MirageScreenSaver.saver to render Scene, Web, and Video wallpapers as a native macOS Screen Saver without keeping Mirage open.
+section: macos
+order: 7
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+
+Mirage includes a standalone macOS screen saver bundle—`MirageScreenSaver.saver`—capable of rendering **Scene**, **Web**, and **Video** wallpapers natively inside macOS's Screen Saver engine **even when Mirage.app is completely quit**.
+
+## Deployment Paths & Architecture
+
+Installing from **Settings → Screen Saver & Lock Screen** invokes `ScreenSaverManager`, which verifies bundle integrity fingerprints and deploys:
+
+1. **Screen Saver Bundle**:
+   ```text
+   ~/Library/Screen Savers/MirageScreenSaver.saver
+   ```
+2. **Independent Configuration File**:
+   ```text
+   ~/Library/Application Support/Mirage/screensaver.json
+   ```
+3. When macOS activates `com.apple.ScreenSaver.Engine` (or `legacyScreenSaver`), the bundle reads `screensaver.json`—capturing your wallpaper ID, multi-display layout snapshots, FPS, HDR video flag, disk/memory load source, and locale—and launches `SceneScreenSaver`, `WebScreenSaver`, or the native video view independently.
+
+## Screen Saver Follows Desktop
+
+Enabling **Follow Desktop** (`screenSaverFollowsDesktop`) automatically synchronizes `screensaver.json` whenever you switch desktop wallpapers, tweak live properties, or rotate playlists:
+
+- Bind following to either the **main display** or any **specific external display** (stored via persistent display keys that survive unplugging/reconnecting).
+- Preserves per-display Fill/Center/Stretch positioning and live property snapshots automatically.
+
+<Callout type="important" title="Web Wallpaper Trust Gate">
+Before assigning a Web wallpaper to the macOS Screen Saver, you must explicitly mark it as **Trusted** inside Mirage. Untrusted web wallpapers are blocked by `ScreenSaverManager` from writing to `screensaver.json`.
+</Callout>
+
+## Seamless Upgrades
+
+Whenever Mirage updates, it compares the installed `MirageScreenSaver.saver` fingerprint against the bundled version and offers one-click reinstallation—automatically terminating stale macOS screen saver host processes first to prevent stale cache or black-screen issues.

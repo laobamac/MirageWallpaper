@@ -1,0 +1,50 @@
+---
+title: Mirage Mobile & Cross-Device Sync
+description: End-to-end encrypted LAN transfers via Mirage Sync v2 (MRGSYNC1) plus pure C++20 Wallpaper Engine Android .mpkg conversion.
+section: ecosystem
+order: 13
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import MotionShowcase from '../../../../components/mdx/MotionShowcase';
+import MobileConvertDiagram from '../../../../components/diagrams/MobileConvertDiagram';
+
+Mirage includes two native wireless transfer stacks: **Mirage Sync v2** for lossless bidirectional transfers with the official Android companion [**Mirage Mobile**](https://github.com/dawalishi821/MirageMobile/) and other Macs, plus full **Wallpaper Engine Android** `.mpkg` export compatibility.
+
+<MotionShowcase
+  client:visible
+  src="/media/motion/mirage-sync-flow.mp4"
+  poster="/media/motion/mirage-sync-flow.jpg"
+  caption="Mirage Sync v2 LAN discovery, SPAKE2-P256 pairing, and AES-GCM encrypted chunk transfer to Mirage Mobile"
+  creditTitle="麻匪 Astra GamingGear 明月"
+  creditAuthor="Hope麻匪"
+/>
+
+## Dual Cross-Device Architecture
+
+<MobileConvertDiagram client:visible locale="en" />
+
+## Mirage Sync v2 (`MRGSYNC1` Protocol)
+
+Designed for fast, lossless LAN transfers of original `scene`, `web`, and `video` wallpapers between macOS Mirage instances and **Mirage Mobile (Android)**:
+
+| Layer | Specification |
+| :--- | :--- |
+| **Discovery** | Bonjour / mDNS service `_mirage-sync._tcp.`, default TCP port `7895` |
+| **Pairing & Auth** | **6-digit PIN** (`pin`), **QR Code** (`qr`), and persistent **Trusted Devices** (`trusted`) |
+| **Key Exchange** | **SPAKE2-P256** (password-authenticated key exchange) and **ECDH-P256** |
+| **Encryption** | Per-frame **AES-GCM** (16-byte authentication tag) |
+| **Chunking & Resume** | `256 KB` default / `1 MB` max chunks with `MirageSyncResumeStore`, up to `10,000` files / `32 GB` per transfer |
+| **Conflict Policy** | `replace`, `keep_both`, or `skip_if_exists` |
+
+## Wallpaper Engine Android Compatibility (`.mpkg`)
+
+For users running official **Wallpaper Engine Android (Android 10+)**:
+
+- **Pure C++20 `SceneMobileConverter`**: Rewrites desktop shaders and transcodes textures directly on macOS—no Windows PC needed.
+- **Pre-Bake Fallback**: Heavy scenes or web wallpapers can automatically bake to video before packaging into `.mpkg`.
+- **Wireless Pairing & Batch Export**: Native multicast discovery + PIN pairing or batch `.mpkg` file export.
+
+<Callout type="tip" title="Local Network Permissions">
+If devices do not discover each other, confirm both are on the same LAN subnet (AP isolation disabled) and allow Mirage under macOS **System Settings → Privacy & Security → Local Network**.
+</Callout>

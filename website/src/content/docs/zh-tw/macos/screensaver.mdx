@@ -1,0 +1,35 @@
+---
+title: 獨立系統螢幕保護程式
+description: 安裝並設定原生 MirageScreenSaver.saver，無需主程式常駐即可於 macOS 螢幕保護程式渲染場景、網頁與影片桌布。
+section: macos
+order: 7
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+
+Mirage 內建完全原生的 macOS 螢幕保護模組 `MirageScreenSaver.saver`，支援將 **場景（Scene）**、**網頁（Web）** 與 **影片（Video）** 桌布直接設為系統螢幕保護程式，且**無需保持 Mirage 主程式在背景運行**。
+
+## 運作原理與檔案路徑
+
+在「設定 → 螢幕保護與鎖屏」點擊安裝後，`ScreenSaverManager` 會完成以下部署與指紋校驗：
+
+1. 將經過完整性校驗的螢幕保護封裝安裝至：
+   ```text
+   ~/Library/Screen Savers/MirageScreenSaver.saver
+   ```
+2. 將目前桌布、多螢幕佈局快照、幀率、HDR 影片選項、載入模式與語言偏好寫入獨立設定檔：
+   ```text
+   ~/Library/Application Support/Mirage/screensaver.json
+   ```
+3. 當 macOS 螢幕保護宿主行程（`com.apple.ScreenSaver.Engine` / `legacyScreenSaver`）啟動時，模組直接讀取 `screensaver.json` 並喚起對應原生渲染器，全程脫離主程式獨立運作。
+
+## 自動跟隨桌面（Screen Saver Follows Desktop）
+
+開啟「螢幕保護自動跟隨桌面」後，每當你在主程式或播放清單中切換桌布、修改屬性或切換預設，Mirage 都會自動刷新 `screensaver.json`：
+
+- 可指定跟隨**主螢幕**或**任意特定外接螢幕**（以穩定螢幕 Key 儲存，重連外接螢幕不遺失綁定）。
+- 完整同步保留填滿佈局與即時自訂屬性快照。
+
+<Callout type="important" title="網頁桌布安全信任校驗">
+基於安全考量，將網頁桌布設為系統螢幕保護程式之前，必須先在 Mirage 主程式中明確點擊「信任此網頁桌布」。未獲信任的網頁桌布會被 `ScreenSaverManager` 攔截。
+</Callout>

@@ -1,0 +1,159 @@
+---
+//
+//  Navbar.astro
+//  Mirage Website
+//
+//  Created on 2026/12/22.
+//  Copyright © 2026 王孝慈. All rights reserved.
+//
+
+import { LOCALE_META, LOCALES, localePath, switchLocaleUrl, type Locale } from '../i18n/config';
+import { SITE_STRINGS } from '../i18n/translations';
+import SearchModal from './SearchModal';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const strings = SITE_STRINGS[locale];
+const pathname = Astro.url.pathname;
+
+const navLinks = [
+  { href: localePath(locale, '/docs/getting-started/overview'), label: strings.nav.docs },
+  { href: localePath(locale, '/docs/engines/scene-renderer'), label: strings.nav.engines },
+  { href: localePath(locale, '/docs/ecosystem/mirage-editor'), label: strings.nav.editor },
+  { href: localePath(locale, '/docs/ecosystem/mirage-mobile-sync'), label: strings.nav.mobile },
+];
+---
+
+<header class="sticky top-0 z-50 w-full optical-glass border-x-0 border-t-0">
+  <div class="max-w-[1380px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+    <div class="flex items-center gap-7 min-w-0">
+      <a
+        href={localePath(locale, '/')}
+        class="flex items-center gap-2.5 group shrink-0"
+      >
+        <img
+          src="/app-icon.png"
+          alt="Mirage"
+          width="30"
+          height="30"
+          class="w-7.5 h-7.5 rounded-lg shadow-sm group-hover:scale-105 transition-transform duration-300"
+        />
+        <span class="font-bold text-[15px] tracking-tight text-[var(--text-primary)]">
+          Mirage
+        </span>
+        <span class="hidden sm:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono font-medium rounded-md bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--border-subtle)]">
+          macOS
+        </span>
+      </a>
+
+      <nav class="hidden lg:flex items-center gap-1">
+        {
+          navLinks.map((link) => {
+            const active = pathname.startsWith(link.href.replace(/\/overview$/, ''));
+            return (
+              <a
+                href={link.href}
+                class:list={[
+                  'px-3 py-1.5 rounded-lg text-[13.5px] font-medium transition-colors',
+                  active
+                    ? 'text-[var(--text-primary)] bg-[var(--accent-soft)]'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]/70',
+                ]}
+              >
+                {link.label}
+              </a>
+            );
+          })
+        }
+      </nav>
+    </div>
+
+    <div class="flex items-center gap-2">
+      <SearchModal client:load locale={locale} />
+
+      <div class="relative group">
+        <button
+          type="button"
+          class="h-9 px-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center gap-1.5 transition cursor-pointer"
+          aria-label="Language"
+        >
+          <svg class="w-3.5 h-3.5 opacity-80" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="10" />
+            <path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+          </svg>
+          <span>{LOCALE_META[locale].shortLabel}</span>
+        </button>
+        <div class="absolute right-0 top-full pt-2 opacity-0 invisible group-hover:opacity-100 group-hover:visible group-focus-within:opacity-100 group-focus-within:visible transition-all duration-150">
+          <div class="w-32 p-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-strong)] shadow-xl">
+            {
+              LOCALES.map((loc) => (
+                <a
+                  href={switchLocaleUrl(pathname, loc)}
+                  class:list={[
+                    'block px-2.5 py-1.5 rounded-lg text-xs font-medium transition',
+                    loc === locale
+                      ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]',
+                  ]}
+                >
+                  {LOCALE_META[loc].label}
+                </a>
+              ))
+            }
+          </div>
+        </div>
+      </div>
+
+      <button
+        type="button"
+        id="theme-toggle-btn"
+        class="h-9 w-9 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition cursor-pointer"
+        aria-label="Toggle theme"
+      >
+        <svg class="w-4 h-4 hidden dark:block" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+        </svg>
+        <svg class="w-4 h-4 block dark:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+        </svg>
+      </button>
+
+      <a
+        href="https://github.com/laobamac/MirageWallpaper"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="hidden sm:flex h-9 w-9 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+        aria-label="GitHub"
+      >
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.531 1.032 1.531 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+        </svg>
+      </a>
+
+      <a
+        href="https://github.com/laobamac/MirageWallpaper/releases"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="hidden md:inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-indigo-500 via-indigo-500 to-cyan-500 hover:brightness-110 shadow-md shadow-indigo-500/20 transition"
+      >
+        <span>{strings.nav.download}</span>
+      </a>
+    </div>
+  </div>
+</header>
+
+<script is:inline>
+  document.addEventListener('astro:page-load', () => {
+    const btn = document.getElementById('theme-toggle-btn');
+    if (!btn || btn.dataset.bound) return;
+    btn.dataset.bound = '1';
+    btn.addEventListener('click', () => {
+      const isDark = document.documentElement.classList.toggle('dark');
+      localStorage.setItem('mirage-theme', isDark ? 'dark' : 'light');
+    });
+  });
+</script>

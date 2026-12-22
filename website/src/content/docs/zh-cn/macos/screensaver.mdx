@@ -1,0 +1,39 @@
+---
+title: 独立系统屏保
+description: 安装并配置原生 MirageScreenSaver.saver，无需主程序常驻即可在 macOS 屏保中渲染场景、网页与视频壁纸。
+section: macos
+order: 7
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+
+Mirage 内置了完全原生的 macOS 屏保模块 `MirageScreenSaver.saver`，支持将 **场景（Scene）**、**网页（Web）** 与 **视频（Video）** 壁纸直接设为系统屏幕保护程序，并且**无需保持 Mirage 主程序在后台运行**。
+
+## 工作原理与文件路径
+
+在「设置 → 屏保与锁屏」中点击安装后，`ScreenSaverManager` 会完成以下部署与校验：
+
+1. 将经过完整性指纹校验的屏保包安装至：
+   ```text
+   ~/Library/Screen Savers/MirageScreenSaver.saver
+   ```
+2. 将当前屏保壁纸、多显示器布局快照、帧率、HDR 视频选项、加载模式（磁盘 / 内存）与语言偏好写入独立配置文件：
+   ```text
+   ~/Library/Application Support/Mirage/screensaver.json
+   ```
+3. 当 macOS 系统屏保宿主进程（`com.apple.ScreenSaver.Engine` / `legacyScreenSaver`）触发时，屏保模块直接读取 `screensaver.json` 并拉起对应的原生渲染器（`SceneScreenSaver` / `WebScreenSaver` / 视频播放视图），全程脱离主程序运行。
+
+## 自动跟随桌面（Screen Saver Follows Desktop）
+
+开启「屏保自动跟随桌面」后，每当你在主程序或播放列表中切换桌面壁纸、修改场景用户属性或切换预设，Mirage 会通过合并队列自动刷新 `screensaver.json`：
+
+- 可指定跟随**主显示器**或**任意特定外接显示器**（以稳定显示器 Key 存储，重连外接屏不丢失绑定）。
+- 切换壁纸时同步保留你为该壁纸配置的填充布局（Fill / Center / Stretch）与实时自定义属性快照。
+
+<Callout type="important" title="网页壁纸安全信任校验">
+出于安全考虑，将网页壁纸设为系统屏保之前，必须先在 Mirage 主程序中明确点击「信任此网页壁纸」。未获信任的网页壁纸会被 `ScreenSaverManager` 拦截，拒绝写入屏保配置。
+</Callout>
+
+## 更新与重装屏保
+
+每次升级 Mirage 版本时，若检测到已安装的 `MirageScreenSaver.saver` 指纹与 App 内置版本不一致，Mirage 会提示一键更新屏保组件，并在替换前自动清理旧的系统屏保宿主进程，防止缓存残留导致的黑屏或版本错配。

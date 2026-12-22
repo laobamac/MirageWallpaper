@@ -1,0 +1,41 @@
+---
+title: Download, Install & Auto-Updates
+description: Install Apple Developer ID notarized builds for Apple Silicon or Intel and configure Sparkle EdDSA auto-updates.
+section: getting-started
+order: 2
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+
+Official Mirage releases ship as native **Apple Silicon (`arm64`)** and **Intel (`x86_64`)** archives. Every release is **Apple Developer ID signed, notarized, and stapled**, ready to launch out of the box without relaxing Gatekeeper.
+
+## Installation Steps
+
+1. Download the matching architecture archive from [GitHub Releases](https://github.com/laobamac/MirageWallpaper/releases):
+   - **Apple Silicon (M1 / M2 / M3 / M4)**: `Mirage-*-macOS-arm64.zip`
+   - **Intel Mac**: `Mirage-*-macOS-x86_64.zip`
+2. Extract the archive and move `Mirage.app` into `/Applications`.
+3. Launch Mirage and choose your starting workflow:
+   - **Import local wallpapers**: Drop folders containing `project.json` (Scene/Web/Video) or standalone video files.
+   - **Link existing Workshop folders**: Point Mirage to an existing local Steam `431960` Workshop directory.
+   - **Sign in to Built-in Workshop**: Browse the Discover feed, search, subscribe, and download directly via Mirage's integrated Steam service.
+
+<Callout type="tip" title="Why /Applications Matters">
+Keeping `Mirage.app` inside `/Applications` ensures reliable Screen Saver installation, `Mirage Login Item` auto-start registration, and seamless Sparkle in-place updates.
+</Callout>
+
+## Sparkle EdDSA Update Channels
+
+Mirage uses **Sparkle** with mandatory **EdDSA cryptographic signature verification** on every release feed. Configure updates in **Settings → General → Software Updates**:
+
+| Setting | Description |
+| :--- | :--- |
+| **Automatic Updates** | Enabled by default; periodically checks for signed updates and applies them cleanly |
+| **Prerelease Channel (Beta)** | Disabled by default; opt in to test upcoming renderer improvements and features early |
+
+## Startup & Menu Bar Controls
+
+- **Launch at Login**: Managed by the dedicated `Mirage Login Item` helper to silently restore your last active wallpapers on login.
+- **Menu Bar Customization**: Toggle monochrome icon style or hide the menu bar icon completely while keeping wallpapers running.
+- **Default Landing Section**: Pick whether opening Mirage lands on Installed, Discover, Workshop, or Subscribed.
+- **Safe Mode**: Temporarily skips restoring previous wallpapers on launch when diagnosing a broken or incompatible wallpaper.

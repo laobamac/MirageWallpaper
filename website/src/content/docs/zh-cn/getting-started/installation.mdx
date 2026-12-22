@@ -1,0 +1,41 @@
+---
+title: 下载、安装与自动更新
+description: 获取经过 Apple Developer ID 签名公证的双架构发行版，配置 Sparkle EdDSA 自动更新与首次启动。
+section: getting-started
+order: 2
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+
+Mirage 官方发行版分别提供 **Apple Silicon (`arm64`)** 与 **Intel (`x86_64`)** 原生压缩包，均通过 **Apple Developer ID 签名与公证（Notarized & Stapled）**，下载即可安全运行，无需关闭系统安全性设置。
+
+## 下载与安装步骤
+
+1. 前往 [GitHub Releases](https://github.com/laobamac/MirageWallpaper/releases) 下载对应 Mac 芯片架构的发行压缩包：
+   - **Apple Silicon（M1 / M2 / M3 / M4 系列）**：`Mirage-*-macOS-arm64.zip`
+   - **Intel Mac**：`Mirage-*-macOS-x86_64.zip`
+2. 双击解压并将 `Mirage.app` 拖入 `/Applications`（应用程序）目录。
+3. 首次启动 `Mirage.app`，根据引导完成基础配置：
+   - **直接导入本地壁纸**：支持拖入包含 `project.json` 的场景/网页/视频壁纸文件夹，或直接导入单个视频文件。
+   - **关联本地 Steam 创意工坊目录**：若本机已有 Wallpaper Engine 的 `431960` 工坊目录，可直接挂载识别。
+   - **登录内置 Steam 创意工坊**：无需安装额外桌面客户端，即可浏览发现流、搜索并断点下载创意工坊壁纸。
+
+<Callout type="tip" title="为什么需要放入 /Applications？">
+系统屏保安装、登录项自启（Mirage Login Item）以及 Sparkle 自动更新在 `/Applications/Mirage.app` 下能获得最稳定的权限与路径校验行为。
+</Callout>
+
+## Sparkle 自动更新通道
+
+Mirage 内置 **Sparkle** 框架并强制校验 **EdDSA 数字签名**，确保每一次更新都来源可信且未被篡改。你可以在「设置 → 通用 → 软件更新」中调整以下策略：
+
+| 选项 | 说明 |
+| :--- | :--- |
+| **自动检查更新** | 默认开启，后台定期检测新版本并在可用时提示平滑升级 |
+| **接收测试版更新（Beta）** | 默认关闭；开启后可提前体验包含最新引擎优化与新特性的预发布版本 |
+
+## 开机自启与菜单栏定制
+
+- **登录项自启**：在「设置 → 通用」中启用后，由独立 `Mirage Login Item` 协助在登录 macOS 时静默恢复上次播放的桌面壁纸。
+- **菜单栏图标**：支持切换黑白单色菜单栏图标，或选择隐藏菜单栏图标并保持壁纸常驻。
+- **启动默认页**：可自由指定每次打开主窗口时落地的页面（已安装库 / 发现 / 创意工坊 / 已订阅）。
+- **安全模式（Safe Mode）**：当某张异常壁纸导致渲染异常时，可在安全模式下跳过自动恢复上次壁纸，便于排查移除。

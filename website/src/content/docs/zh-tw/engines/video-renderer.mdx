@@ -1,0 +1,46 @@
+---
+title: VideoRenderer 影片渲染引擎
+description: 結合 AVFoundation、VideoToolbox 全系硬解與客製純解碼器 FFmpeg 8.1.2 + dav1d 的極致節能影片引擎。
+section: engines
+order: 10
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import VideoPipelineDiagram from '../../../../components/diagrams/VideoPipelineDiagram';
+import WallpaperCard from '../../../../components/mdx/WallpaperCard.astro';
+
+`VideoRenderer` 採用 C++20 與 Objective-C++ 編寫，以最低功耗、零掉幀無縫循環播放 4K/60fps 影片桌布為目標，兼顧 Apple 原生硬解效率與極致格式相容性。
+
+<VideoPipelineDiagram client:visible locale="zh-tw" />
+
+## VideoToolbox 全系硬解與客製 FFmpeg 8.1.2
+
+Mirage 內建 `scripts/build_ffmpeg.sh`，專門裁剪出一套**純解碼器（Decoder-Only）FFmpeg 8.1.2**：
+
+- **零冗餘安全裁剪**：編譯期停用全部編碼器、多工器、濾鏡、網路協定與裝置模組，僅保留影片桌布所需的解封裝與解碼元件。
+- **全系 VideoToolbox 硬體加速**：啟用 `h264_videotoolbox`、`hevc_videotoolbox`、`vp9_videotoolbox`、`av1_videotoolbox`、`mpeg2_videotoolbox`、`mpeg4_videotoolbox` 與 `prores_videotoolbox`。
+- **內建 `dav1d` 高速 AV1 解碼**：在無原生 AV1 硬解的舊款 Mac 上自動透過 `libdav1d` 或自動轉碼回退確保流暢播放。
+
+## 雙載入模式與獨立工具
+
+| 特性 | 說明 |
+| :--- | :--- |
+| **磁碟串流載入（Disk）** | 預設模式；按需串流讀取大體積 4K 影片，記憶體佔用極低 |
+| **記憶體常駐載入（Memory）** | 將輕量循環影片預載至記憶體，避免頻繁喚醒磁碟 |
+| **獨立產物** | `VideoWallpaper` · `VideoBaker` · `VideoViewer` |
+
+<div class="my-6 max-w-lg">
+  <WallpaperCard
+    title="太卜司夏日派对"
+    author="夜来枫羽生"
+    engine="Video"
+    mediaSrc="/media/wallpapers/taibusi-video.mp4"
+    posterSrc="/media/wallpapers/taibusi-video.jpg"
+    isVideo={true}
+    workshopId="3782096586"
+  />
+</div>
+
+<Callout type="tip" title="自動快取清理">
+轉碼回退快取預設由 `automaticWallpaperCacheCleaning` 自動管理清理，無需手動維護磁碟空間。
+</Callout>

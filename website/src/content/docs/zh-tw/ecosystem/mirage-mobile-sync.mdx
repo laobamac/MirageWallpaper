@@ -1,0 +1,45 @@
+---
+title: Mirage Mobile 與跨裝置互傳
+description: 深入解析 Mirage Sync v2（MRGSYNC1）端對端加密區網互傳協定，以及 Wallpaper Engine Android .mpkg 相容匯出管線。
+section: ecosystem
+order: 13
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import MotionShowcase from '../../../../components/mdx/MotionShowcase';
+import MobileConvertDiagram from '../../../../components/diagrams/MobileConvertDiagram';
+
+Mirage 原生提供兩套跨裝置無線互聯方案：面向官方配套安卓端 [**Mirage Mobile**](https://github.com/dawalishi821/MirageMobile/) 及其他 Mac 的 **Mirage Sync v2**，以及相容官方 **Wallpaper Engine Android** 的 `.mpkg` 無線轉碼匯出管線。
+
+<MotionShowcase
+  client:visible
+  src="/media/motion/mirage-sync-flow.mp4"
+  poster="/media/motion/mirage-sync-flow.jpg"
+  caption="Mirage Sync v2 透過 Bonjour 探索、SPAKE2 握手與 AES-GCM 加密分塊實現 Mac 與 Mirage Mobile 雙向無損互傳"
+  creditTitle="麻匪 Astra GamingGear 明月"
+  creditAuthor="Hope麻匪"
+/>
+
+## 雙方案跨裝置架構
+
+<MobileConvertDiagram client:visible locale="zh-tw" />
+
+## Mirage Sync v2（`MRGSYNC1` 協定）
+
+| 協定層 | 技術規格 |
+| :--- | :--- |
+| **服務探索** | Bonjour / mDNS 服務 `_mirage-sync._tcp.`，預設監聽埠 `7895` |
+| **配對與驗證** | **6 位 PIN 碼**（`pin`）、**QR Code**（`qr`）與 **已信任裝置持久化**（`trusted`） |
+| **金鑰交換** | **SPAKE2-P256** 與 **ECDH-P256** |
+| **傳輸加密** | 逐幀 **AES-GCM**（16 位元組驗證標籤） |
+| **分塊與斷點續傳** | 預設 `256 KB`（上限 `1 MB`）搭配 `MirageSyncResumeStore`，單次最高支援 `10,000` 檔案 / `32 GB` |
+| **衝突策略** | `replace`、`keep_both` 或 `skip_if_exists` |
+
+## Wallpaper Engine Android 相容（`.mpkg`）
+
+- **純 C++20 `SceneMobileConverter`**：原生完成著色器重寫與行動端紋理轉碼，無需 Windows 主機。
+- **預渲染烘焙模式**：重型場景或網頁桌布可自動烘焙為影片再封裝為 `.mpkg`，支援組播配對無線直傳與批次匯出。
+
+<Callout type="tip" title="區網探索權限">
+若雙方裝置未能自動發現，請確認位於同一子網（未開啟路由器 AP 隔離），並在 macOS「系統設定 → 隱私權與安全性 → 區域網路」允許 Mirage 存取。
+</Callout>

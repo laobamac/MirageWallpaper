@@ -1,0 +1,50 @@
+---
+title: Dynamic Lock Screen (Scheme A & B)
+description: Compare macOS 26+ Native Wallpaper Extension (Scheme A) and macOS 14.2+ ScreenSaver Slot Takeover (Scheme B).
+section: macos
+order: 8
+badge: A / B
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import MotionShowcase from '../../../../components/mdx/MotionShowcase';
+import LockScreenCompareDiagram from '../../../../components/diagrams/LockScreenCompareDiagram';
+
+Mirage brings live **Scene**, **Web**, and **Video** wallpapers to the macOS Lock Screen via two dedicated architectures—both supporting **Lock Screen Follows Desktop** synchronization.
+
+<MotionShowcase
+  client:visible
+  src="/media/motion/lock-screen-modes.mp4"
+  poster="/media/motion/lock-screen-modes.jpg"
+  caption="Comparing Scheme A (macOS 26+ Extension) and Scheme B (macOS 14.2+ Slot Takeover) with Follow Desktop sync"
+  creditTitle="芙莉莲 轻涟与水之语"
+  creditAuthor="夜莺Night"
+/>
+
+## Interactive Scheme Comparison
+
+Toggle between **Scheme A** and **Scheme B** below to inspect each lock/unlock execution pipeline:
+
+<LockScreenCompareDiagram client:visible locale="en" />
+
+## Side-by-Side Matrix
+
+| Feature | Scheme A: Wallpaper Extension | Scheme B: Slot Takeover |
+| :--- | :--- | :--- |
+| **Underlying Component** | `MirageWallpaperExtension.appex` | `MirageDynamicLockScreen.saver` |
+| **Minimum macOS** | **macOS 26** or later | **macOS 14.2 Sonoma** or later |
+| **Mechanism** | Registers directly with the macOS system wallpaper extension pipeline (`WallpaperExtensionRegistry`) | Observes lock events, temporarily assigns Mirage's lock-screen saver to the system slot, and restores automatically on unlock |
+| **Supported Formats** | Scene · Web · Video | Scene · Web · Video |
+| **Follow Desktop** | Supported (`lockScreenFollowsDesktop`) | Supported (`lockScreenFollowsDesktop`) |
+| **Trade-Offs** | Relies on reverse-engineered system extension interfaces that future macOS updates may alter | Broad macOS 14.2+ compatibility; relies on Mirage running to swap and restore the slot |
+
+## Choosing the Right Mode
+
+1. Open **Settings → Screen Saver & Lock Screen**.
+2. **On macOS 26+**: Start with **Scheme A** for the closest experience to Apple's native live wallpapers. If a future OS update changes extension APIs, switch to Scheme B with one click.
+3. **On macOS 14.2 – macOS 15**: Enable **Scheme B** and follow the guided confirmation sheet.
+4. `DynamicLockScreenModeStore` enforces mutual exclusion between modes so switching automatically cleans up the previous mode without leaving orphaned system settings.
+
+<Callout type="note" title="Pre-Login FileVault Screen">
+Immediately after a cold boot before your first user login, macOS sandboxing prevents third-party extensions and screen savers from executing on the FileVault unlock screen. Dynamic Lock Screen activates automatically on all subsequent locks after login.
+</Callout>

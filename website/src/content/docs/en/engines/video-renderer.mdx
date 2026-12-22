@@ -1,0 +1,53 @@
+---
+title: VideoRenderer Engine
+description: Hardware-accelerated AVFoundation and VideoToolbox video engine backed by custom decoder-only FFmpeg 8.1.2 and dav1d.
+section: engines
+order: 10
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import VideoPipelineDiagram from '../../../../components/diagrams/VideoPipelineDiagram';
+import WallpaperCard from '../../../../components/mdx/WallpaperCard.astro';
+
+Written in C++20 and Objective-C++, `VideoRenderer` delivers whisper-quiet, gapless looping playback for 4K 60fps and high-bitrate video wallpapers by pairing Apple's native media pipeline with a stripped-down, decoder-only FFmpeg build.
+
+<VideoPipelineDiagram client:visible locale="en" />
+
+## Full VideoToolbox HWAccel & Custom FFmpeg 8.1.2
+
+Mirage's `scripts/build_ffmpeg.sh` compiles a dedicated **decoder-only FFmpeg 8.1.2** specifically tailored for macOS wallpaper playback:
+
+- **Minimal Footprint**: Disables all encoders, muxers, filters, network protocols, and external devices (`--disable-everything --disable-encoders --disable-muxers --disable-network`), retaining only required demuxers and decoders.
+- **Complete VideoToolbox Hardware Acceleration**: Enables `h264_videotoolbox`, `hevc_videotoolbox`, `vp9_videotoolbox`, `av1_videotoolbox`, `mpeg2_videotoolbox`, `mpeg4_videotoolbox`, and `prores_videotoolbox`.
+- **Bundled `dav1d` AV1 Decoder**: Seamlessly decodes or auto-transcodes AV1, WebM, and MKV files even on Macs without dedicated AV1 hardware blocks.
+
+## Dual Load Modes & Real-Time Controls
+
+| Feature | Details |
+| :--- | :--- |
+| **Disk Streaming (`disk`)** | Default mode; streams large 4K files on demand with minimal RAM usage |
+| **Memory Preload (`memory`)** | Loads compact loop videos into memory to avoid periodic SSD wakeups |
+| **Layout & Color Controls** | Real-time Fill/Center/Stretch framing, positioning, playback rate, and color tuning |
+| **Gapless Loops** | Eliminates black-frame flashes and audio stutters across loop boundaries |
+
+## Standalone Binaries
+
+- `VideoWallpaper` — isolated desktop video wallpaper process.
+- `VideoBaker` — offline trim, color, and hardware transcode baker.
+- `VideoViewer` — standalone preview window.
+
+<div class="my-6 max-w-lg">
+  <WallpaperCard
+    title="太卜司夏日派对"
+    author="夜来枫羽生"
+    engine="Video"
+    mediaSrc="/media/wallpapers/taibusi-video.mp4"
+    posterSrc="/media/wallpapers/taibusi-video.jpg"
+    isVideo={true}
+    workshopId="3782096586"
+  />
+</div>
+
+<Callout type="tip" title="Automatic Transcode Cache Cleanup">
+Transcoded fallback caches are managed automatically with `automaticWallpaperCacheCleaning` enabled by default under Settings → macOS.
+</Callout>

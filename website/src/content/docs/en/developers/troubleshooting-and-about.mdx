@@ -1,0 +1,61 @@
+---
+title: Troubleshooting, Team & Licensing
+description: Solutions for permissions, audio, dynamic lock screen, and Mirage Editor issues, plus core team credits and licensing terms.
+section: developers
+order: 15
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+
+## Troubleshooting Guide
+
+### 1. Audio Spectrum Not Reacting
+- Verify you are running **macOS 14.2** or newer (required for Core Audio Taps).
+- Open **System Settings → Privacy & Security** to confirm Mirage has system audio capture permission, and verify spectrum capture is enabled under **Mirage Settings → Audio**.
+- Keep **Reload when changing output device** enabled if you switch between speakers, AirPods, or USB DACs.
+
+### 2. Web Wallpaper Baking or Screen Saver Blocked
+- **Offline Baking**: `WebBaker` requires macOS **Screen Recording** permission; quit and relaunch `Mirage.app` after granting access.
+- **Screen Saver**: You must first play the web wallpaper in Mirage and explicitly mark it as **Trusted** before `ScreenSaverManager` allows saving it to `screensaver.json`.
+
+### 3. Dynamic Lock Screen or Post-Update Screen Saver Issues
+- **Cold-boot FileVault Screen**: macOS restricts third-party extensions and screen savers until first login after boot.
+- **Black Screen After Upgrade**: Reinstall `MirageScreenSaver.saver` under **Settings → Screen Saver & Lock Screen** so Mirage terminates stale screen saver hosts and refreshes bundle fingerprints.
+- **Scheme A Broken by macOS Update**: Switch seamlessly to **Scheme B** inside Settings at any time.
+
+### 4. Mirage Editor Installation or Launch Failure
+- Verify your signed-in Steam account holds a **permanent owned license** of Wallpaper Engine (Family Sharing cannot pass ownership checks).
+- Run **Repair** or **Clear Cache** under **Settings → General → Manage Editor** (your `Projects/` directory is preserved).
+- Apple Silicon's high-address ARM64 Wine runtime requires **macOS 26.5+**; inspect logs inside `~/Library/Application Support/Mirage/Editor/active/` or `runtime/logs/`.
+
+### 5. Exporting Diagnostics
+Use Mirage's built-in `MirageLogService` to export logs when filing an issue on [GitHub Issues](https://github.com/laobamac/MirageWallpaper/issues/new/choose), including your macOS version, architecture, and Mirage build number.
+
+---
+
+## Core Team
+
+| Developer | Role | GitHub |
+| :--- | :--- | :--- |
+| **Xiaoci Wang** | Creator · Lead Developer | [@laobamac](https://github.com/laobamac) |
+| **Jiale Yu** | Core Developer · Mirage Mobile Author | [@dawalishi821](https://github.com/dawalishi821) |
+| **Pikachu Ren** | Developer | [@PIKACHUIM](https://github.com/PIKACHUIM) |
+| **Yinan Qin** | Developer | [@elysia-best](https://github.com/elysia-best) |
+
+## Open-Source Acknowledgments
+
+Mirage stands on the shoulders of outstanding open-source software:
+[MoltenVK](https://github.com/KhronosGroup/MoltenVK) · [FFmpeg](https://ffmpeg.org/) · [dav1d](https://code.videolan.org/videolan/dav1d) · [QuickJS](https://bellard.org/quickjs/) · [glslang](https://github.com/KhronosGroup/glslang) · [SPIRV-Reflect](https://github.com/KhronosGroup/SPIRV-Reflect) · [VulkanMemoryAllocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) · [Eigen](https://eigen.tuxfamily.org/) · [SteamKit2](https://github.com/SteamRE/SteamKit) · [DepotDownloader](https://github.com/SteamRE/DepotDownloader) · [Sparkle](https://sparkle-project.org/) · [Wine](https://www.winehq.org/) · [FEX](https://github.com/FEX-Emu/FEX) · [DXVK](https://github.com/doitsujin/dxvk)
+
+## Community & Support
+
+- **QQ Group**: `2160040437`
+- **Afdian**: [ifdian.net/a/laobamac](https://www.ifdian.net/a/laobamac)
+- **USDT**: `0xFc0a5C52e3A085FEc7b077FE3D2C413114Bf880D`
+
+## Dual Licensing
+
+<Callout type="important" title="License Boundaries">
+- **Mirage Wallpaper** (`Mirage`, `SceneRenderer`, `VideoRenderer`, `WebRenderer`, `SteamService`) is licensed under **[GNU General Public License v3.0 (GPL-3.0)](https://github.com/laobamac/MirageWallpaper/blob/main/LICENSE)**.
+- **Mirage Editor (`StandaloneEditor`)** is **proprietary closed-source software** governed independently from GPL-3.0; viewing visible adaptation code does not grant open-source or redistribution rights. Third-party dependencies remain subject to their respective licenses.
+</Callout>

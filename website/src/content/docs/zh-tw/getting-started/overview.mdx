@@ -1,0 +1,48 @@
+---
+title: 概覽與系統需求
+description: 了解 Mirage 的全鏈路原生 macOS 架構、三大行程隔離渲染引擎與軟硬體運行需求。
+section: getting-started
+order: 1
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import MotionShowcase from '../../../../components/mdx/MotionShowcase';
+import SystemArchitectureDiagram from '../../../../components/diagrams/SystemArchitectureDiagram';
+
+Mirage 是專為 macOS 打造的次世代原生動態桌布平台。它並非套殼播放器，而是從底層 GPU 渲染行程到桌面、螢幕保護與動態鎖定畫面體驗的**全鏈路原生重構**。
+
+<MotionShowcase
+  client:visible
+  src="/media/motion/hero-showcase.mp4"
+  poster="/media/motion/hero-showcase.jpg"
+  caption="Mirage 原生渲染 macOS 桌面場景與影片桌布，搭配 MetalFX 與頂部瀏海遮罩"
+  creditTitle="麻匪 NIXEU 黄泉 / 麻匪 Astra 明月"
+  creditAuthor="Hope麻匪 · NIXEU"
+/>
+
+## 核心設計理念
+
+- **多行程嚴格隔離**：`SceneWallpaper`、`VideoWallpaper` 與 `WebWallpaper` 均作為獨立原生行程運行，單一桌布異常或高負載不會拖垮主控制介面，背景停止策略觸發時可直接釋放全部渲染記憶體。
+- **零重型框架負擔**：主介面採用 SwiftUI + AppKit，網頁桌布採用零外部相依的原生 `WKWebView`（無 CEF 負擔），常規發行版 `Mirage.app` 體積嚴格控制在 **110 MB** 以內。
+- **完整跨裝置生態**：涵蓋獨立系統螢幕保護程式、雙方案動態鎖定畫面、內建 `.NET 10 + SteamKit2` 工作坊、按需分發的 **Mirage Editor** 配套桌布編輯器，以及與 **Mirage Mobile** 加密互傳的 **Mirage Sync v2**。
+
+## 全系統架構總覽
+
+點擊下方架構圖中的任意模組，檢視對應子系統的技術堆疊與行程間通訊職責：
+
+<SystemArchitectureDiagram client:visible locale="zh-tw" />
+
+## 系統與硬體需求
+
+| 項目 | 需求說明 |
+| :--- | :--- |
+| **作業系統** | **macOS 14.2 Sonoma** 及以上 |
+| **動態鎖定畫面方案 A** | **macOS 26** 及以上（系統桌布擴充 `MirageWallpaperExtension.appex`） |
+| **動態鎖定畫面方案 B** | **macOS 14.2** 及以上（螢幕保護槽位接管 `MirageDynamicLockScreen.saver`） |
+| **處理器架構** | **Apple Silicon (`arm64`)** 或 **Intel (`x86_64`)** 原生雙架構支援 |
+| **圖形能力** | 支援 Metal 的 Apple GPU / AMD / Intel 顯示卡 |
+| **Mirage Editor** | 需合法持有 Steam 版 Wallpaper Engine 正版授權；Apple Silicon 原生高地址 Wine 路線最低需求 macOS 26.5 |
+
+<Callout type="note" title="多語言與外觀支援">
+Mirage 原生支援簡體中文、繁體中文與 English 三語切換（預設跟隨系統），並完整適配 macOS 深色、淺色與半透明主視窗外觀。
+</Callout>

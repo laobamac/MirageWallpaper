@@ -1,0 +1,56 @@
+---
+title: 疑難排解、團隊與授權
+description: 常見權限、音訊、動態鎖屏與編輯器問題排查指引，以及 Mirage 核心團隊、開源致謝與雙軌授權說明。
+section: developers
+order: 15
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+
+## 常見問題排查
+
+### 1. 音訊頻譜沒有反應
+- 確認系統為 **macOS 14.2** 以上，並在「系統設定 → 隱私權與安全性」允許 Mirage 擷取系統音訊。
+- 確認 Mirage「設定 → 音訊」已開啟頻譜響應，以及「切換輸出裝置時自動重載音訊」。
+
+### 2. 網頁桌布無法烘焙或設為螢幕保護程式
+- **離線烘焙**：`WebBaker` 需授予 macOS「螢幕錄製」權限，授權後請完全結束並重啟 Mirage。
+- **系統螢幕保護**：須先於 Mirage 主視窗播放並明確點擊「信任此網頁桌布」。
+
+### 3. 動態鎖定畫面或升級後異常
+- **冷開機 FileVault 登入畫面**：受限於 macOS 安全沙盒，首次登入後方啟用第三方動態鎖屏。
+- **升級後螢幕保護黑屏**：於「設定 → 螢幕保護與鎖屏」重新安裝 `MirageScreenSaver.saver`，系統將自動清除舊的宿主行程。
+- **方案 A 受系統更新影響**：可隨時一鍵切換至 **方案 B**。
+
+### 4. Mirage Editor 無法安裝或啟動
+- 確認 Steam 帳號擁有 Wallpaper Engine **永久自有授權**（家庭共享無法通過校驗）。
+- 於「設定 → 一般 → 管理編輯器」執行修復或清除快取（保留 `Projects/` 專案）。
+- Apple Silicon 原生高地址 Wine 元件最低需求 **macOS 26.5**。
+
+---
+
+## 核心開發團隊
+
+| 開發者 | 角色 | GitHub |
+| :--- | :--- | :--- |
+| **Xiaoci Wang** | 專案作者 · 核心開發者 | [@laobamac](https://github.com/laobamac) |
+| **Jiale Yu** | 核心開發者 · Mirage Mobile 作者 | [@dawalishi821](https://github.com/dawalishi821) |
+| **Pikachu Ren** | 開發者 | [@PIKACHUIM](https://github.com/PIKACHUIM) |
+| **Yinan Qin** | 開發者 | [@elysia-best](https://github.com/elysia-best) |
+
+## 開源致謝
+
+[MoltenVK](https://github.com/KhronosGroup/MoltenVK) · [FFmpeg](https://ffmpeg.org/) · [dav1d](https://code.videolan.org/videolan/dav1d) · [QuickJS](https://bellard.org/quickjs/) · [glslang](https://github.com/KhronosGroup/glslang) · [SPIRV-Reflect](https://github.com/KhronosGroup/SPIRV-Reflect) · [VulkanMemoryAllocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) · [Eigen](https://eigen.tuxfamily.org/) · [SteamKit2](https://github.com/SteamRE/SteamKit) · [DepotDownloader](https://github.com/SteamRE/DepotDownloader) · [Sparkle](https://sparkle-project.org/) · [Wine](https://www.winehq.org/) · [FEX](https://github.com/FEX-Emu/FEX) · [DXVK](https://github.com/doitsujin/dxvk)
+
+## 社群與贊助
+
+- **QQ 交流群**：`2160040437`
+- **愛發電**：[ifdian.net/a/laobamac](https://www.ifdian.net/a/laobamac)
+- **USDT**：`0xFc0a5C52e3A085FEc7b077FE3D2C413114Bf880D`
+
+## 雙軌授權邊界
+
+<Callout type="important" title="開源與專有授權區分">
+- **Mirage Wallpaper 主專案**以 **[GNU General Public License v3.0 (GPL-3.0)](https://github.com/laobamac/MirageWallpaper/blob/main/LICENSE)** 協議開源。
+- **Mirage Editor（`StandaloneEditor`）** 自有程式碼與適配層依**閉源專有條款**提供，不屬於 GPL-3.0 授權範圍。
+</Callout>

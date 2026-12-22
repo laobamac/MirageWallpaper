@@ -1,0 +1,50 @@
+---
+title: Mirage Mobile 与跨端互传
+description: 深入解析 Mirage Sync v2（MRGSYNC1）端到端加密局域网互传协议，以及 Wallpaper Engine Android .mpkg 兼容导出管线。
+section: ecosystem
+order: 13
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import MotionShowcase from '../../../../components/mdx/MotionShowcase';
+import MobileConvertDiagram from '../../../../components/diagrams/MobileConvertDiagram';
+
+Mirage 并非孤立的桌面工具，而是原生提供两套跨设备无线互联引擎：面向官方配套安卓客户端 [**Mirage Mobile**](https://github.com/dawalishi821/MirageMobile/) 及其他 Mac 的 **Mirage Sync v2**，以及兼容官方 **Wallpaper Engine Android** 的 `.mpkg` 无线转码导出管线。
+
+<MotionShowcase
+  client:visible
+  src="/media/motion/mirage-sync-flow.mp4"
+  poster="/media/motion/mirage-sync-flow.jpg"
+  caption="Mirage Sync v2 通过 Bonjour 发现、SPAKE2 握手与 AES-GCM 加密分块实现 Mac 与 Mirage Mobile 双向无损互传"
+  creditTitle="麻匪 Astra GamingGear 明月"
+  creditAuthor="Hope麻匪"
+/>
+
+## 双方案跨端架构对比
+
+<MobileConvertDiagram client:visible locale="zh-cn" />
+
+## Mirage Sync v2（`MRGSYNC1` 协议）
+
+**Mirage Sync v2** 专为局域网高速、零压缩双向互传设计，支持将原版 `scene`、`web` 与 `video` 壁纸无损同步至 **Mirage Mobile（Android）** 或同一局域网下的其他 macOS Mirage 设备。
+
+| 协议层 | 技术细节（源码定义） |
+| :--- | :--- |
+| **服务发现** | Bonjour / mDNS 服务类型 `_mirage-sync._tcp.`，默认监听端口 `7895` |
+| **配对与身份鉴权** | 支持 **6 位 PIN 码**（`pin`）、**二维码扫描**（`qr`）与 **已信任设备持久化**（`trusted`） |
+| **密钥交换** | **SPAKE2-P256**（口令认证密钥交换）与 **ECDH-P256** |
+| **传输加密** | **AES-GCM**（16 字节认证标签）逐帧加密，确保局域网传输防窃听防篡改 |
+| **分块与断点续传** | 默认分块 `256 KB`（最大 `1 MB`），内置 `MirageSyncResumeStore` 断点续传，单次传输最高支持 `10,000` 个文件 / `32 GB` |
+| **冲突策略** | 支持覆盖替换（`replace`）、保留双份（`keep_both`）或跳过已存在（`skip_if_exists`） |
+
+## Wallpaper Engine Android 兼容（`.mpkg`）
+
+如果你在安卓设备上使用官方 **Wallpaper Engine Android（Android 10+）**，Mirage 同样原生兼容其组播发现与 PIN 配对协议：
+
+- **纯 C++20 `SceneMobileConverter`**：内置移动端场景转换器，自动完成着色器重写与移动端纹理转码，无需依赖 Windows 主机即可打包 `.mpkg`。
+- **预渲染烘焙模式**：对于移动端 GPU 难以实时承载的重型场景或网页壁纸，可自动调用离线烘焙引擎预渲染为高画质视频后再打包为 `.mpkg`。
+- **无线直传与批量导出**：支持在局域网内一键配对无线推送，或批量导出 `.mpkg` 归档文件手动拷贝。
+
+<Callout type="tip" title="局域网发现排查">
+若双方设备未能自动发现，请确认 Mac 与手机位于同一局域网子网（未开启路由器 AP 隔离），并在 macOS「系统设置 → 隐私与安全性 → 本地网络」中允许 Mirage 访问本地网络。
+</Callout>

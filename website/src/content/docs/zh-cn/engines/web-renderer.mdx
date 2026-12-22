@@ -1,0 +1,49 @@
+---
+title: WebRenderer 网页渲染引擎
+description: 零外部依赖原生 WKWebView 网页壁纸引擎，集成桌面鼠标透传、Live2D 兼容层、64 频段 vDSP 音频频谱与 NowPlaying 桥接。
+section: engines
+order: 11
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import WebPipelineDiagram from '../../../../components/diagrams/WebPipelineDiagram';
+import WallpaperCard from '../../../../components/mdx/WallpaperCard.astro';
+
+不同于许多跨平台工具打包数百 MB 的 Chromium Embedded Framework（CEF），Mirage 的 `WebRenderer` 完全基于 macOS 原生 **`WKWebView`** 构建——**零第三方依赖**，直接使用系统 WebKit Metal GPU 合成管线与 Retina HiDPI 渲染，内存与能耗远低于 CEF 方案。
+
+<WebPipelineDiagram client:visible locale="zh-cn" />
+
+## 核心桥接与兼容能力
+
+- **桌面鼠标输入透传**：将桌面层的鼠标移动、点击与悬停事件平滑映射至网页壁纸内部，支持粒子交互、物理追踪与 Live2D 视线跟随。
+- **Live2D 兼容层**：针对常见 Live2D 网页壁纸提供适配支持，确保骨骼动画与触控交互正常触发。
+- **Core Audio + vDSP 64 频段实时频谱**：由原生 `SystemAudioSpectrumService` 捕获系统音频，通过 Apple Accelerate `vDSP` 硬件加速执行 FFT 计算，向网页实时注入双声道 64 频段频谱数据（兼容 `wallpaperRegisterAudioListener`）。
+- **NowPlaying 媒体信息桥接**：通过 `NowPlayingBridge.mm` 获取系统当前正在播放的曲目名称、艺人、专辑封面与播放状态，驱动音乐可视化与歌词类网页壁纸。
+- **实时属性同步**：完整支持 `wallpaperPropertyListener`，在 Mirage 侧栏调节滑块或颜色时实时推送给网页脚本。
+
+## 真实音频响应网页壁纸示例
+
+<div class="my-6 max-w-lg">
+  <WallpaperCard
+    title="NIKKE 莉贝雷利奥：梦境湖"
+    author="kfimo"
+    engine="Web"
+    mediaSrc="/media/wallpapers/nikke-dreamlake-web.mp4"
+    posterSrc="/media/wallpapers/nikke-dreamlake-web.jpg"
+    isVideo={true}
+    baked={true}
+    workshopId="3731790838"
+  />
+</div>
+
+## 网页信任安全机制
+
+由于网页壁纸包含任意 HTML / JavaScript 代码，Mirage 引入了显式**网页信任机制**：
+
+- 首次加载本地或创意工坊网页壁纸时，Mirage 会提示用户确认信任。
+- 未获信任的网页壁纸无法自动设置为系统屏保（`MirageScreenSaver.saver`）或动态锁屏。
+- 独立产物工具包括：`WebWallpaper`、`WebScreenSaver`、`WebBaker` 与 `WebViewer`。
+
+<Callout type="tip" title="系统音频采集权限">
+若网页壁纸的音乐频谱没有跳动，请确认已在「设置 → 音频」开启音频频谱响应，并在 macOS「系统设置 → 隐私与安全性」中允许 Mirage 访问系统音频采集（macOS 14.2+ Core Audio Taps）。
+</Callout>

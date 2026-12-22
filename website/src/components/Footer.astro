@@ -1,0 +1,160 @@
+---
+//
+//  Footer.astro
+//  Mirage Website
+//
+//  Created on 2026/12/22.
+//  Copyright © 2026 王孝慈. All rights reserved.
+//
+
+import { localePath, type Locale } from '../i18n/config';
+import { SITE_STRINGS } from '../i18n/translations';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const strings = SITE_STRINGS[locale];
+---
+
+<footer class="border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/40 mt-auto">
+  <div class="max-w-[1380px] mx-auto px-4 sm:px-6 py-14">
+    <div class="grid grid-cols-1 md:grid-cols-12 gap-10">
+      <div class="md:col-span-5 space-y-4">
+        <a href={localePath(locale, '/')} class="inline-flex items-center gap-2.5">
+          <img src="/app-icon.png" alt="Mirage" width="32" height="32" class="w-8 h-8 rounded-lg" />
+          <span class="font-bold text-base tracking-tight text-[var(--text-primary)]">Mirage</span>
+        </a>
+        <p class="text-sm text-[var(--text-secondary)] max-w-sm leading-relaxed">
+          {strings.footer.description}
+        </p>
+        <p class="text-xs text-[var(--text-muted)]">
+          {strings.footer.licenseNote}
+        </p>
+      </div>
+
+      <div class="md:col-span-2 space-y-3">
+        <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--text-primary)]">
+          {strings.footer.product}
+        </h3>
+        <ul class="space-y-2 text-sm text-[var(--text-secondary)]">
+          <li>
+            <a href={localePath(locale, '/docs/engines/scene-renderer')} class="hover:text-[var(--text-primary)] transition">
+              SceneRenderer
+            </a>
+          </li>
+          <li>
+            <a href={localePath(locale, '/docs/engines/video-renderer')} class="hover:text-[var(--text-primary)] transition">
+              VideoRenderer
+            </a>
+          </li>
+          <li>
+            <a href={localePath(locale, '/docs/engines/web-renderer')} class="hover:text-[var(--text-primary)] transition">
+              WebRenderer
+            </a>
+          </li>
+          <li>
+            <a href={localePath(locale, '/docs/ecosystem/mirage-editor')} class="hover:text-[var(--text-primary)] transition">
+              Mirage Editor
+            </a>
+          </li>
+          <li>
+            <a
+              href="https://github.com/dawalishi821/MirageMobile/"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="hover:text-[var(--text-primary)] transition"
+            >
+              {strings.footer.mirageMobile}
+            </a>
+          </li>
+        </ul>
+      </div>
+
+      <div class="md:col-span-2 space-y-3">
+        <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--text-primary)]">
+          {strings.footer.documentation}
+        </h3>
+        <ul class="space-y-2 text-sm text-[var(--text-secondary)]">
+          <li>
+            <a href={localePath(locale, '/docs/getting-started/overview')} class="hover:text-[var(--text-primary)] transition">
+              {strings.nav.docs}
+            </a>
+          </li>
+          <li>
+            <a href={localePath(locale, '/docs/macos/dynamic-lock-screen')} class="hover:text-[var(--text-primary)] transition">
+              {locale === 'en' ? 'Dynamic Lock Screen' : locale === 'zh-tw' ? '動態鎖定畫面' : '动态锁屏'}
+            </a>
+          </li>
+          <li>
+            <a href={localePath(locale, '/docs/guide/offline-baking')} class="hover:text-[var(--text-primary)] transition">
+              {locale === 'en' ? '4K Offline Baking' : locale === 'zh-tw' ? '4K 離線烘焙' : '4K 离线烘焙'}
+            </a>
+          </li>
+          <li>
+            <a href={localePath(locale, '/docs/developers/build-from-source')} class="hover:text-[var(--text-primary)] transition">
+              {locale === 'en' ? 'Build from Source' : locale === 'zh-tw' ? '從原始碼建置' : '从源码构建'}
+            </a>
+          </li>
+        </ul>
+      </div>
+
+      <div class="md:col-span-3 space-y-3">
+        <h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--text-primary)]">
+          {strings.footer.community}
+        </h3>
+        <ul class="space-y-2 text-sm text-[var(--text-secondary)]">
+          <li>
+            <a
+              href="https://github.com/laobamac/MirageWallpaper/releases"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="hover:text-[var(--text-primary)] transition"
+            >
+              {strings.footer.releases}
+            </a>
+          </li>
+          <li>
+            <a
+              href="https://github.com/laobamac/MirageWallpaper/issues/new/choose"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="hover:text-[var(--text-primary)] transition"
+            >
+              {strings.footer.issues}
+            </a>
+          </li>
+          <li>
+            <a
+              href="https://www.ifdian.net/a/laobamac"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="hover:text-[var(--text-primary)] transition"
+            >
+              {strings.footer.afdian}
+            </a>
+          </li>
+          <li class="text-xs font-mono text-[var(--text-muted)] pt-1">
+            {strings.footer.qqGroup}
+          </li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="mt-12 pt-6 border-t border-[var(--border-subtle)] flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[var(--text-muted)]">
+      <span>{strings.footer.copyright}</span>
+      <div class="flex items-center gap-4">
+        <a
+          href="https://github.com/laobamac/MirageWallpaper/blob/main/LICENSE"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="hover:text-[var(--text-primary)] transition"
+        >
+          GPL-3.0 License
+        </a>
+        <span>mirage.simplehac.cn</span>
+      </div>
+    </div>
+  </div>
+</footer>

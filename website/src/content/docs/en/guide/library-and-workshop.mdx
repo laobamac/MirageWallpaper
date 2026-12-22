@@ -1,0 +1,56 @@
+---
+title: Library & Built-in Steam Workshop
+description: Discover, search, subscribe, and resume chunked Workshop downloads via the built-in .NET 10 + SteamKit2 service.
+section: guide
+order: 3
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import WallpaperCard from '../../../../components/mdx/WallpaperCard.astro';
+
+Mirage organizes your collection across four first-class sections: **Installed**, **Discover**, **Workshop**, and **Subscribed**.
+
+## Built-in Steam Service (`MirageSteamService`)
+
+Mirage bundles a self-contained **.NET 10 + SteamKit2** single-file service (`MirageSteamService`) communicating with the SwiftUI frontend over structured JSON IPC:
+
+- **Isolated Authentication**: Handles Steam sign-in and Steam Guard verification directly. Credentials stay strictly inside `MirageSteamService` and are never exposed to renderer processes or editor webviews.
+- **Resumable Chunked Downloads**: Uses multi-node Steam CDN polling and parallel chunk downloads so interrupted or canceled transfers resume without redownloading valid chunks.
+- **Flexible API Endpoints**: Switch between official and mirror Steam Web API endpoints in Settings, or supply your own 32-character hex Steam Web API Key.
+
+## Featured Real Workshop Wallpapers
+
+Real Steam Workshop wallpapers running on Mirage (with full creator attribution):
+
+<div class="grid grid-cols-1 sm:grid-cols-2 gap-4 my-6">
+  <WallpaperCard
+    title="麻匪 NIXEU 黄泉"
+    author="Hope麻匪 · NIXEU"
+    engine="Scene"
+    mediaSrc="/media/wallpapers/mafei-huangquan.mp4"
+    posterSrc="/media/wallpapers/mafei-huangquan.jpg"
+    isVideo={true}
+    baked={true}
+    workshopId="3396722575"
+  />
+  <WallpaperCard
+    title="太卜司夏日派对"
+    author="夜来枫羽生"
+    engine="Video"
+    mediaSrc="/media/wallpapers/taibusi-video.mp4"
+    posterSrc="/media/wallpapers/taibusi-video.jpg"
+    isVideo={true}
+    workshopId="3782096586"
+  />
+</div>
+
+## Local Directories & Library Performance
+
+1. **Default Workshop Path**: `~/Library/Application Support/Mirage/Workshop/content/431960/`.
+2. **External Folders**: Mount any custom local directory or existing `431960` library; Mirage indexes metadata and caches folder sizes incrementally.
+3. **Animated Preview Policy**: Choose between **Hover** (plays animated grid previews only under the cursor) or **Visible** (plays all visible previews) in Performance Settings.
+4. **Filtering & Favorites**: Filter instantaneously by type (`Scene` / `Video` / `Web`), resolution, tags, content rating, and favorites.
+
+<Callout type="important" title="Licensing & Workshop Terms">
+Downloading Steam Workshop items is governed by the Steam Subscriber Agreement and Wallpaper Engine Workshop Supplemental Terms. Downloading original editor files for Mirage Editor requires a Steam account with a permanent owned license of Wallpaper Engine.
+</Callout>

@@ -1,0 +1,80 @@
+---
+title: SceneRenderer 场景渲染引擎
+description: 基于 C++20 Modules、Vulkan、MoltenVK、MetalFX 与 QuickJS 构建的原生 macOS 场景壁纸渲染引擎。
+section: engines
+order: 9
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import MotionShowcase from '../../../../components/mdx/MotionShowcase';
+import ScenePipelineDiagram from '../../../../components/diagrams/ScenePipelineDiagram';
+import WallpaperCard from '../../../../components/mdx/WallpaperCard.astro';
+
+`SceneRenderer` 是 Mirage 最核心的图形引擎，采用现代 **C++20 Modules** 编写，专为高帧率、高兼容度地在 Apple Metal 硬件上实时运行交互式 2D/3D 场景壁纸而设计。
+
+<ScenePipelineDiagram client:visible locale="zh-cn" />
+
+## 核心技术栈
+
+| 模块 | 采用技术 | 职责说明 |
+| :--- | :--- | :--- |
+| **图形 API 与转译** | **Vulkan + MoltenVK** | 以标准 Vulkan 渲染管线驱动，经由 MoltenVK 零冗余映射至 Apple Metal |
+| **超分与抗锯齿** | **MetalFX + MSAA (×2/×4/×8)** | 结合 50% / 75% / 原生分辨率缩放与硬件空间超分，兼顾 4K/5K 清晰度与低 GPU 功耗 |
+| **着色器管线** | **glslang + SPIRV-Reflect** | 动态解析并编译场景 GLSL 着色器至 SPIR-V，自动反射 Uniform 与采样器绑定 |
+| **脚本引擎** | **QuickJS** | 轻量嵌入式 JavaScript 运行时，驱动场景时钟、视差互动、物理模拟与条件动画 |
+| **数学与显存管理** | **Eigen + VMA** | 高性能矩阵变换与 VulkanMemoryAllocator 精细显存池分配 |
+| **音频响应** | **Core Audio (`wavsen`)** | 原生捕获系统音频并实时驱动场景中的音频频谱、脉冲与光晕效果 |
+
+## 画质与性能调优建议
+
+在「设置 → 性能」中可以精细调节 `SceneRenderer` 的每一项关键开关：
+
+- **渲染帧率（10–120 FPS）**：支持从省电的 `15/30 FPS` 直至 ProMotion `120 FPS`；日常推荐 `30` 或 `60 FPS`。
+- **后处理（Post-Processing）**：提供 `Disabled` / `Enabled` / `Ultra` 三档；部分支持 HDR 泛光特效的精品场景（例如 Hope麻匪的《麻匪 NIXEU 黄泉》与《明月》）需要开启 `Ultra` 以完整呈现光晕。
+- **MetalFX 超分辨率**：在 Apple Silicon 上强烈建议开启，配合 `75%` 纹理/渲染分辨率即可获得接近原生 5K 的锐利边缘。
+- **纹理分辨率**：支持 `High Quality`、`High Performance` 与 `Automatic`（自动适配显存与屏幕 DPI）。
+
+## 独立产物工具集
+
+`SceneRenderer` 并非单一黑盒，而是构建出四个共享同一渲染核心的独立原生工具：
+
+- `SceneWallpaper`：桌面常驻实时渲染进程。
+- `SceneScreenSaver`：供 `MirageScreenSaver.saver` 调用的独立屏保渲染器。
+- `SceneBaker`：离线 4K 60fps 确定性烘焙工具。
+- `SceneViewer`：独立窗口调试与预览工具。
+
+<div class="grid grid-cols-1 sm:grid-cols-2 gap-4 my-6">
+  <WallpaperCard
+    title="麻匪 Astra GamingGear 明月"
+    author="Hope麻匪"
+    engine="Scene"
+    mediaSrc="/media/wallpapers/mafei-mingyue.mp4"
+    posterSrc="/media/wallpapers/mafei-mingyue.jpg"
+    isVideo={true}
+    baked={true}
+    workshopId="3842750517"
+  />
+  <WallpaperCard
+    title="wlop [sky2]"
+    author="WLOP"
+    engine="Scene"
+    mediaSrc="/media/wallpapers/wlop-sky2.mp4"
+    posterSrc="/media/wallpapers/wlop-sky2.jpg"
+    isVideo={true}
+    baked={true}
+    workshopId="2900431360"
+  />
+</div>
+
+<MotionShowcase
+  client:visible
+  src="/media/motion/render-engines.mp4"
+  poster="/media/motion/render-engines.jpg"
+  caption="Mirage 三大独立渲染进程并行架构演示"
+  creditTitle="麻匪 NIXEU 黄泉 · 太卜司夏日派对 · NIKKE 梦境湖"
+  creditAuthor="Hope麻匪 · 夜来枫羽生 · kfimo"
+/>
+
+<Callout type="note" title="关于 C++20 Modules 构建工具链">
+若你计划从源码编译 `SceneRenderer`，请注意必须使用 **CMake ≥ 4.3.1** 与 Homebrew **`llvm@22`（Clang 22）**。详见[从源码构建指南](/docs/developers/build-from-source)。
+</Callout>

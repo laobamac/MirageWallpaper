@@ -1,0 +1,643 @@
+---
+//
+//  LandingPage.astro
+//  Mirage Website
+//
+//  Created on 2026/12/22.
+//  Copyright © 2026 王孝慈. All rights reserved.
+//
+
+import Footer from '../Footer.astro';
+import Navbar from '../Navbar.astro';
+import SystemArchitectureDiagram from '../diagrams/SystemArchitectureDiagram';
+import MotionShowcase from '../mdx/MotionShowcase';
+import WallpaperCard from '../mdx/WallpaperCard.astro';
+import { localePath, type Locale } from '../../i18n/config';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import EngineTabs from './EngineTabs';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+
+const CONTENT = {
+  'zh-cn': {
+    pageTitle: 'Mirage — 让每一帧 Mac 桌面流动生光',
+    eyebrow: 'macOS 14.2+ · Apple Silicon & Intel · GPL-3.0',
+    heroTitleA: '让每一帧 Mac 桌面，',
+    heroTitleB: '流动生光',
+    heroSubtitle:
+      '原生为 macOS 雕琢的动态壁纸平台。高帧率实时场景、4K 视频与交互网页，从桌面一路延续至独立屏保、动态锁屏、专属编辑器与手机端——轻盈、静谧，却无比震撼。',
+    ctaDownload: '下载 macOS 发行版',
+    ctaDocs: '阅读完整文档',
+    stats: [
+      { value: '3 引擎', label: 'Scene / Video / Web 进程隔离' },
+      { value: '< 110 MB', label: '轻量化主程序 · 编辑器按需分发' },
+      { value: '4K 60fps', label: '确定性离线烘焙引擎' },
+      { value: 'SPAKE2', label: 'Mirage Sync v2 端到端加密互传' },
+    ],
+    enginesKicker: 'Native Rendering Architecture',
+    enginesTitle: '三核原生驱动，各司其职',
+    enginesSubtitle: '进程级隔离、低占高稳、零重型框架包袱。场景、视频与网页各由专属原生引擎驱动。',
+    bentoKicker: 'Deep macOS Integration',
+    bentoTitle: '从唤醒到锁屏，融于 macOS 的每一刻',
+    bentoCards: [
+      {
+        tag: 'Dynamic Lock Screen',
+        title: '系统屏保与双方案动态锁屏',
+        desc: '独立 MirageScreenSaver.saver 无需主程序常驻；提供 macOS 26+ 系统壁纸扩展（方案 A）与 macOS 14.2+ 槽位接管（方案 B），支持自动跟随桌面。',
+        href: '/docs/macos/dynamic-lock-screen',
+      },
+      {
+        tag: 'Built-in Workshop',
+        title: '发现流与 .NET 10 创意工坊',
+        desc: '内置基于 .NET 10 + SteamKit2 的独立 Steam 服务，支持鉴权、发现页、搜索筛选、已订阅与分块断点下载，并无缝识别本地 431960 目录。',
+        href: '/docs/guide/library-and-workshop',
+      },
+      {
+        tag: 'Smart Power',
+        title: '窗口遮挡率与极致节能规则',
+        desc: '支持 1%–100% 窗口覆盖率阈值、全屏、播音、休眠与笔记本电池策略，可在后台自动静音、暂停或彻底停止进程释放内存。',
+        href: '/docs/guide/power-and-rules',
+      },
+      {
+        tag: 'Multi-Display & Notch',
+        title: '多显示器独立控制与刘海遮罩',
+        desc: '每块显示器独立配置壁纸、播放列表与过渡效果；内置 DesktopWallpaperNotchMask 刘海区域顶部遮罩，自然融合系统菜单栏。',
+        href: '/docs/guide/customization-and-playlists',
+      },
+      {
+        tag: '4K Offline Baker',
+        title: 'Scene / Web / Video 离线烘焙',
+        desc: '内置 SceneBaker / WebBaker / VideoBaker，可将任意壁纸按固定随机种子批量烘焙为最高 4K 60fps 视频壁纸，彻底消除实时 GPU 负担。',
+        href: '/docs/guide/offline-baking',
+      },
+      {
+        tag: 'Signed & Auto-Update',
+        title: 'Apple Developer ID 公证与 Sparkle',
+        desc: '双架构原生包均经 Apple 签名与公证，内置 Sparkle EdDSA 签名自动更新，自由切换 Stable 稳定版与 Beta 预览通道。',
+        href: '/docs/getting-started/installation',
+      },
+    ],
+    ecoKicker: 'Companion Ecosystem',
+    ecoTitle: '不止于欣赏，更可亲手造梦与随身携带',
+    editorTitle: 'Mirage Editor 配套壁纸编辑器',
+    editorDesc:
+      '面向 macOS 深度适配的独立壁纸编辑器（闭源专有），在 Mirage 中一键按需下载安装，不膨胀主程序体积。Apple Silicon 通过原生 ARM64 Wine + FEX + DXVK + MoltenVK + D3D11MetalInterop 直出 Metal 共享纹理，并支持 Core Audio 系统音频采集。',
+    editorLink: '查看 Mirage Editor 文档',
+    mobileTitle: 'Mirage Mobile & 跨设备无线互传',
+    mobileDesc:
+      '基于 MRGSYNC1 协议（Bonjour + SPAKE2 / ECDH-P256 + AES-GCM），与官方配套安卓端 Mirage Mobile 及局域网其他 Mac 双向原版无损互传；同时内置纯 C++20 SceneMobileConverter 兼容 Wallpaper Engine Android .mpkg 导出。',
+    mobileLink: '查看跨端互传文档',
+    galleryKicker: 'Real Workshop Wallpapers',
+    galleryTitle: '实机烘焙 · 每一帧都是艺术',
+    gallerySubtitle: '以下作品均精选自真实 Steam 创意工坊，场景与网页经高清烘焙呈现并完整标注原作者。',
+    archKicker: 'System Architecture',
+    archTitle: '一眼看透底层架构',
+    teamKicker: 'Open Source & Community',
+    teamTitle: '核心团队与赞助支持',
+    supportDesc: 'Mirage 持续保持免费与开源维护。如果它为你的桌面带来了愉悦与效率，欢迎按意愿支持开发。',
+    readDoc: '查看文档 →',
+  },
+  'zh-tw': {
+    pageTitle: 'Mirage — 讓每一幀 Mac 桌面流動生光',
+    eyebrow: 'macOS 14.2+ · Apple Silicon & Intel · GPL-3.0',
+    heroTitleA: '讓每一幀 Mac 桌面，',
+    heroTitleB: '流動生光',
+    heroSubtitle:
+      '原生為 macOS 雕琢的動態桌布平台。高幀率即時場景、4K 影片與互動網頁，從桌面一路延伸至獨立螢幕保護、動態鎖定畫面、專屬編輯器與手機端——輕盈、靜謐，卻無比震撼。',
+    ctaDownload: '下載 macOS 發行版',
+    ctaDocs: '閱讀完整文件',
+    stats: [
+      { value: '3 引擎', label: 'Scene / Video / Web 行程隔離' },
+      { value: '< 110 MB', label: '輕量化主程式 · 編輯器按需分發' },
+      { value: '4K 60fps', label: '確定性離線烘焙引擎' },
+      { value: 'SPAKE2', label: 'Mirage Sync v2 端對端加密互傳' },
+    ],
+    enginesKicker: 'Native Rendering Architecture',
+    enginesTitle: '三核原生驅動，各司其職',
+    enginesSubtitle: '行程級隔離、低佔高穩、零重型框架負擔。場景、影片與網頁各由專屬原生引擎驅動。',
+    bentoKicker: 'Deep macOS Integration',
+    bentoTitle: '從喚醒到鎖屏，融於 macOS 的每一刻',
+    bentoCards: [
+      {
+        tag: 'Dynamic Lock Screen',
+        title: '系統屏保與雙方案動態鎖定畫面',
+        desc: '獨立 MirageScreenSaver.saver 無需主程式常駐；提供 macOS 26+ 系統桌布擴充（方案 A）與 macOS 14.2+ 槽位接管（方案 B），支援自動跟隨桌面。',
+        href: '/docs/macos/dynamic-lock-screen',
+      },
+      {
+        tag: 'Built-in Workshop',
+        title: '探索流與 .NET 10 創意工作坊',
+        desc: '內建基於 .NET 10 + SteamKit2 的獨立 Steam 服務，支援登入驗證、探索頁、搜尋篩選、已訂閱與分塊斷點下載，並無縫識別本機 431960 目錄。',
+        href: '/docs/guide/library-and-workshop',
+      },
+      {
+        tag: 'Smart Power',
+        title: '視窗遮擋率與極致節能規則',
+        desc: '支援 1%–100% 視窗覆蓋率閾值、全螢幕、播音、休眠與筆電電池策略，可在背景自動靜音、暫停或徹底停止行程釋放記憶體。',
+        href: '/docs/guide/power-and-rules',
+      },
+      {
+        tag: 'Multi-Display & Notch',
+        title: '多螢幕獨立控制與瀏海遮罩',
+        desc: '每塊螢幕獨立設定桌布、播放清單與轉場效果；內建 DesktopWallpaperNotchMask 瀏海區域頂部遮罩，自然融合系統選單列。',
+        href: '/docs/guide/customization-and-playlists',
+      },
+      {
+        tag: '4K Offline Baker',
+        title: 'Scene / Web / Video 離線烘焙',
+        desc: '內建 SceneBaker / WebBaker / VideoBaker，可將任意桌布按固定隨機種子批次烘焙為最高 4K 60fps 影片桌布，徹底消除即時 GPU 負擔。',
+        href: '/docs/guide/offline-baking',
+      },
+      {
+        tag: 'Signed & Auto-Update',
+        title: 'Apple Developer ID 公證與 Sparkle',
+        desc: '雙架構原生包均經 Apple 簽章與公證，內建 Sparkle EdDSA 簽章自動更新，自由切換 Stable 穩定版與 Beta 預覽通道。',
+        href: '/docs/getting-started/installation',
+      },
+    ],
+    ecoKicker: 'Companion Ecosystem',
+    ecoTitle: '不止於欣賞，更可親手造夢與隨身攜帶',
+    editorTitle: 'Mirage Editor 配套桌布編輯器',
+    editorDesc:
+      '面向 macOS 深度適配的獨立桌布編輯器（閉源專有），在 Mirage 中一鍵按需下載安裝，不膨脹主程式體積。Apple Silicon 透過原生 ARM64 Wine + FEX + DXVK + MoltenVK + D3D11MetalInterop 直出 Metal 共享紋理。',
+    editorLink: '檢視 Mirage Editor 文件',
+    mobileTitle: 'Mirage Mobile & 跨裝置無線互傳',
+    mobileDesc:
+      '基於 MRGSYNC1 協定（Bonjour + SPAKE2 / ECDH-P256 + AES-GCM），與官方配套安卓端 Mirage Mobile 及區網其他 Mac 雙向原版無損互傳；同時內建純 C++20 SceneMobileConverter 相容 Wallpaper Engine Android .mpkg。',
+    mobileLink: '檢視跨裝置互傳文件',
+    galleryKicker: 'Real Workshop Wallpapers',
+    galleryTitle: '實機烘焙 · 每一幀都是藝術',
+    gallerySubtitle: '以下作品均精選自真實 Steam 創意工作坊，場景與網頁經高畫質烘焙呈現並完整標註原作者。',
+    archKicker: 'System Architecture',
+    archTitle: '一眼看透底層架構',
+    teamKicker: 'Open Source & Community',
+    teamTitle: '核心團隊與贊助支持',
+    supportDesc: 'Mirage 持續保持免費與開源維護。如果它為你的桌面帶來了愉悅與效率，歡迎按意願支持開發。',
+    readDoc: '檢視文件 →',
+  },
+  en: {
+    pageTitle: 'Mirage — Alive on Every Frame of macOS',
+    eyebrow: 'macOS 14.2+ · Apple Silicon & Intel · GPL-3.0',
+    heroTitleA: 'Every frame of your Mac,',
+    heroTitleB: 'vividly alive.',
+    heroSubtitle:
+      'Crafted natively for macOS. Real-time scenes, 4K video, and interactive web canvases flowing seamlessly from your desktop to Screen Saver, Dynamic Lock Screen, Mirage Editor, and Mobile.',
+    ctaDownload: 'Download for macOS',
+    ctaDocs: 'Explore Documentation',
+    stats: [
+      { value: '3 Engines', label: 'Isolated Scene / Video / Web processes' },
+      { value: '< 110 MB', label: 'Lean app bundle · On-demand editor' },
+      { value: '4K 60fps', label: 'Deterministic offline baking engine' },
+      { value: 'SPAKE2', label: 'Mirage Sync v2 E2E encrypted LAN' },
+    ],
+    enginesKicker: 'Native Rendering Architecture',
+    enginesTitle: 'Three Native Engines, Built to Breathe',
+    enginesSubtitle: 'Fault-isolated, memory-disciplined, and completely native. Scene, Video, and Web each run in a purpose-built helper process.',
+    bentoKicker: 'Deep macOS Integration',
+    bentoTitle: 'Seamless from Wake to Lock Screen',
+    bentoCards: [
+      {
+        tag: 'Dynamic Lock Screen',
+        title: 'Screen Saver & Dual Lock Screen Modes',
+        desc: 'Standalone MirageScreenSaver.saver runs without keeping the main app open; choose Scheme A (macOS 26+ Extension) or Scheme B (macOS 14.2+ Slot Takeover) with Follow Desktop.',
+        href: '/docs/macos/dynamic-lock-screen',
+      },
+      {
+        tag: 'Built-in Workshop',
+        title: 'Discover Feed & .NET 10 Steam Service',
+        desc: 'Built-in .NET 10 + SteamKit2 service powers Steam auth, Discover recommendations, search filters, subscriptions, resumable chunk downloads, and local 431960 libraries.',
+        href: '/docs/guide/library-and-workshop',
+      },
+      {
+        tag: 'Smart Power',
+        title: 'Window Coverage & Smart Power Rules',
+        desc: 'Configure 1%–100% window coverage thresholds, fullscreen, audio, display sleep, and battery policies to mute, pause, or stop renderers and free memory.',
+        href: '/docs/guide/power-and-rules',
+      },
+      {
+        tag: 'Multi-Display & Notch',
+        title: 'Per-Display Control & Notch Mask',
+        desc: 'Assign independent wallpapers, playlists, and transitions to every monitor; DesktopWallpaperNotchMask blends seamlessly into MacBook Pro menu bars.',
+        href: '/docs/guide/customization-and-playlists',
+      },
+      {
+        tag: '4K Offline Baker',
+        title: 'Scene / Web / Video 4K Offline Baking',
+        desc: 'Batch-bake any Scene, Web, or Video wallpaper via SceneBaker / WebBaker / VideoBaker up to 4K 60fps for whisper-quiet, zero-shader desktop playback.',
+        href: '/docs/guide/offline-baking',
+      },
+      {
+        tag: 'Signed & Auto-Update',
+        title: 'Apple Notarized & Sparkle EdDSA',
+        desc: 'Both Apple Silicon (arm64) and Intel (x86_64) builds are Developer ID signed and notarized with Sparkle EdDSA updates across Stable and Beta channels.',
+        href: '/docs/getting-started/installation',
+      },
+    ],
+    ecoKicker: 'Companion Ecosystem',
+    ecoTitle: 'Create on Mac. Carry Everywhere.',
+    editorTitle: 'Mirage Editor (StandaloneEditor)',
+    editorDesc:
+      'A proprietary companion wallpaper editor deeply adapted for macOS and downloaded on demand to keep Mirage.app lean. On Apple Silicon, native ARM64 Wine + FEX + DXVK + MoltenVK + D3D11MetalInterop delivers shared GPU textures straight to Metal with Core Audio taps.',
+    editorLink: 'Read Mirage Editor docs',
+    mobileTitle: 'Mirage Mobile & Cross-Device Sync',
+    mobileDesc:
+      'Mirage Sync v2 (MRGSYNC1 over Bonjour, SPAKE2 / ECDH-P256, and AES-GCM) transfers lossless scene, web, and video wallpapers with Mirage Mobile and Macs—alongside a pure C++20 SceneMobileConverter for Wallpaper Engine Android .mpkg.',
+    mobileLink: 'Read Sync v2 docs',
+    galleryKicker: 'Real Workshop Wallpapers',
+    galleryTitle: 'Real Wallpapers, Baked on Mirage',
+    gallerySubtitle: 'Curated Steam Workshop creations baked directly on Mirage with full attribution to each creator.',
+    archKicker: 'System Architecture',
+    archTitle: 'Inside the Native Architecture',
+    teamKicker: 'Open Source & Community',
+    teamTitle: 'Core Team & Sponsorship',
+    supportDesc: 'Mirage remains free and open source under GPL-3.0. If it elevates your Mac desktop, consider supporting ongoing development.',
+    readDoc: 'Read docs →',
+  },
+}[locale];
+
+const TEAM = [
+  { name: 'Xiaoci Wang', handle: '@laobamac', role: locale === 'en' ? 'Creator · Lead Developer' : locale === 'zh-tw' ? '專案作者 · 核心開發者' : '项目作者 · 核心开发者', url: 'https://github.com/laobamac' },
+  { name: 'Jiale Yu', handle: '@dawalishi821', role: locale === 'en' ? 'Core Developer · Mirage Mobile' : locale === 'zh-tw' ? '核心開發者 · Mirage Mobile 作者' : '核心开发者 · Mirage Mobile 作者', url: 'https://github.com/dawalishi821' },
+  { name: 'Pikachu Ren', handle: '@PIKACHUIM', role: locale === 'en' ? 'Developer' : locale === 'zh-tw' ? '開發者' : '开发者', url: 'https://github.com/PIKACHUIM' },
+  { name: 'Yinan Qin', handle: '@elysia-best', role: locale === 'en' ? 'Developer' : locale === 'zh-tw' ? '開發者' : '开发者', url: 'https://github.com/elysia-best' },
+];
+---
+
+<BaseLayout title={CONTENT.pageTitle} locale={locale}>
+  <Navbar locale={locale} />
+
+  <main class="flex-1">
+    <section class="relative overflow-hidden hero-aura pt-16 pb-20 sm:pt-24 sm:pb-28">
+      <div class="absolute inset-0 grid-pattern pointer-events-none" />
+      <div class="relative max-w-[1280px] mx-auto px-4 sm:px-6">
+        <div class="max-w-3xl mx-auto text-center">
+          <div class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-secondary)] mb-7">
+            <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+            <span>{CONTENT.eyebrow}</span>
+          </div>
+
+          <h1 class="text-4xl sm:text-6xl font-extrabold tracking-tight leading-[1.08] text-[var(--text-primary)]">
+            {CONTENT.heroTitleA}{' '}
+            <span class="mirage-gradient-text">{CONTENT.heroTitleB}</span>
+          </h1>
+
+          <p class="mt-6 text-base sm:text-lg text-[var(--text-secondary)] leading-relaxed max-w-2xl mx-auto">
+            {CONTENT.heroSubtitle}
+          </p>
+
+          <div class="mt-9 flex flex-wrap items-center justify-center gap-3.5">
+            <a
+              href="https://github.com/laobamac/MirageWallpaper/releases"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="inline-flex items-center gap-2 h-12 px-6 rounded-2xl text-sm font-semibold text-white bg-gradient-to-r from-indigo-500 via-indigo-500 to-cyan-500 hover:brightness-110 shadow-xl shadow-indigo-500/25 transition"
+            >
+              <span>{CONTENT.ctaDownload}</span>
+              <span>↗</span>
+            </a>
+            <a
+              href={localePath(locale, '/docs/getting-started/overview')}
+              class="inline-flex items-center gap-2 h-12 px-6 rounded-2xl text-sm font-semibold border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] text-[var(--text-primary)] transition"
+            >
+              <span>{CONTENT.ctaDocs}</span>
+              <span>→</span>
+            </a>
+          </div>
+        </div>
+
+        <div class="mt-12 max-w-[1080px] mx-auto">
+          <MotionShowcase
+            client:visible
+            src="/media/motion/hero-showcase.mp4"
+            poster="/media/motion/hero-showcase.jpg"
+            badge="Remotion · 60 FPS"
+            creditTitle="麻匪 NIXEU 黄泉 / 麻匪 Astra 明月"
+            creditAuthor="Hope麻匪 · NIXEU"
+          />
+        </div>
+
+        <div class="mt-10 grid grid-cols-2 lg:grid-cols-4 gap-4 max-w-[1080px] mx-auto">
+          {
+            CONTENT.stats.map((st) => (
+              <div class="surface-card rounded-2xl p-5 text-center sm:text-left">
+                <div class="text-2xl font-bold font-mono tracking-tight mirage-gradient-text">
+                  {st.value}
+                </div>
+                <div class="text-xs text-[var(--text-secondary)] mt-1">{st.label}</div>
+              </div>
+            ))
+          }
+        </div>
+      </div>
+    </section>
+
+    <section class="py-20 border-t border-[var(--border-subtle)]">
+      <div class="max-w-[1200px] mx-auto px-4 sm:px-6">
+        <div class="max-w-2xl mb-10">
+          <div class="text-xs font-mono uppercase tracking-wider text-[var(--accent)] mb-2">
+            {CONTENT.enginesKicker}
+          </div>
+          <h2 class="text-3xl sm:text-4xl font-bold tracking-tight text-[var(--text-primary)]">
+            {CONTENT.enginesTitle}
+          </h2>
+          <p class="mt-3 text-[var(--text-secondary)] leading-relaxed">
+            {CONTENT.enginesSubtitle}
+          </p>
+        </div>
+
+        <EngineTabs client:visible locale={locale} />
+
+        <div class="mt-8">
+          <MotionShowcase
+            client:visible
+            src="/media/motion/render-engines.mp4"
+            poster="/media/motion/render-engines.jpg"
+            badge="Remotion · Isolated Multi-Process"
+            creditTitle="麻匪 NIXEU 黄泉 · 太卜司夏日派对 · NIKKE 梦境湖"
+            creditAuthor="Hope麻匪 · 夜来枫羽生 · kfimo"
+          />
+        </div>
+      </div>
+    </section>
+
+    <section class="py-20 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/30">
+      <div class="max-w-[1200px] mx-auto px-4 sm:px-6">
+        <div class="max-w-2xl mb-12">
+          <div class="text-xs font-mono uppercase tracking-wider text-cyan-400 mb-2">
+            {CONTENT.bentoKicker}
+          </div>
+          <h2 class="text-3xl sm:text-4xl font-bold tracking-tight text-[var(--text-primary)]">
+            {CONTENT.bentoTitle}
+          </h2>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+          {
+            CONTENT.bentoCards.map((card) => (
+              <a
+                href={localePath(locale, card.href)}
+                class="group surface-card rounded-2xl p-6 flex flex-col justify-between gap-5 hover:-translate-y-0.5"
+              >
+                <div>
+                  <div class="text-[11px] font-mono uppercase tracking-wider text-[var(--accent)] mb-2.5">
+                    {card.tag}
+                  </div>
+                  <h3 class="text-lg font-bold text-[var(--text-primary)] group-hover:text-[var(--accent)] transition mb-2.5">
+                    {card.title}
+                  </h3>
+                  <p class="text-sm text-[var(--text-secondary)] leading-relaxed">
+                    {card.desc}
+                  </p>
+                </div>
+                <span class="text-xs font-semibold text-[var(--accent)]">
+                  {CONTENT.readDoc}
+                </span>
+              </a>
+            ))
+          }
+        </div>
+      </div>
+    </section>
+
+    <section class="py-20 border-t border-[var(--border-subtle)]">
+      <div class="max-w-[1200px] mx-auto px-4 sm:px-6 space-y-12">
+        <div class="max-w-2xl">
+          <div class="text-xs font-mono uppercase tracking-wider text-amber-400 mb-2">
+            {CONTENT.ecoKicker}
+          </div>
+          <h2 class="text-3xl sm:text-4xl font-bold tracking-tight text-[var(--text-primary)]">
+            {CONTENT.ecoTitle}
+          </h2>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center p-6 sm:p-8 rounded-3xl border border-[var(--border-strong)] bg-[var(--bg-surface)]">
+          <div class="lg:col-span-5 space-y-4">
+            <div class="flex items-center gap-3">
+              <img
+                src="/images/mirage-editor-icon.png"
+                alt="Mirage Editor"
+                width="48"
+                height="48"
+                class="w-12 h-12 rounded-xl shadow"
+              />
+              <div>
+                <h3 class="text-xl font-bold text-[var(--text-primary)]">{CONTENT.editorTitle}</h3>
+                <div class="text-xs font-mono text-amber-400">ARM64 Wine + FEX · D3D11MetalInterop</div>
+              </div>
+            </div>
+            <p class="text-sm text-[var(--text-secondary)] leading-relaxed">
+              {CONTENT.editorDesc}
+            </p>
+            <a
+              href={localePath(locale, '/docs/ecosystem/mirage-editor')}
+              class="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--accent)] hover:underline"
+            >
+              <span>{CONTENT.editorLink}</span>
+              <span>→</span>
+            </a>
+          </div>
+          <div class="lg:col-span-7">
+            <MotionShowcase
+              client:visible
+              src="/media/motion/editor-metal-interop.mp4"
+              poster="/media/motion/editor-metal-interop.jpg"
+              badge="Remotion · Apple Silicon GPU Interop"
+            />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center p-6 sm:p-8 rounded-3xl border border-[var(--border-strong)] bg-[var(--bg-surface)]">
+          <div class="lg:col-span-7 order-2 lg:order-1">
+            <MotionShowcase
+              client:visible
+              src="/media/motion/mirage-sync-flow.mp4"
+              poster="/media/motion/mirage-sync-flow.jpg"
+              badge="Remotion · MRGSYNC1 Encrypted LAN"
+              creditTitle="麻匪 Astra GamingGear 明月"
+              creditAuthor="Hope麻匪"
+            />
+          </div>
+          <div class="lg:col-span-5 order-1 lg:order-2 space-y-4">
+            <div class="text-xs font-mono uppercase tracking-wider text-cyan-400">
+              Mirage Sync v2 · WE Android .mpkg
+            </div>
+            <h3 class="text-xl font-bold text-[var(--text-primary)]">{CONTENT.mobileTitle}</h3>
+            <p class="text-sm text-[var(--text-secondary)] leading-relaxed">
+              {CONTENT.mobileDesc}
+            </p>
+            <div class="flex flex-wrap gap-4 pt-1">
+              <a
+                href={localePath(locale, '/docs/ecosystem/mirage-mobile-sync')}
+                class="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--accent)] hover:underline"
+              >
+                <span>{CONTENT.mobileLink}</span>
+                <span>→</span>
+              </a>
+              <a
+                href="https://github.com/dawalishi821/MirageMobile/"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex items-center gap-1.5 text-sm font-semibold text-emerald-400 hover:underline"
+              >
+                <span>MirageMobile GitHub ↗</span>
+              </a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="py-20 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/30">
+      <div class="max-w-[1200px] mx-auto px-4 sm:px-6">
+        <div class="max-w-2xl mb-10">
+          <div class="text-xs font-mono uppercase tracking-wider text-violet-400 mb-2">
+            {CONTENT.galleryKicker}
+          </div>
+          <h2 class="text-3xl sm:text-4xl font-bold tracking-tight text-[var(--text-primary)]">
+            {CONTENT.galleryTitle}
+          </h2>
+          <p class="mt-2.5 text-sm text-[var(--text-secondary)]">
+            {CONTENT.gallerySubtitle}
+          </p>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+          <WallpaperCard
+            title="麻匪 NIXEU 黄泉"
+            author="Hope麻匪 · NIXEU"
+            engine="Scene"
+            mediaSrc="/media/wallpapers/mafei-huangquan.mp4"
+            posterSrc="/media/wallpapers/mafei-huangquan.jpg"
+            isVideo={true}
+            baked={true}
+            workshopId="3396722575"
+          />
+          <WallpaperCard
+            title="麻匪 Astra GamingGear 明月"
+            author="Hope麻匪"
+            engine="Scene"
+            mediaSrc="/media/wallpapers/mafei-mingyue.mp4"
+            posterSrc="/media/wallpapers/mafei-mingyue.jpg"
+            isVideo={true}
+            baked={true}
+            workshopId="3842750517"
+          />
+          <WallpaperCard
+            title="芙莉莲 轻涟与水之语"
+            author="夜莺Night"
+            engine="Scene"
+            mediaSrc="/media/wallpapers/frieren-night.mp4"
+            posterSrc="/media/wallpapers/frieren-night.jpg"
+            isVideo={true}
+            baked={true}
+            workshopId="3538758087"
+          />
+          <WallpaperCard
+            title="太卜司夏日派对"
+            author="夜来枫羽生"
+            engine="Video"
+            mediaSrc="/media/wallpapers/taibusi-video.mp4"
+            posterSrc="/media/wallpapers/taibusi-video.jpg"
+            isVideo={true}
+            workshopId="3782096586"
+          />
+        </div>
+      </div>
+    </section>
+
+    <section class="py-20 border-t border-[var(--border-subtle)]">
+      <div class="max-w-[1200px] mx-auto px-4 sm:px-6">
+        <div class="max-w-2xl mb-6">
+          <div class="text-xs font-mono uppercase tracking-wider text-[var(--accent)] mb-2">
+            {CONTENT.archKicker}
+          </div>
+          <h2 class="text-3xl sm:text-4xl font-bold tracking-tight text-[var(--text-primary)]">
+            {CONTENT.archTitle}
+          </h2>
+        </div>
+
+        <SystemArchitectureDiagram client:visible locale={locale} />
+      </div>
+    </section>
+
+    <section class="py-20 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/30">
+      <div class="max-w-[1200px] mx-auto px-4 sm:px-6">
+        <div class="max-w-2xl mb-10">
+          <div class="text-xs font-mono uppercase tracking-wider text-emerald-400 mb-2">
+            {CONTENT.teamKicker}
+          </div>
+          <h2 class="text-3xl sm:text-4xl font-bold tracking-tight text-[var(--text-primary)]">
+            {CONTENT.teamTitle}
+          </h2>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-12">
+          {
+            TEAM.map((member) => (
+              <a
+                href={member.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="surface-card rounded-2xl p-5 hover:-translate-y-0.5 block"
+              >
+                <div class="font-semibold text-[var(--text-primary)]">{member.name}</div>
+                <div class="text-xs font-mono text-[var(--accent)] mt-0.5">{member.handle}</div>
+                <div class="text-xs text-[var(--text-secondary)] mt-2">{member.role}</div>
+              </a>
+            ))
+          }
+        </div>
+
+        <div class="rounded-3xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-6 sm:p-8 flex flex-col lg:flex-row items-center justify-between gap-8">
+          <div class="max-w-md space-y-3">
+            <h3 class="text-xl font-bold text-[var(--text-primary)]">
+              {locale === 'en' ? 'Support Mirage' : locale === 'zh-tw' ? '支持 Mirage 持續開發' : '支持 Mirage 持续开发'}
+            </h3>
+            <p class="text-sm text-[var(--text-secondary)] leading-relaxed">
+              {CONTENT.supportDesc}
+            </p>
+            <div class="flex flex-wrap gap-3 pt-2 text-xs font-mono">
+              <a
+                href="https://www.ifdian.net/a/laobamac"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="px-3.5 py-2 rounded-xl bg-[var(--accent-soft)] text-[var(--accent)] font-semibold hover:brightness-110 transition"
+              >
+                ifdian.net/a/laobamac ↗
+              </a>
+              <span class="px-3.5 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]">
+                QQ: 2160040437
+              </span>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-3 gap-4 shrink-0">
+            {[
+              { src: '/images/support/afdian.jpg', label: locale === 'en' ? 'Afdian' : locale === 'zh-tw' ? '愛發電' : '爱发电' },
+              { src: '/images/support/wechat-pay.png', label: locale === 'en' ? 'WeChat' : locale === 'zh-tw' ? '微信支付' : '微信支付' },
+              { src: '/images/support/alipay.jpg', label: locale === 'en' ? 'Alipay' : locale === 'zh-tw' ? '支付寶' : '支付宝' },
+            ].map((qr) => (
+              <div class="text-center">
+                <img
+                  src={qr.src}
+                  alt={qr.label}
+                  width="112"
+                  height="112"
+                  loading="lazy"
+                  class="w-24 h-24 sm:w-28 sm:h-28 rounded-xl object-cover border border-[var(--border-subtle)] bg-white p-1"
+                />
+                <div class="text-[11px] text-[var(--text-muted)] mt-1.5">{qr.label}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <Footer locale={locale} />
+</BaseLayout>

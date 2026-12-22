@@ -1,15 +1,7 @@
-# Build output
 dist/
-
-# Astro generated types & cache
 .astro/
-
-# Dependencies
 node_modules/
-
-# Local env
-.env
-.env.production
-
-# macOS
+remotion/node_modules/
+remotion/out/
 .DS_Store
+*.log

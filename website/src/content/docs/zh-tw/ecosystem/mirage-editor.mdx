@@ -1,0 +1,55 @@
+---
+title: Mirage Editor 配套編輯器
+description: 深度適配 macOS 的獨立桌布編輯器（StandaloneEditor）：按需分發、正版票據校驗、Apple Silicon ARM64 Wine + FEX + D3D11MetalInterop 直出 Metal 共享紋理。
+section: ecosystem
+order: 12
+badge: ARM64
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import MotionShowcase from '../../../../components/mdx/MotionShowcase';
+
+**Mirage Editor（`StandaloneEditor`）** 是專為 macOS 深度適配的配套桌布編輯器，支援開啟、創作與儲存場景、網頁與影片桌布專案，提供圖層、材質、著色器、粒子編輯與即時 GPU 預覽。
+
+<MotionShowcase
+  client:visible
+  src="/media/motion/editor-metal-interop.mp4"
+  poster="/media/motion/editor-metal-interop.jpg"
+  caption="Mirage Editor 在 Apple Silicon 上透過 ARM64 Wine + FEX + DXVK + MoltenVK + D3D11MetalInterop 直出 Metal 共享紋理"
+/>
+
+<Callout type="important" title="正版授權與閉源授權聲明">
+1. **Mirage Editor 為閉源專有軟體**，獨立於 Mirage Wallpaper 主專案的 GPL-3.0 開源授權管理。
+2. 首次安裝與啟動編輯器必須登入**擁有 Steam 版 Wallpaper Engine 永久自有授權**的帳號；Mirage Editor 為非官方適配專案，與 Wallpaper Engine Team、Skutta Software GmbH 或 Valve 無隸屬關係。
+</Callout>
+
+## 按需獨立分發機制
+
+為確保主程式 `Mirage.app` 體積小於 **110 MB**，一般發行包僅攜帶小型簽章清單：
+
+1. 點擊 Mirage 主視窗左下角「編輯器」，複用內建 Steam 服務登入工作階段並核驗永久自有授權。
+2. `EditorContentService` 與 `EditorDownloadQueue` 以最多 **16 個並行分塊** 自 Steam 下載鎖定快照（`431961 / 3687007859740550172`），並依當前晶片架構下載經 Apple 簽章公證的運行元件包。
+3. 全部檔案通過 SHA-256 校驗後，透過一次性票據（`--launch-ticket`）啟動編輯器；Steam 憑證絕不傳入 Wine 或編輯器網頁。
+
+## 雙架構原生管線
+
+| 維度 | Apple Silicon (`arm64`) | Intel (`x86_64`) |
+| :--- | :--- | :--- |
+| **執行路線** | 原生 **ARM64 Wine + FEX**（無 Rosetta），macOS 側組件全原生 ARM64 | 獨立簽章公證的原生 **Wine 11.18 (`x86_64`)** |
+| **圖形與合成** | **DXVK + MoltenVK + `D3D11MetalInterop`** 跨行程共享 Metal 紋理與 `NativeCompositor` 異步呈現 | **DXVK 1.10.3 + MoltenVK** 轉換 Direct3D 至 Metal 共享紋理 |
+| **綁定編輯器版本** | Wallpaper Engine 編輯器 **2.8.42** | Wallpaper Engine 編輯器 **2.8.42** |
+| **最低系統需求** | 目前高地址 Wine 變體最低需求 **macOS 26.5** | 支援 Metal 的 Intel macOS |
+
+## 預覽優化、音訊與指令列
+
+- **`ShaderOptimizer`**：自動識別可證明唯讀的雙聲道 64 項頻譜陣列，直接讀取常數緩衝並保留邊界檢查。
+- **Core Audio Taps**：使用 macOS 14.2+ 原生 Core Audio Taps 私有擷取系統音訊，不生成錄音檔亦不更動系統預設音訊裝置。
+- 資料目錄位於 `~/Library/Application Support/Mirage/Editor/`（`active/`、`downloads/`、`runtime-downloads/`、`runtime-cache/`、`Projects/`、`UserData/`）。
+
+```bash
+# 重啟獨立編輯器並開啟指定專案
+python3 StandaloneEditor/tools/run_standalone.py --project '/完整路徑/project.json'
+
+# 停止獨立編輯器及其輔助行程（請先儲存專案）
+python3 StandaloneEditor/tools/run_standalone.py --stop
+```

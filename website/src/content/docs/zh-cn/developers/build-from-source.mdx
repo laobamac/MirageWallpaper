@@ -1,0 +1,73 @@
+---
+title: 从源码构建与仓库结构
+description: 完整的前置依赖清单、自定义纯解码器 FFmpeg 8.1.2 构建、build_all.sh 编排参数与仓库目录说明。
+section: developers
+order: 14
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import BuildPipelineDiagram from '../../../../components/diagrams/BuildPipelineDiagram';
+
+Mirage 主项目完全开源（GPL-3.0），提供了统一的一键构建脚本体系，可在 Apple Silicon 或 Intel Mac 上完成从定制 FFmpeg 到完整 `Mirage.app` 的本地编译打包。
+
+<BuildPipelineDiagram client:visible locale="zh-cn" />
+
+## 仓库目录结构
+
+| 目录 | 说明 |
+| :--- | :--- |
+| `Mirage/` | macOS 主程序（SwiftUI）、`MirageScreenSaver`、`MirageWallpaperExtension`、`Mirage Login Item` 与移动转换器 |
+| `SceneRenderer/` | C++20 Modules 场景渲染引擎（Vulkan / MoltenVK / MetalFX / QuickJS / Core Audio）及烘焙、屏保、预览工具 |
+| `VideoRenderer/` | C++20 / ObjC++ 视频渲染引擎（AVFoundation / VideoToolbox / FFmpeg 8.1.2）及烘焙、预览工具 |
+| `WebRenderer/` | 零外部依赖原生 `WKWebView` 网页渲染引擎、vDSP 音频频谱与 Live2D 兼容层 |
+| `StandaloneEditor/` | 配套壁纸编辑器（`Mirage Editor.app`）专有适配源码、Metal 纹理互操作层、原生桥接与打包工具 |
+| `SteamService/` | 基于 `.NET 10` 与 `SteamKit2` 的独立 Steam 登录、创意工坊下载与编辑器所有权校验服务 |
+| `scripts/` | 顶层一键构建脚本 `build_all.sh` 与纯解码器 FFmpeg 构建脚本 `build_ffmpeg.sh` |
+| `website/` | Mirage 官方网站与多语言文档源码（Astro + Tailwind CSS v4 + Remotion） |
+
+## 前置构建依赖
+
+在开始编译前，请确保宿主机已满足以下准确版本要求：
+
+- **Xcode**：需包含 **macOS 26 SDK**（用于链接当前系统 UI 与壁纸扩展 API）。
+- **CMake ≥ 4.3.1**：`SceneRenderer` 使用 C++20 Modules + Clang 22，**CMake 4.3.0 及以下版本不被支持**。
+- **.NET 10 SDK**：用于构建自包含单文件 `MirageSteamService`。
+- **Homebrew 工具链与依赖库**：
+
+```bash
+brew install cmake ninja pkg-config llvm@22 vulkan-loader vulkan-headers \
+  glslang glfw freetype fontconfig lz4 ffmpeg dav1d nasm
+```
+
+## 一键完整构建流程
+
+```bash
+# 1. 克隆仓库
+git clone https://github.com/laobamac/MirageWallpaper.git
+cd MirageWallpaper
+
+# 2. 构建定制纯解码器 FFmpeg 8.1.2（启用 VideoToolbox 与 libdav1d）
+./scripts/build_ffmpeg.sh
+
+# 3. 依次构建三大渲染器、SteamService 与 Mirage.app（默认 Release）
+LLVM_FORMULA=llvm@22 ./scripts/build_all.sh
+```
+
+构建完成后，完整应用包位于 `Mirage/dist/Mirage.app`。
+
+## 常用构建目标与环境变量
+
+| 命令 / 环境变量 | 作用说明 |
+| :--- | :--- |
+| `./scripts/build_all.sh debug` | 构建 Debug 调试版本 |
+| `./scripts/build_all.sh renderers` | 仅编译 `SceneRenderer` / `WebRenderer` / `VideoRenderer` |
+| `./scripts/build_all.sh scene \| web \| video` | 单独编译指定渲染器 |
+| `./scripts/build_all.sh app` | 仅编译打包 `Mirage.app`（假定三大渲染器已就绪） |
+| `./scripts/build_all.sh clean` | 清理所有子项目构建目录与产物 |
+| `JOBS=N` | 指定并行编译线程数（默认使用宿主机全部逻辑核心） |
+| `MIRAGE_ARCH=arm64\|x86_64` | 指定目标架构（默认为当前宿主机架构） |
+| `MIRAGE_STEAM_WEB_API_KEY=<32位HEX>` | 可选，内置 Steam Web API Key（不提供亦可正常构建，稍后在应用设置中填写） |
+
+<Callout type="note" title="关于 StandaloneEditor 内部构建">
+`StandaloneEditor` 的私有界面补丁清单与原版 Wallpaper Engine 运行文件不包含在 Git 仓库中；常规开发 Mirage 主程序无需编译编辑器组件。已授权维护人员构建 ARM64 原生运行组件包时，请参考仓库内 `StandaloneEditor/README.md` 中的 `build_native_arm64.py` 与 `package_support.py` 流程。
+</Callout>

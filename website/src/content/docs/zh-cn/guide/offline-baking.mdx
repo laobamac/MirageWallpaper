@@ -1,0 +1,51 @@
+---
+title: 4K 离线烘焙引擎
+description: 通过 SceneBaker、WebBaker 与 VideoBaker 将任意动态壁纸确定性烘焙为最高 4K 60fps 的轻量视频壁纸。
+section: guide
+order: 6
+badge: 4K
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import MotionShowcase from '../../../../components/mdx/MotionShowcase';
+
+部分重型 3D 场景或复杂特效网页壁纸实时渲染开销较高。Mirage 内置了三大离线烘焙工具（`SceneBaker`、`WebBaker`、`VideoBaker`），由 `WallpaperBakeService` 统一调度队列，可将任意场景、网页或视频壁纸离线渲染并编码为高画质、超低功耗的本地视频壁纸。
+
+<MotionShowcase
+  client:visible
+  src="/media/motion/offline-baker-flow.mp4"
+  poster="/media/motion/offline-baker-flow.jpg"
+  caption="SceneBaker 按固定随机种子与预热窗口离线逐帧烘焙 4K 60fps 视频壁纸"
+  creditTitle="麻匪 NIXEU 黄泉"
+  creditAuthor="Hope麻匪 · NIXEU"
+/>
+
+## 烘焙参数规范
+
+所有烘焙参数均在任务入队前进行严格校验，确保硬件编码器稳定输出：
+
+| 参数 | 支持范围 / 选项 | 说明 |
+| :--- | :--- | :--- |
+| **输出分辨率** | `128 × 128` 至 `4096 × 4096`（偶数） | 最高支持原生 4K UHD（`3840 × 2160`）与超宽屏比例 |
+| **输出帧率** | `24` / `30` / `60` FPS | 匹配不同显示器刷新率与功耗目标 |
+| **录制时长** | `1` – `600` 秒 | 默认 `30` 秒，便于截取自然循环片段 |
+| **预热时长（Warmup）** | `0` – `10` 秒 | 跳过开场粒子生成或过渡动画，确保第一帧即进入稳定画面 |
+| **画质档位** | 标准 / 高画质（High Quality） | 按像素帧率动态计算码率（`2 Mbps` – `80 Mbps` 封顶），并实时预估磁盘占用 |
+| **音轨选项** | 关闭 / 包含音频（192 kbps） | 可选将原壁纸音频一并混入导出视频 |
+| **随机种子（Seed）** | 确定性 `UInt32` 种子 | 保证场景物理与粒子系统在相同配置下产出可复现的烘焙结果 |
+
+## 三大烘焙器分工
+
+- **`SceneBaker`**：基于离屏 Vulkan / MoltenVK 上下文逐帧确定性步进，不受屏幕刷新率与窗口遮挡影响，支持批量排队执行。
+- **`VideoBaker`**：对非标准封装或高负载源视频进行裁切、调色、变速与硬件编码重封装，便于快速循环播放。
+- **`WebBaker`**：通过原生 `WKWebView` 捕获动态网页帧序列并硬件编码输出。
+
+<Callout type="warning" title="网页壁纸烘焙与 HDR 说明">
+1. 使用 **WebBaker** 烘焙网页壁纸需要授予 Mirage macOS「屏幕录制」权限；授权后请重启 Mirage 使权限生效。
+2. 当前离线烘焙输出仅支持 **SDR** 色彩空间，不支持直接烘焙 HDR 视频源。
+</Callout>
+
+## 任务队列与安全中断
+
+- 烘焙队列在独立高优先级串行队列（`cn.laobamac.Mirage.baking`）中执行，实时汇报帧进度与剩余时间。
+- 取消任务时通过 `WallpaperBakeCancellation` 优雅终止子进程并清理未完成的临时文件；若烘焙期间磁盘空间不足或源文件发生变动，引擎将自动中止并给出精确错误提示。

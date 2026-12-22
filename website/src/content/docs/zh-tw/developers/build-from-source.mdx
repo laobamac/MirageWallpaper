@@ -1,0 +1,64 @@
+---
+title: 從原始碼建置與架構
+description: 完整前置相依清單、客製純解碼器 FFmpeg 8.1.2 建置、build_all.sh 編排參數與專案目錄說明。
+section: developers
+order: 14
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import BuildPipelineDiagram from '../../../../components/diagrams/BuildPipelineDiagram';
+
+Mirage 主專案以 GPL-3.0 完全開源，提供統一的一鍵建置腳本體系，可在 Apple Silicon 或 Intel Mac 上完成從客製 FFmpeg 到完整 `Mirage.app` 的本機編譯封裝。
+
+<BuildPipelineDiagram client:visible locale="zh-tw" />
+
+## 專案目錄結構
+
+| 目錄 | 說明 |
+| :--- | :--- |
+| `Mirage/` | macOS 主程式（SwiftUI）、`MirageScreenSaver`、`MirageWallpaperExtension`、`Mirage Login Item` 與行動轉換器 |
+| `SceneRenderer/` | C++20 Modules 場景渲染引擎（Vulkan / MoltenVK / MetalFX / QuickJS / Core Audio）及烘焙、螢幕保護、預覽工具 |
+| `VideoRenderer/` | C++20 / ObjC++ 影片渲染引擎（AVFoundation / VideoToolbox / FFmpeg 8.1.2）及烘焙、預覽工具 |
+| `WebRenderer/` | 零外部相依原生 `WKWebView` 網頁渲染引擎、vDSP 頻譜與 Live2D 相容層 |
+| `StandaloneEditor/` | 配套編輯器（`Mirage Editor.app`）專有適配原始碼、Metal 紋理互操作層與封裝工具 |
+| `SteamService/` | 基於 `.NET 10` 與 `SteamKit2` 的獨立 Steam 登入、工作坊下載與編輯器授權校驗服務 |
+| `scripts/` | 頂層一鍵建置腳本 `build_all.sh` 與純解碼器 FFmpeg 建置腳本 `build_ffmpeg.sh` |
+| `website/` | Mirage 官方網站與多語言文件原始碼（Astro + Tailwind CSS v4 + Remotion） |
+
+## 前置相依
+
+- **Xcode**（須含 **macOS 26 SDK**）
+- **CMake ≥ 4.3.1**（`SceneRenderer` 使用 C++20 Modules + Clang 22，CMake 4.3.0 以下不受支援）
+- **.NET 10 SDK**
+- **Homebrew 工具鏈與函式庫**：
+
+```bash
+brew install cmake ninja pkg-config llvm@22 vulkan-loader vulkan-headers \
+  glslang glfw freetype fontconfig lz4 ffmpeg dav1d nasm
+```
+
+## 一鍵完整建置
+
+```bash
+git clone https://github.com/laobamac/MirageWallpaper.git
+cd MirageWallpaper
+
+./scripts/build_ffmpeg.sh
+LLVM_FORMULA=llvm@22 ./scripts/build_all.sh
+```
+
+完整應用程式包產出於 `Mirage/dist/Mirage.app`。
+
+| 指令 / 環境變數 | 說明 |
+| :--- | :--- |
+| `./scripts/build_all.sh debug` | 建置 Debug 版本 |
+| `./scripts/build_all.sh renderers` | 僅編譯三大渲染器 |
+| `./scripts/build_all.sh scene \| web \| video` | 單獨編譯指定渲染器 |
+| `./scripts/build_all.sh app` | 僅封裝 `Mirage.app` |
+| `./scripts/build_all.sh clean` | 清理全部建置產物 |
+| `JOBS=N` / `MIRAGE_ARCH=arm64\|x86_64` | 指定並行執行緒與目標架構 |
+| `MIRAGE_STEAM_WEB_API_KEY=<32位HEX>` | 選用，內建 Steam Web API Key |
+
+<Callout type="note" title="StandaloneEditor 內部建置">
+私有介面補丁清單與原版 Wallpaper Engine 執行檔不包含於 Git 倉庫中；一般 Mirage 開發無需建置編輯器元件。
+</Callout>

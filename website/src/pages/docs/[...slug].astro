@@ -1,0 +1,35 @@
+---
+//
+//  [...slug].astro
+//  Mirage Website
+//
+//  Created on 2026/12/22.
+//  Copyright © 2026 王孝慈. All rights reserved.
+//
+
+import { render } from 'astro:content';
+import DocsLayout from '../../layouts/DocsLayout.astro';
+import { getLocaleDocs } from '../../lib/docs';
+
+export async function getStaticPaths() {
+  const docs = await getLocaleDocs('zh-cn');
+  return docs.map(({ slug, entry }) => ({
+    params: { slug },
+    props: { entry, slug },
+  }));
+}
+
+const { entry, slug } = Astro.props;
+const { Content, headings } = await render(entry);
+---
+
+<DocsLayout
+  title={entry.data.title}
+  description={entry.data.description}
+  locale="zh-cn"
+  slug={slug}
+  headings={headings}
+  badge={entry.data.badge}
+>
+  <Content />
+</DocsLayout>

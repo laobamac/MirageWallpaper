@@ -1,0 +1,58 @@
+---
+title: 壁纸库与内置创意工坊
+description: 通过基于 .NET 10 + SteamKit2 的内置 Steam 服务探索发现流、搜索订阅、分块断点下载并管理本地壁纸库。
+section: guide
+order: 3
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import WallpaperCard from '../../../../components/mdx/WallpaperCard.astro';
+
+Mirage 主窗口围绕四个核心视图组织你的壁纸工作流：**已安装（Installed）**、**发现（Discover）**、**创意工坊（Workshop）** 与 **已订阅（Subscribed）**。
+
+## 内置 Steam 服务架构（`MirageSteamService`）
+
+Mirage 随应用内嵌基于 **.NET 10 + SteamKit2** 构建的自包含单文件服务进程 `MirageSteamService`，通过标准 JSON IPC 与主程序通信：
+
+- **独立鉴权与会话隔离**：支持标准 Steam 账号登录与 Steam Guard 验证；Steam 凭据仅由该服务管理，绝不泄露给外部渲染进程或编辑器网页环境。
+- **节点轮询与分块断点下载**：支持多 CDN 节点自动选择与并发分块传输，网络波动或取消任务后再次继续仅拉取缺失分块。
+- **API 端点切换**：在「设置」中支持官方 Steam Web API 端点与镜像端点切换，并可按需填写个人 32 位 HEX Steam Web API Key。
+
+## 真实创意工坊壁纸示例
+
+以下为 Mirage 实际运行的真实 Steam 创意工坊壁纸（均标注原作者）：
+
+<div class="grid grid-cols-1 sm:grid-cols-2 gap-4 my-6">
+  <WallpaperCard
+    title="麻匪 NIXEU 黄泉"
+    author="Hope麻匪 · NIXEU"
+    engine="Scene"
+    mediaSrc="/media/wallpapers/mafei-huangquan.mp4"
+    posterSrc="/media/wallpapers/mafei-huangquan.jpg"
+    isVideo={true}
+    baked={true}
+    workshopId="3396722575"
+  />
+  <WallpaperCard
+    title="太卜司夏日派对"
+    author="夜来枫羽生"
+    engine="Video"
+    mediaSrc="/media/wallpapers/taibusi-video.mp4"
+    posterSrc="/media/wallpapers/taibusi-video.jpg"
+    isVideo={true}
+    workshopId="3782096586"
+  />
+</div>
+
+## 本地目录挂载与导入管理
+
+除内置工坊下载外，Mirage 同样原生支持本地目录工作流：
+
+1. **内置工坊存储位置**：默认存放在 `~/Library/Application Support/Mirage/Workshop/content/431960/`。
+2. **自定义外部目录**：可在设置中添加任意本地 `431960` 目录或个人壁纸文件夹，Mirage 会自动增量索引并缓存体积信息。
+3. **动态预览播放策略**：可在「性能设置」中将壁纸库网格的动态预览设为 **悬停播放（Hover）** 或 **可见即播（Visible）**，在流畅浏览与低能耗间自由权衡。
+4. **收藏与筛选**：支持按壁纸类型（Scene / Video / Web）、分辨率、标签、内容分级与收藏状态快速检索。
+
+<Callout type="important" title="正版授权与社区条款">
+访问 Steam 创意工坊下载内容需遵守 Steam 订户协议及 Wallpaper Engine 工坊附加条款；使用 Mirage Editor 拉取原版编辑器文件需登录拥有 Wallpaper Engine 永久自有许可证的 Steam 账号。
+</Callout>

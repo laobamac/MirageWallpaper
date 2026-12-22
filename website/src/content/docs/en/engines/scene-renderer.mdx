@@ -1,0 +1,78 @@
+---
+title: SceneRenderer Engine
+description: Native C++20 Modules scene engine powered by Vulkan, MoltenVK, MetalFX, QuickJS, glslang, SPIRV-Reflect, Eigen, and VMA.
+section: engines
+order: 9
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import MotionShowcase from '../../../../components/mdx/MotionShowcase';
+import ScenePipelineDiagram from '../../../../components/diagrams/ScenePipelineDiagram';
+import WallpaperCard from '../../../../components/mdx/WallpaperCard.astro';
+
+`SceneRenderer` is Mirage's flagship graphics engine, written in modern **C++20 Modules** to execute rich interactive 2D/3D scene wallpapers directly on Apple Metal hardware with minimal overhead.
+
+<ScenePipelineDiagram client:visible locale="en" />
+
+## Technical Stack
+
+| Subsystem | Technology | Role |
+| :--- | :--- | :--- |
+| **Graphics Translation** | **Vulkan + MoltenVK** | Standard Vulkan render pipeline mapped cleanly onto Apple Metal |
+| **Upscaling & AA** | **MetalFX + MSAA (×2/×4/×8)** | Pairs 50% / 75% / native render scaling with spatial MetalFX upscaling |
+| **Shader Pipeline** | **glslang + SPIRV-Reflect** | Compiles scene GLSL shaders to SPIR-V and reflects uniforms/samplers dynamically |
+| **Scripting** | **QuickJS** | Lightweight embedded JS runtime powering clocks, parallax, physics, and reactive rules |
+| **Math & Memory** | **Eigen + VMA** | Fast linear algebra and VulkanMemoryAllocator GPU memory pooling |
+| **Audio Reactivity** | **Core Audio (`wavsen`)** | Captures native system audio to drive real-time scene spectrum and beat animations |
+
+## Quality & Performance Tuning
+
+- **Target FPS (`10–120 FPS`)**: Dial anywhere from ultra-low-power `15/30 FPS` up to ProMotion `120 FPS`.
+- **Post-Processing (`Disabled` / `Enabled` / `Ultra`)**: High-dynamic-range bloom scenes (such as Hope麻匪's *NIXEU Acheron*) require **Ultra** post-processing to render full specular halos.
+- **MetalFX Upscaling**: Strongly recommended on Apple Silicon alongside **75% render scale** for crisp Retina output at lower wattage.
+- **Texture Resolution**: `High Quality`, `High Performance`, or `Automatic`.
+
+## Standalone Binaries
+
+`SceneRenderer` produces four specialized native executables sharing the same core:
+
+- `SceneWallpaper` — desktop live wallpaper process.
+- `SceneScreenSaver` — standalone screen saver renderer.
+- `SceneBaker` — offline deterministic 4K 60fps video baker.
+- `SceneViewer` — standalone windowed preview & debugging tool.
+
+<div class="grid grid-cols-1 sm:grid-cols-2 gap-4 my-6">
+  <WallpaperCard
+    title="麻匪 Astra GamingGear 明月"
+    author="Hope麻匪"
+    engine="Scene"
+    mediaSrc="/media/wallpapers/mafei-mingyue.mp4"
+    posterSrc="/media/wallpapers/mafei-mingyue.jpg"
+    isVideo={true}
+    baked={true}
+    workshopId="3842750517"
+  />
+  <WallpaperCard
+    title="wlop [sky2]"
+    author="WLOP"
+    engine="Scene"
+    mediaSrc="/media/wallpapers/wlop-sky2.mp4"
+    posterSrc="/media/wallpapers/wlop-sky2.jpg"
+    isVideo={true}
+    baked={true}
+    workshopId="2900431360"
+  />
+</div>
+
+<MotionShowcase
+  client:visible
+  src="/media/motion/render-engines.mp4"
+  poster="/media/motion/render-engines.jpg"
+  caption="Parallel isolated execution across SceneRenderer, VideoRenderer, and WebRenderer"
+  creditTitle="麻匪 NIXEU 黄泉 · 太卜司夏日派对 · NIKKE 梦境湖"
+  creditAuthor="Hope麻匪 · 夜来枫羽生 · kfimo"
+/>
+
+<Callout type="note" title="C++20 Modules Toolchain">
+Building `SceneRenderer` from source strictly requires **CMake ≥ 4.3.1** and Homebrew **`llvm@22` (Clang 22)**. See [Build from Source](/en/docs/developers/build-from-source).
+</Callout>

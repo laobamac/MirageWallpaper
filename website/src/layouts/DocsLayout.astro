@@ -1,0 +1,308 @@
+---
+//
+//  DocsLayout.astro
+//  Mirage Website
+//
+//  Created on 2026/12/22.
+//  Copyright © 2026 王孝慈. All rights reserved.
+//
+
+import type { MarkdownHeading } from 'astro';
+import Footer from '../components/Footer.astro';
+import Navbar from '../components/Navbar.astro';
+import { localePath, type Locale } from '../i18n/config';
+import { DOC_SECTIONS, FLAT_DOC_ITEMS } from '../i18n/navigation';
+import { SITE_STRINGS } from '../i18n/translations';
+import BaseLayout from './BaseLayout.astro';
+
+interface Props {
+  title: string;
+  description: string;
+  locale: Locale;
+  slug: string;
+  headings: MarkdownHeading[];
+  badge?: string;
+}
+
+const { title, description, locale, slug, headings, badge } = Astro.props;
+const strings = SITE_STRINGS[locale];
+const tocHeadings = headings.filter((h) => h.depth === 2 || h.depth === 3);
+
+const currentIdx = FLAT_DOC_ITEMS.findIndex((item) => item.slug === slug);
+const prevItem = currentIdx > 0 ? FLAT_DOC_ITEMS[currentIdx - 1] : null;
+const nextItem =
+  currentIdx >= 0 && currentIdx < FLAT_DOC_ITEMS.length - 1
+    ? FLAT_DOC_ITEMS[currentIdx + 1]
+    : null;
+
+const currentSection = DOC_SECTIONS.find((sec) =>
+  sec.items.some((item) => item.slug === slug),
+);
+---
+
+<BaseLayout
+  title={`${title} · Mirage Docs`}
+  description={description}
+  locale={locale}
+  isDocs={true}
+>
+  <Navbar locale={locale} />
+
+  <div class="lg:hidden sticky top-16 z-40 optical-glass border-x-0 border-t-0 px-4 py-2.5 flex items-center justify-between">
+    <button
+      type="button"
+      id="mobile-sidebar-open"
+      class="inline-flex items-center gap-2 text-xs font-medium text-[var(--text-primary)] cursor-pointer"
+    >
+      <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M4 6h16M4 12h16M4 18h10" />
+      </svg>
+      <span>{strings.docs.menu}</span>
+    </button>
+    {
+      currentSection && (
+        <span class="text-xs text-[var(--text-muted)] truncate max-w-[60%]">
+          {currentSection.titles[locale]} / {title}
+        </span>
+      )
+    }
+  </div>
+
+  <div
+    id="mobile-sidebar-drawer"
+    class="fixed inset-0 z-[90] hidden lg:hidden bg-black/60 backdrop-blur-sm"
+  >
+    <div class="w-72 max-w-[82vw] h-full bg-[var(--bg-surface-strong)] border-r border-[var(--border-subtle)] p-5 overflow-y-auto">
+      <div class="flex items-center justify-between mb-6">
+        <span class="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+          {strings.docs.allDocs}
+        </span>
+        <button
+          type="button"
+          id="mobile-sidebar-close"
+          class="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+        >
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M18 6 6 18M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+      <nav class="space-y-6">
+        {
+          DOC_SECTIONS.map((section) => (
+            <div>
+              <div class="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-2 px-2">
+                {section.titles[locale]}
+              </div>
+              <ul class="space-y-1">
+                {section.items.map((item) => {
+                  const active = item.slug === slug;
+                  return (
+                    <li>
+                      <a
+                        href={localePath(locale, `/docs/${item.slug}`)}
+                        class:list={[
+                          'flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[13.5px] transition',
+                          active
+                            ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
+                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]',
+                        ]}
+                      >
+                        <span>{item.titles[locale]}</span>
+                        {item.badge && (
+                          <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--text-muted)]">
+                            {item.badge}
+                          </span>
+                        )}
+                      </a>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))
+        }
+      </nav>
+    </div>
+  </div>
+
+  <div class="max-w-[1380px] w-full mx-auto px-4 sm:px-6 flex-1 grid grid-cols-1 lg:grid-cols-[256px_minmax(0,1fr)] xl:grid-cols-[256px_minmax(0,1fr)_224px] gap-10">
+    <aside class="hidden lg:block py-9 sticky top-16 h-[calc(100vh-4rem)] overflow-y-auto pr-3 border-r border-[var(--border-subtle)]">
+      <nav class="space-y-6">
+        {
+          DOC_SECTIONS.map((section) => (
+            <div>
+              <div class="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-2 px-2.5">
+                {section.titles[locale]}
+              </div>
+              <ul class="space-y-0.5">
+                {section.items.map((item) => {
+                  const active = item.slug === slug;
+                  return (
+                    <li>
+                      <a
+                        href={localePath(locale, `/docs/${item.slug}`)}
+                        class:list={[
+                          'flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[13.5px] transition-all',
+                          active
+                            ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold shadow-xs'
+                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]/65',
+                        ]}
+                      >
+                        <span class="truncate">{item.titles[locale]}</span>
+                        {item.badge && (
+                          <span class="shrink-0 text-[10px] font-mono px-1.5 py-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-muted)]">
+                            {item.badge}
+                          </span>
+                        )}
+                      </a>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))
+        }
+      </nav>
+    </aside>
+
+    <main class="py-9 min-w-0" data-pagefind-body>
+      <div class="max-w-[74ch]">
+        <div class="flex items-center gap-2 text-xs font-medium text-[var(--accent)] mb-3">
+          <span>{currentSection?.titles[locale]}</span>
+          {
+            badge && (
+              <span class="px-2 py-0.5 rounded-full font-mono text-[10px] bg-[var(--accent-soft)] border border-[var(--border-subtle)]">
+                {badge}
+              </span>
+            )
+          }
+        </div>
+
+        <h1 class="text-3xl sm:text-4xl font-bold tracking-tight text-[var(--text-primary)] mb-3">
+          {title}
+        </h1>
+        <p class="text-base text-[var(--text-secondary)] leading-relaxed mb-8 pb-7 border-b border-[var(--border-subtle)]">
+          {description}
+        </p>
+
+        <article class="doc-prose">
+          <slot />
+        </article>
+
+        <div class="mt-14 pt-8 border-t border-[var(--border-subtle)] grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {
+            prevItem ? (
+              <a
+                href={localePath(locale, `/docs/${prevItem.slug}`)}
+                class="group surface-card rounded-2xl p-4 flex flex-col gap-1"
+              >
+                <span class="text-xs text-[var(--text-muted)]">← {strings.docs.previous}</span>
+                <span class="text-sm font-semibold text-[var(--text-primary)] group-hover:text-[var(--accent)] transition">
+                  {prevItem.titles[locale]}
+                </span>
+              </a>
+            ) : (
+              <div />
+            )
+          }
+
+          {
+            nextItem && (
+              <a
+                href={localePath(locale, `/docs/${nextItem.slug}`)}
+                class="group surface-card rounded-2xl p-4 flex flex-col items-end gap-1 text-right"
+              >
+                <span class="text-xs text-[var(--text-muted)]">{strings.docs.next} →</span>
+                <span class="text-sm font-semibold text-[var(--text-primary)] group-hover:text-[var(--accent)] transition">
+                  {nextItem.titles[locale]}
+                </span>
+              </a>
+            )
+          }
+        </div>
+
+        <div class="mt-6 flex items-center justify-end">
+          <a
+            href="https://github.com/laobamac/MirageWallpaper/issues/new/choose"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="text-xs text-[var(--text-muted)] hover:text-[var(--accent)] transition"
+          >
+            {strings.docs.editOnGithub} ↗
+          </a>
+        </div>
+      </div>
+    </main>
+
+    <aside class="hidden xl:block py-9 sticky top-16 h-[calc(100vh-4rem)] overflow-y-auto">
+      {
+        tocHeadings.length > 0 && (
+          <div>
+            <div class="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-3">
+              {strings.docs.onThisPage}
+            </div>
+            <ul class="space-y-1.5 border-l border-[var(--border-subtle)] text-[12.5px]" id="doc-toc">
+              {tocHeadings.map((heading) => (
+                <li>
+                  <a
+                    href={`#${heading.slug}`}
+                    data-toc-link={heading.slug}
+                    class:list={[
+                      'block py-0.5 -ml-px border-l-2 border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition',
+                      heading.depth === 3 ? 'pl-6 text-[12px]' : 'pl-3.5',
+                    ]}
+                  >
+                    {heading.text}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )
+      }
+    </aside>
+  </div>
+
+  <Footer locale={locale} />
+</BaseLayout>
+
+<script is:inline>
+  document.addEventListener('astro:page-load', () => {
+    const openBtn = document.getElementById('mobile-sidebar-open');
+    const closeBtn = document.getElementById('mobile-sidebar-close');
+    const drawer = document.getElementById('mobile-sidebar-drawer');
+    if (openBtn && drawer && !openBtn.dataset.bound) {
+      openBtn.dataset.bound = '1';
+      openBtn.addEventListener('click', () => drawer.classList.remove('hidden'));
+      closeBtn?.addEventListener('click', () => drawer.classList.add('hidden'));
+      drawer.addEventListener('click', (e) => {
+        if (e.target === drawer) drawer.classList.add('hidden');
+      });
+    }
+
+    const tocLinks = Array.from(document.querySelectorAll('[data-toc-link]'));
+    if (!tocLinks.length) return;
+    const headings = tocLinks
+      .map((a) => document.getElementById(a.getAttribute('data-toc-link') || ''))
+      .filter(Boolean);
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            tocLinks.forEach((link) => {
+              const active = link.getAttribute('data-toc-link') === entry.target.id;
+              link.classList.toggle('border-[var(--accent)]', active);
+              link.classList.toggle('text-[var(--accent)]', active);
+              link.classList.toggle('font-medium', active);
+            });
+          }
+        }
+      },
+      { rootMargin: '-80px 0px -70% 0px', threshold: 0.1 },
+    );
+
+    headings.forEach((h) => observer.observe(h));
+  });
+</script>

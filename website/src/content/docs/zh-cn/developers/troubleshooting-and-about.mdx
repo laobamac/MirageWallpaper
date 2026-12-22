@@ -1,0 +1,62 @@
+---
+title: 故障排查、团队与开源协议
+description: 常见权限、渲染、锁屏与编辑器问题排查指引，以及 Mirage 核心团队、开源致谢、社区支持与双许可说明。
+section: developers
+order: 15
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+
+## 常见问题排查
+
+### 1. 音频频谱不响应（场景 / 网页 / 编辑器）
+- 确认系统版本为 **macOS 14.2** 或更新版本（Core Audio Taps 原生音频采集依赖）。
+- 前往「系统设置 → 隐私与安全性」检查 Mirage 是否已获系统音频采集权限，并在 Mirage「设置 → 音频」确认已开启频谱响应。
+- 切换蓝牙耳机或外接声卡后，确保已开启「更换输出设备时自动重载音频」。
+
+### 2. 网页壁纸无法离线烘焙或设为屏保
+- **离线烘焙**：`WebBaker` 需要 macOS「屏幕录制」权限；授权后必须完全退出并重启 `Mirage.app`。
+- **设为屏保**：需先在 Mirage 主窗口播放该网页壁纸并明确点击「信任」，否则 `ScreenSaverManager` 会拒绝写入配置。
+
+### 3. 动态锁屏未生效或升级后屏保黑屏
+- **冷启动登录界面**：FileVault 开机首次登录界面不会运行第三方扩展或屏保，属于 macOS 安全机制。
+- **版本升级后屏保异常**：进入「设置 → 屏保与锁屏」重新安装或更新 `MirageScreenSaver.saver`，Mirage 会自动终止残留的系统屏保宿主进程并校验指纹。
+- **方案 A 随系统更新失效**：可随时在设置中无缝切换至 **方案 B（屏保槽位接管）**。
+
+### 4. Mirage Editor 无法安装或启动
+- 确认内置 Steam 服务已登录且该账号拥有 Wallpaper Engine **永久自有许可证**（家庭共享或未购买账号无法通过校验）。
+- 若下载中断或运行组件损坏，可在「设置 → 通用 → 管理编辑器」执行修复或清理缓存（不会删除 `Projects/` 中的用户工程）。
+- Apple Silicon 原生高地址 Wine 运行组件最低要求 **macOS 26.5**；运行日志位于 `~/Library/Application Support/Mirage/Editor/active/` 或独立环境的 `runtime/logs/`。
+
+### 5. 查看运行日志与提交反馈
+- 可在 Mirage 内置日志工具（`MirageLogService`）导出完整诊断日志。
+- 前往 [GitHub Issues](https://github.com/laobamac/MirageWallpaper/issues/new/choose) 提交反馈时，请附带 macOS 版本、芯片架构、Mirage 版本号与复现步骤。
+
+---
+
+## 核心开发团队
+
+| 开发者 | 角色 | GitHub |
+| :--- | :--- | :--- |
+| **Xiaoci Wang** | 项目作者 · 核心开发者 | [@laobamac](https://github.com/laobamac) |
+| **Jiale Yu** | 核心开发者 · Mirage Mobile 作者 | [@dawalishi821](https://github.com/dawalishi821) |
+| **Pikachu Ren** | 开发者 | [@PIKACHUIM](https://github.com/PIKACHUIM) |
+| **Yinan Qin** | 开发者 | [@elysia-best](https://github.com/elysia-best) |
+
+## 开源致谢
+
+Mirage 的构建离不开以下杰出开源项目：
+[MoltenVK](https://github.com/KhronosGroup/MoltenVK) · [FFmpeg](https://ffmpeg.org/) · [dav1d](https://code.videolan.org/videolan/dav1d) · [QuickJS](https://bellard.org/quickjs/) · [glslang](https://github.com/KhronosGroup/glslang) · [SPIRV-Reflect](https://github.com/KhronosGroup/SPIRV-Reflect) · [VulkanMemoryAllocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) · [Eigen](https://eigen.tuxfamily.org/) · [SteamKit2](https://github.com/SteamRE/SteamKit) · [DepotDownloader](https://github.com/SteamRE/DepotDownloader) · [Sparkle](https://sparkle-project.org/) · [Wine](https://www.winehq.org/) · [FEX](https://github.com/FEX-Emu/FEX) · [DXVK](https://github.com/doitsujin/dxvk)
+
+## 社区与赞助支持
+
+- **QQ 交流群**：`2160040437`
+- **爱发电**：[ifdian.net/a/laobamac](https://www.ifdian.net/a/laobamac)
+- **USDT**：`0xFc0a5C52e3A085FEc7b077FE3D2C413114Bf880D`
+
+## 许可协议说明
+
+<Callout type="important" title="双轨许可边界">
+- **Mirage Wallpaper 主项目**（含 `Mirage`、`SceneRenderer`、`VideoRenderer`、`WebRenderer`、`SteamService`）基于 **[GNU General Public License v3.0 (GPL-3.0)](https://github.com/laobamac/MirageWallpaper/blob/main/LICENSE)** 协议开源。
+- **Mirage Editor（`StandaloneEditor`）** 自有代码与适配层按**闭源专有条款**提供，独立于主项目的 GPL-3.0 协议管理，不授予开源或商业再分发权限。第三方依赖各自遵守其原有开源许可证。
+</Callout>

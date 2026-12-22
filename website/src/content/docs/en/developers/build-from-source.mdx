@@ -1,0 +1,71 @@
+---
+title: Build from Source & Repository Layout
+description: Complete toolchain prerequisites, custom decoder-only FFmpeg 8.1.2 compilation, build_all.sh flags, and repository structure.
+section: developers
+order: 14
+---
+
+import Callout from '../../../../components/mdx/Callout.astro';
+import BuildPipelineDiagram from '../../../../components/diagrams/BuildPipelineDiagram';
+
+Mirage's core macOS application, three native renderers, and Steam service are open source under GPL-3.0 and build cleanly via unified top-level scripts.
+
+<BuildPipelineDiagram client:visible locale="en" />
+
+## Repository Layout
+
+| Directory | Description |
+| :--- | :--- |
+| `Mirage/` | SwiftUI macOS app, `MirageScreenSaver`, `MirageWallpaperExtension`, `Mirage Login Item`, and native mobile converter |
+| `SceneRenderer/` | C++20 Modules scene engine (Vulkan / MoltenVK / MetalFX / QuickJS / Core Audio) + baker, screen saver, viewer |
+| `VideoRenderer/` | C++20 / ObjC++ video engine (AVFoundation / VideoToolbox / FFmpeg 8.1.2) + baker, viewer |
+| `WebRenderer/` | Zero-dependency native `WKWebView` engine, vDSP FFT spectrum, and Live2D compat layer |
+| `StandaloneEditor/` | Proprietary `Mirage Editor.app` adaptation source, Metal texture interop, native bridges, and packaging tools |
+| `SteamService/` | Self-contained `.NET 10 + SteamKit2` Steam auth, Workshop downloader, and editor ownership verification service |
+| `scripts/` | Top-level `build_all.sh` orchestrator and decoder-only `build_ffmpeg.sh` |
+| `website/` | Official website & trilingual documentation (Astro + Tailwind CSS v4 + Remotion) |
+
+## Prerequisites
+
+- **Xcode** including **macOS 26 SDK** (required for current UI & wallpaper extension APIs).
+- **CMake ≥ 4.3.1** (`SceneRenderer` requires C++20 Modules + Clang 22; CMake 4.3.0 and older are unsupported).
+- **.NET 10 SDK** (for building self-contained `MirageSteamService`).
+- **Homebrew packages**:
+
+```bash
+brew install cmake ninja pkg-config llvm@22 vulkan-loader vulkan-headers \
+  glslang glfw freetype fontconfig lz4 ffmpeg dav1d nasm
+```
+
+## Full Build Commands
+
+```bash
+# 1. Clone the repository
+git clone https://github.com/laobamac/MirageWallpaper.git
+cd MirageWallpaper
+
+# 2. Build custom decoder-only FFmpeg 8.1.2 (VideoToolbox + libdav1d)
+./scripts/build_ffmpeg.sh
+
+# 3. Build all three renderers, SteamService, and Mirage.app (Release)
+LLVM_FORMULA=llvm@22 ./scripts/build_all.sh
+```
+
+The assembled app bundle is output to `Mirage/dist/Mirage.app`.
+
+## Build Targets & Environment Variables
+
+| Command / Variable | Description |
+| :--- | :--- |
+| `./scripts/build_all.sh debug` | Build Debug configuration |
+| `./scripts/build_all.sh renderers` | Compile only `SceneRenderer` / `WebRenderer` / `VideoRenderer` |
+| `./scripts/build_all.sh scene \| web \| video` | Compile a single renderer |
+| `./scripts/build_all.sh app` | Build & bundle `Mirage.app` (assumes renderers are ready) |
+| `./scripts/build_all.sh clean` | Clean all sub-project build directories |
+| `JOBS=N` | Parallel build threads (defaults to all logical CPU cores) |
+| `MIRAGE_ARCH=arm64\|x86_64` | Target architecture (defaults to host arch) |
+| `MIRAGE_STEAM_WEB_API_KEY=<32-char HEX>` | Optional built-in Steam Web API Key (can also be set in-app later) |
+
+<Callout type="note" title="StandaloneEditor Internal Builds">
+Private UI patch manifests and original Wallpaper Engine binaries are excluded from Git. Standard Mirage development does not require building `StandaloneEditor`. Authorized maintainers should refer to `StandaloneEditor/README.md` for `build_native_arm64.py` and `package_support.py`.
+</Callout>
