@@ -6,6 +6,7 @@
 
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using System.Text.Json;
 using MirageSteamService;
@@ -14,6 +15,8 @@ using SteamKit2;
 using SteamKit2.Authentication;
 using SteamKit2.Internal;
 using SteamKit2.WebUI.Internal;
+
+ParentWatch.Start();
 
 if (args.Length >= 1 && args[0] == "--self-check")
 {
@@ -402,6 +405,8 @@ while (running)
     }
 }
 
+// Cleanup below awaits Steam and disk work with no timeout of its own.
+ParentWatch.ExitAfter(TimeSpan.FromSeconds(5));
 editorRequestCancellation?.Cancel();
 if (editorRequestTask != null) await editorRequestTask.ConfigureAwait(false);
 editorRequestCancellation?.Dispose();
@@ -614,5 +619,35 @@ internal sealed class DownloadOperation : IDisposable
             disposed = true;
             cancellation.Dispose();
         }
+    }
+}
+
+// The service must never outlive the app that launched it. Stdin EOF is only
+// seen between commands (a request can hold the loop for up to 60 s) and the
+// cleanup after it can block, so a thread that does nothing else follows the
+// parent and leaves through libc, skipping managed shutdown entirely.
+internal static class ParentWatch
+{
+    [DllImport("libc")] private static extern int getppid();
+    [DllImport("libc")] private static extern void _exit(int status);
+
+    public static void Start()
+    {
+        var parent = getppid();
+        if (parent <= 1) return; // launched detached: nobody to follow
+        new Thread(() =>
+        {
+            while (getppid() == parent) Thread.Sleep(2000);
+            _exit(0);
+        }) { IsBackground = true, Name = "parent-watch" }.Start();
+    }
+
+    public static void ExitAfter(TimeSpan grace)
+    {
+        new Thread(() =>
+        {
+            Thread.Sleep(grace);
+            _exit(0);
+        }) { IsBackground = true, Name = "exit-deadline" }.Start();
     }
 }
