@@ -6,6 +6,7 @@
 
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using System.Text.Json;
 using MirageSteamService;
@@ -20,6 +21,8 @@ if (args.Length >= 1 && args[0] == "--self-check")
     RunSelfCheck();
     Environment.Exit(0);
 }
+
+ParentWatch.Start();
 
 if (args.Length >= 2 && args[0] == "--exec-assembly")
 {
@@ -402,8 +405,12 @@ while (running)
     }
 }
 
+ParentWatch.ExitAfter(TimeSpan.FromSeconds(5));
 editorRequestCancellation?.Cancel();
-if (editorRequestTask != null) await editorRequestTask.ConfigureAwait(false);
+if (editorRequestTask != null)
+{
+    try { await editorRequestTask.ConfigureAwait(false); } catch { }
+}
 editorRequestCancellation?.Dispose();
 await StopAuthenticationAsync(session, authenticationCancellation, authenticationTask).ConfigureAwait(false);
 await StopDownloadsAsync(downloads).ConfigureAwait(false);
@@ -579,6 +586,7 @@ static void RunSelfCheck()
     RoundTrip(new CPublishedFile_Subscribe_Request { publishedfileid = 1, list_type = 1, appid = (int)SteamSession.AppId, notify_client = true });
     RoundTrip(new CCommunity_GetCommentThread_Request { steamid = 1, comment_thread_type = 1, gidfeature = 1, start = 0, count = 1 });
     RoundTrip(new ContentManifestPayload());
+    ParentWatch.Verify();
 }
 
 internal sealed class DownloadOperation : IDisposable
@@ -614,5 +622,138 @@ internal sealed class DownloadOperation : IDisposable
             disposed = true;
             cancellation.Dispose();
         }
+    }
+}
+
+internal static class ParentWatch
+{
+    private const string LibSystem = "/usr/lib/libSystem.B.dylib";
+    private const short EvfiltProc = -5;
+    private const ushort EvAdd = 0x0001;
+    private const ushort EvEnable = 0x0004;
+    private const ushort EvOneshot = 0x0010;
+    private const uint NoteExit = 0x80000000u;
+    private const int Eintr = 4;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Kevent64
+    {
+        public ulong Ident;
+        public short Filter;
+        public ushort Flags;
+        public uint Fflags;
+        public long Data;
+        public ulong Udata;
+        public ulong Ext0;
+        public ulong Ext1;
+    }
+
+    [DllImport(LibSystem, EntryPoint = "getppid")]
+    private static extern int GetPpid();
+
+    [DllImport(LibSystem, EntryPoint = "kqueue")]
+    private static extern int Kqueue();
+
+    [DllImport(LibSystem, EntryPoint = "kevent64", SetLastError = true)]
+    private static extern int Kevent64Register(int kq, ref Kevent64 changelist, int nchanges, IntPtr eventlist, int nevents, uint flags, IntPtr timeout);
+
+    [DllImport(LibSystem, EntryPoint = "kevent64", SetLastError = true)]
+    private static extern int Kevent64Wait(int kq, IntPtr changelist, int nchanges, ref Kevent64 eventlist, int nevents, uint flags, IntPtr timeout);
+
+    [DllImport(LibSystem, EntryPoint = "close")]
+    private static extern int Close(int fd);
+
+    [DllImport(LibSystem, EntryPoint = "_exit")]
+    private static extern void NativeExit(int status);
+
+    public static void Start()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        var parent = GetPpid();
+        if (parent <= 1) return;
+        new Thread(() =>
+        {
+            WaitForParentExit(parent);
+            ExitNow();
+        }) { IsBackground = true, Name = "parent-watch" }.Start();
+    }
+
+    public static void ExitAfter(TimeSpan grace)
+    {
+        new Thread(() =>
+        {
+            Thread.Sleep(grace);
+            ExitNow();
+        }) { IsBackground = true, Name = "exit-deadline" }.Start();
+    }
+
+    public static void Verify()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        if (GetPpid() <= 0) throw new InvalidOperationException("ParentWatch self-check failed: invalid parent pid.");
+        var kq = Kqueue();
+        if (kq < 0) throw new InvalidOperationException("ParentWatch self-check failed: kqueue failed.");
+        var closed = false;
+        try
+        {
+            var change = new Kevent64
+            {
+                Ident = (ulong)Environment.ProcessId,
+                Filter = EvfiltProc,
+                Flags = EvAdd | EvEnable | EvOneshot,
+                Fflags = NoteExit
+            };
+            if (Kevent64Register(kq, ref change, 1, IntPtr.Zero, 0, 0, IntPtr.Zero) != 0)
+            {
+                throw new InvalidOperationException($"ParentWatch self-check failed: kevent64 failed ({Marshal.GetLastPInvokeError()}).");
+            }
+            if (Close(kq) != 0) throw new InvalidOperationException("ParentWatch self-check failed: close failed.");
+            closed = true;
+        }
+        finally
+        {
+            if (!closed) Close(kq);
+        }
+    }
+
+    private static void WaitForParentExit(int parent)
+    {
+        var kq = Kqueue();
+        if (kq >= 0)
+        {
+            try
+            {
+                var change = new Kevent64
+                {
+                    Ident = (ulong)parent,
+                    Filter = EvfiltProc,
+                    Flags = EvAdd | EvEnable | EvOneshot,
+                    Fflags = NoteExit
+                };
+                if (Kevent64Register(kq, ref change, 1, IntPtr.Zero, 0, 0, IntPtr.Zero) == 0)
+                {
+                    if (GetPpid() != parent) return;
+                    Kevent64 ev = default;
+                    while (true)
+                    {
+                        var n = Kevent64Wait(kq, IntPtr.Zero, 0, ref ev, 1, 0, IntPtr.Zero);
+                        if (n > 0) return;
+                        if (n < 0 && Marshal.GetLastPInvokeError() == Eintr) continue;
+                        break;
+                    }
+                }
+            }
+            finally
+            {
+                Close(kq);
+            }
+        }
+        while (GetPpid() == parent) Thread.Sleep(500);
+    }
+
+    private static void ExitNow()
+    {
+        if (OperatingSystem.IsMacOS()) NativeExit(0);
+        else Environment.Exit(0);
     }
 }
