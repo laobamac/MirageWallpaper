@@ -1,4 +1,6 @@
 #import "VideoRendererEngine.h"
+
+#import "VideoManifest.h"
 #import "VRMemoryAssetLoader.h"
 #import "VRTranscoder.h"
 #import "VRVideoLayout.h"
@@ -68,13 +70,6 @@ static AVLayerVideoGravity VRLayerGravityForFillMode(VRVideoFillMode mode) {
     case VRVideoFillModeCover:
     default: return AVLayerVideoGravityResizeAspectFill;
     }
-}
-
-static float VRClampVolume(float value) {
-    if (!isfinite(value)) return 1.0f;
-    if (value < 0.0f) return 0.0f;
-    if (value > 1.0f) return 1.0f;
-    return value;
 }
 
 static float VRClampPlaybackRate(float value) {
@@ -255,17 +250,7 @@ static CIContext *VRColorContext() {
 @implementation VRVideoRendererEngine
 
 + (VRVideoEngineConfig)defaultConfig {
-    VRVideoEngineConfig config;
-    config.fillMode = VRVideoFillModeCover;
-    config.colorAdjustment = { 1, 1, 1 };
-    config.positionX = 0.5;
-    config.positionY = 0.5;
-    config.initialVolume = 1.0f;
-    config.muted = NO;
-    config.autoplay = YES;
-    config.loadFromMemory = NO;
-    config.hdrEnabled = NO;
-    return config;
+    return VRDefaultVideoEngineConfig();
 }
 
 - (instancetype)initWithFrame:(NSRect)frameRect config:(VRVideoEngineConfig)config {
@@ -287,7 +272,7 @@ static CIContext *VRColorContext() {
         if (!owner) {
             _player.actionAtItemEnd = AVPlayerActionAtItemEndNone;
             _player.automaticallyWaitsToMinimizeStalling = YES;
-            _player.volume = VRClampVolume(config.initialVolume);
+            _player.volume = VRClampVideoVolume(config.initialVolume);
             _player.muted = config.muted;
         }
 
@@ -1065,7 +1050,7 @@ static CIContext *VRColorContext() {
 }
 
 - (void)setVolume:(float)volume {
-    _volume = VRClampVolume(volume);
+    _volume = VRClampVideoVolume(volume);
     self.player.volume = _volume;
 }
 
