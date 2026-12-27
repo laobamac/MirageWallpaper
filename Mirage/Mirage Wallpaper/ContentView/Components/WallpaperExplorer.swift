@@ -142,6 +142,7 @@ struct WallpaperExplorer: SubviewOfContentView {
                         Color.clear.frame(height: 58)
                     }
                     }
+                    .frame(maxWidth: .infinity)
                     .id("top")
                 }
                 .onChange(of: page.folderID) { _, _ in
