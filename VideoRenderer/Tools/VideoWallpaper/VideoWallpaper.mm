@@ -38,6 +38,7 @@ struct WallpaperArgs {
     BOOL loadFromMemory = NO;
     BOOL hdrEnabled = NO;
     BOOL sharedHost = NO;
+    BOOL image = NO;
 };
 
 // Orphan guard: if Mirage.app crashes or is force-quit, a renderer left behind
@@ -227,6 +228,8 @@ static BOOL ParseArgs(int argc, char **argv, WallpaperArgs &out) {
             if (strcmp(arg, "--brightness") == 0) out.colorAdjustment.brightness = value;
             else if (strcmp(arg, "--contrast") == 0) out.colorAdjustment.contrast = value;
             else out.colorAdjustment.saturation = value;
+        } else if (strcmp(arg, "--image") == 0) {
+            out.image = YES;
         } else if (strcmp(arg, "--shared-host") == 0) {
             out.sharedHost = YES;
         } else if (strcmp(arg, "--muted") == 0) {
@@ -282,6 +285,7 @@ static BOOL ParseArgs(int argc, char **argv, WallpaperArgs &out) {
 
 @interface VideoWallpaperAppDelegate : NSObject <NSApplicationDelegate>
 @property (nonatomic, strong) NSWindow *window;
+@property (nonatomic, strong) VRPictureView *picture;
 @property (nonatomic, strong) VRVideoRendererEngine *engine;
 @property (nonatomic, strong) MirageControlChannel *control;
 @property (nonatomic, assign) CGDirectDisplayID displayID;
@@ -383,7 +387,7 @@ static BOOL MirageWindowServerState(NSWindow *window, CGRect *bounds,
 }
 
 - (BOOL)visibleStateMatches:(BOOL)visible {
-    if (visible && (![self normalizeGeometry] || !self.engine.presentationReady)) return NO;
+    if (visible && (![self normalizeGeometry] || !(self.picture || self.engine.presentationReady))) return NO;
     if (!visible && (self.window.isVisible || self.window.alphaValue > 0.001)) return NO;
     CGRect bounds = CGRectZero;
     BOOL onscreen = NO;
@@ -472,7 +476,7 @@ static BOOL MirageWindowServerState(NSWindow *window, CGRect *bounds,
 
 - (void)prepareActivationForEpoch:(NSUInteger)epoch attempts:(NSInteger)attempts {
     if (epoch != self.visibilityEpoch) return;
-    if ([self normalizeGeometry] && self.engine.presentationReady) {
+    if ([self normalizeGeometry] && (self.picture || self.engine.presentationReady)) {
         self.window.alphaValue = 1.0;
         [self.window displayIfNeeded];
         [self confirmVisible:YES epoch:epoch attempts:200];
@@ -971,9 +975,9 @@ int main(int argc, char *argv[]) {
         if (args.sharedHost) return MirageRunSharedVideoHost();
 
         NSError *manifestError = nil;
-        VRVideoManifest *manifest = [VRVideoManifest loadFromDirectory:@(args.workshop)
+        VRVideoManifest *manifest = args.image ? nil : [VRVideoManifest loadFromDirectory:@(args.workshop)
                                                                   error:&manifestError];
-        if (manifest == nil) {
+        if (!args.image && manifest == nil) {
             fprintf(stderr, "VideoWallpaper: %s\n",
                     manifestError.localizedDescription.UTF8String ?: "failed to load project.json");
             return 2;
@@ -1013,16 +1017,22 @@ int main(int argc, char *argv[]) {
 
         NSRect screenFrame = screen.frame;
         NSRect contentFrame = NSMakeRect(0, 0, NSWidth(screenFrame), NSHeight(screenFrame));
-        VRVideoRendererEngine *engine = [[VRVideoRendererEngine alloc] initWithFrame:contentFrame
+        VRPictureView *picture = args.image
+            ? [[VRPictureView alloc] initWithFrame:contentFrame path:@(args.workshop) config:config] : nil;
+        if (args.image && !picture) return 3;
+        delegate.picture = picture;
+        VRVideoRendererEngine *engine = args.image ? nil : [[VRVideoRendererEngine alloc] initWithFrame:contentFrame
                                                                               config:config];
         // Queueing succeeds for undecodable files, so failures are reported
         // asynchronously; install the handlers before opening the wallpaper.
         engine.videoDidEndBlock = ^{
             MirageEmitEvent(@{ @"event": @"video-did-end" });
         };
-        engine.positionAvailabilityBlock = ^(BOOL x, BOOL y) {
+        void (^availability)(BOOL, BOOL) = ^(BOOL x, BOOL y) {
             MirageEmitEvent(@{ @"event": @"position-availability", @"x": @(x), @"y": @(y) });
         };
+        engine.positionAvailabilityBlock = availability;
+        picture.positionAvailabilityBlock = availability;
         engine.videoDidFailBlock = ^(NSString *message) {
             MirageEmitEvent(@{ @"event": @"video-error",
                                @"message": message.length > 0 ? message : @"unknown error" });
@@ -1059,7 +1069,7 @@ int main(int argc, char *argv[]) {
         window.acceptsMouseMovedEvents = NO;
         window.releasedWhenClosed = NO;
         window.canHide = NO;
-        window.contentView = engine;
+        window.contentView = picture ? (NSView *)picture : engine;
         [engine updateDynamicRangeForScreen:screen];
         delegate.window = window;
 
@@ -1067,13 +1077,18 @@ int main(int argc, char *argv[]) {
         // playback starts. A very short local video can otherwise yield its
         // first decoded frame before the delegate is able to validate it.
         NSError *openError = nil;
-        if (![engine openWallpaper:manifest error:&openError]) {
+        if (engine && ![engine openWallpaper:manifest error:&openError]) {
             fprintf(stderr, "VideoWallpaper: %s\n",
                     openError.localizedDescription.UTF8String ?: "failed to open video");
             return 3;
         }
         [window orderFrontRegardless];
         [delegate observeScreenParameterChanges];
+        if (picture) {
+            picture.needsLayout = YES;
+            [picture layoutSubtreeIfNeeded];
+            [delegate contentDidBecomeReady];
+        }
 
         // Live control channel: Mirage.app pipes JSON commands on stdin.
         if (args.controlStdin) {
@@ -1117,14 +1132,19 @@ int main(int argc, char *argv[]) {
                         NSNumber *y = cmd[@"y"];
                         if ([x isKindOfClass:NSNumber.class] && [y isKindOfClass:NSNumber.class]) {
                             [eng setPositionX:x.doubleValue y:y.doubleValue];
+                            [picture setPositionX:x.doubleValue y:y.doubleValue];
                         }
                     } else if ([name isEqualToString:@"fillmode"]) {
                         if ([value isKindOfClass:[NSString class]]) {
                             VRVideoFillMode mode;
-                            if (ParseFillMode([value UTF8String], mode)) [eng setFillMode:mode];
+                            if (ParseFillMode([value UTF8String], mode)) {
+                                [eng setFillMode:mode];
+                                [picture setFillMode:mode];
+                            }
                         }
                     } else if ([name isEqualToString:@"colorAdjustment"]) {
                         [eng setColorAdjustment:VRColorAdjustmentFromDictionary(value)];
+                        [picture setColorAdjustment:VRColorAdjustmentFromDictionary(value)];
                     } else if ([name isEqualToString:@"hdr"]) {
                         if ([value isKindOfClass:[NSNumber class]]) [eng setHDREnabled:[value boolValue]];
                     } else if ([name isEqualToString:@"snapshot"]) {
@@ -1139,10 +1159,12 @@ int main(int argc, char *argv[]) {
                             MirageEmitEvent(@{ @"event": @"snapshot-done",
                                                @"token": token, @"ok": @NO });
                         } else {
-                            [eng takeSnapshotToPath:path completion:^(BOOL ok) {
+                            void (^finish)(BOOL) = ^(BOOL ok) {
                                 MirageEmitEvent(@{ @"event": @"snapshot-done",
                                                    @"token": token, @"ok": @(ok) });
-                            }];
+                            };
+                            if (picture) [picture takeSnapshotToPath:path completion:finish];
+                            else [eng takeSnapshotToPath:path completion:finish];
                         }
                     }
                     // setProperty: video wallpapers have no live shader props; ignored.

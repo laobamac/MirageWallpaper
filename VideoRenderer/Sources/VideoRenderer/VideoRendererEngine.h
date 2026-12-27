@@ -35,6 +35,15 @@ typedef struct {
     BOOL hdrEnabled;
 } VRVideoEngineConfig;
 
+@interface VRPictureView : NSView
+- (nullable instancetype)initWithFrame:(NSRect)frame path:(NSString *)path config:(VRVideoEngineConfig)config;
+- (void)setColorAdjustment:(VRColorAdjustment)adjustment;
+- (void)setFillMode:(VRVideoFillMode)mode;
+- (void)setPositionX:(double)x y:(double)y;
+- (void)takeSnapshotToPath:(NSString *)path completion:(void (^)(BOOL ok))completion;
+@property (nonatomic, copy, nullable) void (^positionAvailabilityBlock)(BOOL x, BOOL y);
+@end
+
 @interface VRVideoRendererEngine : NSView
 
 + (VRVideoEngineConfig)defaultConfig;

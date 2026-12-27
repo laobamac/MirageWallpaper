@@ -175,6 +175,113 @@ static CIContext *VRColorContext() {
     return context;
 }
 
+@implementation VRPictureView {
+    VRVideoEngineConfig _config;
+    CALayer *_picture;
+    CGImageRef _source;
+}
+
+- (instancetype)initWithFrame:(NSRect)frame path:(NSString *)path config:(VRVideoEngineConfig)config {
+    if (!(self = [super initWithFrame:frame])) return nil;
+    NSURL *url = [NSURL fileURLWithPath:path];
+    CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
+    if (!source) return nil;
+    NSDictionary *options = @{
+        (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+        (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
+        (id)kCGImageSourceShouldCacheImmediately: @YES,
+        (id)kCGImageSourceThumbnailMaxPixelSize: @8192
+    };
+    if (CGImageSourceGetCount(source)) {
+        _source = CGImageSourceCreateThumbnailAtIndex(source, CGImageSourceGetPrimaryImageIndex(source),
+                                                       (__bridge CFDictionaryRef)options);
+    }
+    CFRelease(source);
+    if (!_source) return nil;
+    self.wantsLayer = YES;
+    self.layer.masksToBounds = YES;
+    self.layer.backgroundColor = NSColor.blackColor.CGColor;
+    _config = config;
+    _picture = [CALayer layer];
+    [self.layer addSublayer:_picture];
+    [self refreshColor];
+    return self;
+}
+
+- (void)dealloc { if (_source) CGImageRelease(_source); }
+
+- (void)refreshColor {
+    CGImageRef image = _source;
+    if (!VRColorIdentity(_config.colorAdjustment)) {
+        CIImage *adjusted = VRColorImage([CIImage imageWithCGImage:_source], _config.colorAdjustment, NO);
+        image = [VRColorContext() createCGImage:adjusted fromRect:adjusted.extent];
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _picture.contents = (__bridge id)(image ?: _source);
+    [CATransaction commit];
+    if (image && image != _source) CGImageRelease(image);
+}
+
+- (void)setColorAdjustment:(VRColorAdjustment)value {
+    if (_config.colorAdjustment.brightness == value.brightness &&
+        _config.colorAdjustment.contrast == value.contrast &&
+        _config.colorAdjustment.saturation == value.saturation) return;
+    _config.colorAdjustment = value;
+    [self refreshColor];
+}
+
+- (void)setFillMode:(VRVideoFillMode)mode {
+    _config.fillMode = mode;
+    self.needsLayout = YES;
+}
+
+- (void)setPositionX:(double)x y:(double)y {
+    _config.positionX = x;
+    _config.positionY = y;
+    self.needsLayout = YES;
+}
+
+- (VRVideoLayout)placement:(CGRect)bounds flipped:(BOOL)flipped {
+    return VRCalculateVideoLayout(CGSizeMake(CGImageGetWidth(_source), CGImageGetHeight(_source)),
+                                  bounds, (int)_config.fillMode, _config.positionX, _config.positionY, flipped);
+}
+
+- (void)layout {
+    [super layout];
+    if (!_source) return;
+    VRVideoLayout layout = [self placement:self.bounds flipped:self.layer.geometryFlipped];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _picture.frame = layout.frame;
+    [CATransaction commit];
+    if (self.positionAvailabilityBlock) self.positionAvailabilityBlock(layout.canMoveX, layout.canMoveY);
+}
+
+- (void)takeSnapshotToPath:(NSString *)path completion:(void (^)(BOOL))completion {
+    CGRect bounds = [self convertRectToBacking:self.bounds];
+    CGRect frame = [self placement:bounds flipped:NO].frame;
+    id contents = _picture.contents;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef context = CGBitmapContextCreate(NULL, bounds.size.width, bounds.size.height, 8, 0,
+                                                      space, kCGImageAlphaNoneSkipLast);
+        CGColorSpaceRelease(space);
+        BOOL ok = NO;
+        if (context) {
+            CGContextSetRGBFillColor(context, 0, 0, 0, 1);
+            CGContextFillRect(context, bounds);
+            CGContextDrawImage(context, frame, (__bridge CGImageRef)contents);
+            CGImageRef image = CGBitmapContextCreateImage(context);
+            CGContextRelease(context);
+            ok = VREncodeSnapshot(image, path);
+            if (image) CGImageRelease(image);
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(ok); });
+    });
+}
+@end
+
 @interface VRVideoRendererEngine ()
 @property (nonatomic, strong) VRVideoRendererEngine *playbackOwner;
 @property (nonatomic, strong) AVQueuePlayer *player;
