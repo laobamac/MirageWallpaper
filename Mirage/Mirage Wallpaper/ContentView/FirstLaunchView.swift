@@ -23,12 +23,12 @@ struct FirstLaunchView: View {
             .fixedSize()
             VStack {
                 Group {
-                    NewSection(title: "三类壁纸，一站渲染",
-                               text: "支持 Wallpaper Engine 的场景、网页、视频三类壁纸，由专用引擎以独立进程渲染到桌面，兼顾画质与稳定。",
+                    NewSection(title: "动态与静态壁纸",
+                               text: "支持场景、网页、视频和图片壁纸。使用文件夹整理作品，按显示器独立设置。",
                                systemImage: "square.stack.3d.up",
                                imageColor: .purple)
                     NewSection(title: "自动加载创意工坊壁纸",
-                               text: "自动读取 Steam 创意工坊已订阅的壁纸，也可将本地文件夹或视频导入到 Mirage 自有壁纸库。",
+                               text: "自动读取 Steam 创意工坊已订阅的壁纸，也可导入本地项目、图片或视频。",
                                systemImage: "square.and.arrow.down")
                     NewSection(title: "熟悉的界面布局",
                                text: "沿用 Wallpaper Engine 的界面布局，上手无门槛，并针对 macOS 做了本地化与视觉优化。",

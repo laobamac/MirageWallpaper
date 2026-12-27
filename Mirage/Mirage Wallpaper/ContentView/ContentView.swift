@@ -131,9 +131,10 @@ private struct ContentInspectorColumn: View {
 
 private struct MobileTransferOverlayContainer: View {
     var viewModel: ContentViewModel
+    @ObservedObject var navigationModel: MainNavigationModel
 
     var body: some View {
-        MobileTransferOverlay(bottomInset: viewModel.isGridMultiSelectActive ? 132 : 22)
+        MobileTransferOverlay(bottomInset: viewModel.isGridMultiSelectActive ? (navigationModel.selection == .installed ? 230 : 132) : 22)
     }
 }
 
@@ -166,14 +167,24 @@ private struct ContentModalsModifier: ViewModifier {
                     let url = wallpaper.wallpaperDirectory
                     Button("立即删除", role: .destructive) {
                         WEWallpaper.invalidateSizeCache()
-                        try? WallpaperLibrary.shared.delete(wallpaper)
+                        do { try WallpaperLibrary.shared.delete(wallpaper) }
+                        catch {
+                            viewModel.alertImportModal(which: .batch(error.localizedDescription))
+                            return
+                        }
+                        viewModel.forgetRemovedWallpaper(url)
                         wallpaperViewModel.removeWallpaper(at: url)
                         viewModel.hoveredWallpaper = nil
                         viewModel.refresh()
                     }
                     Button("移到废纸篓") {
                         WEWallpaper.invalidateSizeCache()
-                        try? WallpaperLibrary.shared.trash(wallpaper)
+                        do { try WallpaperLibrary.shared.trash(wallpaper) }
+                        catch {
+                            viewModel.alertImportModal(which: .batch(error.localizedDescription))
+                            return
+                        }
+                        viewModel.forgetRemovedWallpaper(url)
                         wallpaperViewModel.removeWallpaper(at: url)
                         viewModel.hoveredWallpaper = nil
                         viewModel.refresh()
@@ -202,6 +213,9 @@ private struct ContentModalsModifier: ViewModifier {
                     message: Text(feedback.message),
                     dismissButton: .default(Text("好"))
                 )
+            }
+            .sheet(item: $viewModel.folderEdit) { edit in
+                LibraryFolderEditor(model: viewModel, edit: edit)
             }
             .sheet(isPresented: $dynamicLockScreenManager.isConfirmationPresented) {
                 DynamicLockScreenConfirmationSheet(manager: dynamicLockScreenManager)
@@ -470,7 +484,7 @@ struct ContentView: View {
                 .allowsHitTesting(false)
         }
         .overlay(alignment: .bottom) {
-            MobileTransferOverlayContainer(viewModel: viewModel)
+            MobileTransferOverlayContainer(viewModel: viewModel, navigationModel: navigationModel)
         }
         .environment(\.locale, localization.locale)
         .environment(\.mirageContentActive, interfaceActive)

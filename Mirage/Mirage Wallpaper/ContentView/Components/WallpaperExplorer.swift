@@ -30,18 +30,28 @@ struct WallpaperExplorer: SubviewOfContentView {
     var body: some View {
         let page = viewModel.wallpaperPage
         let selectedDirectory = wallpaperViewModel.previewWallpaper.wallpaperDirectory
-        let currentPage = min(max(viewModel.currentPage, 1), page.pageCount)
+        let currentPage = page.number
         let orderedIDs = page.items.map(\.id)
+        let pageIsCurrent = viewModel.activeFolderID == page.folderID
         let isMultiSelectActive = multiSelect.isActive
-        let selectedItems = isMultiSelectActive
-            ? page.items.filter { multiSelect.selectedIDs.contains($0.id) }
-            : []
+        let selectedItems = isMultiSelectActive ? selectedWallpapers(in: page.resultIDs) : []
 
         ZStack(alignment: .bottom) {
             ScrollViewReader { scrollProxy in
                 ScrollView {
                     VStack(spacing: 0) {
-                    if page.items.isEmpty {
+                    if page.items.isEmpty, viewModel.activeFolder?.members.isEmpty == true {
+                        ContentUnavailableView {
+                            Label("此文件夹为空", systemImage: "folder")
+                        } description: {
+                            Text("拖入文件或从壁纸库添加壁纸。")
+                        } actions: {
+                            Button(L("导入到“%@”", viewModel.activeFolder?.name ?? "")) {
+                                AppDelegate.shared.openImportFromFolderPanel()
+                            }
+                        }
+                        .padding(.top, 30)
+                    } else if page.items.isEmpty {
                         HStack {
                             Spacer()
                             Text("""
@@ -84,6 +94,9 @@ struct WallpaperExplorer: SubviewOfContentView {
                                     )
                                 )
                                 .contextMenu {
+                                    LibraryFolderActions(model: viewModel, members: multiSelect.isSelected(wallpaper.id)
+                                        ? multiSelect.selectedIDs : [wallpaper.id])
+                                    Divider()
                                     ExplorerItemMenu(
                                         contentViewModel: viewModel,
                                         wallpaperViewModel: wallpaperViewModel,
@@ -102,42 +115,46 @@ struct WallpaperExplorer: SubviewOfContentView {
                                 controller: multiSelect,
                                 tracker: frameTracker,
                                 orderedIDs: orderedIDs,
-                                isEnabled: isActive && !page.items.isEmpty
+                                isEnabled: isActive && pageIsCurrent && !page.items.isEmpty,
+                                library: viewModel
                             )
                         )
                         .padding(.trailing)
                     }
 
                     if isMultiSelectActive {
-                        Color.clear.frame(height: 118)
+                        Color.clear.frame(height: page.pageCount > 1 ? 220 : 160)
                     } else if page.pageCount > 1 {
                         Color.clear.frame(height: 58)
                     }
                     }
                     .id("top")
                 }
+                .onChange(of: page.folderID) { _, _ in
+                    scrollProxy.scrollTo("top", anchor: .top)
+                }
                 .onChange(of: page.number) { _, _ in
                     scrollProxy.scrollTo("top", anchor: .top)
                 }
             }
 
-            if isMultiSelectActive {
-                batchBar(selectedItems: selectedItems, orderedIDs: orderedIDs)
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 12)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            } else if page.pageCount > 1 {
-                PageNavigator(currentPage: currentPage, pageCount: page.pageCount) { page in
-                    viewModel.currentPage = page
+            VStack(spacing: 6) {
+                if page.pageCount > 1 {
+                    PageNavigator(currentPage: currentPage, pageCount: page.pageCount) { page in
+                        viewModel.currentPage = page
+                    }
                 }
-                .padding(.bottom, 12)
+                if isMultiSelectActive {
+                    batchBar(selectedItems: selectedItems, orderedIDs: page.resultIDs)
+                        .padding(.horizontal, 12)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
+            .padding(.bottom, 12)
         }
+        .allowsHitTesting(pageIsCurrent)
         .animation(.spring(response: 0.28, dampingFraction: 0.85), value: isMultiSelectActive)
-        .onChange(of: viewModel.currentPage) { _, _ in
-            multiSelect.exit()
-        }
-        .onChange(of: orderedIDs) { _, newIDs in
+        .onChange(of: page.resultIDs) { _, newIDs in
             multiSelect.reconcile(validIDs: newIDs)
         }
         .onChange(of: isActive) { _, active in
@@ -152,6 +169,12 @@ struct WallpaperExplorer: SubviewOfContentView {
             multiSelect.exit()
             viewModel.isGridMultiSelectActive = false
         }
+    }
+
+    private func selectedWallpapers(in ids: [String]) -> [WEWallpaper] {
+        let selected = multiSelect.selectedIDs
+        let library = viewModel.wallpapersByID
+        return ids.compactMap { selected.contains($0) ? library[$0] : nil }
     }
 
     private func batchBar(selectedItems: [WEWallpaper], orderedIDs: [String]) -> some View {
@@ -191,8 +214,10 @@ struct WallpaperExplorer: SubviewOfContentView {
 
         return BatchActionBar(
             selectedCount: selectedItems.count,
-            allSelected: !orderedIDs.isEmpty && multiSelect.selectedCount >= orderedIDs.count,
-            hintText: L("按住拖动可连续多选 · ⌘点击增减 · Esc 退出"),
+            allSelected: !orderedIDs.isEmpty && selectedItems.count == orderedIDs.count,
+            hintText: L("拖到文件夹添加 · ⇧ 连选 · ⌘ 增减 · Esc 退出"),
+            folderModel: viewModel,
+            members: multiSelect.selectedIDs,
             actions: actions,
             onClose: { multiSelect.exit() },
             onToggleSelectAll: { multiSelect.toggleSelectAll(orderedIDs: orderedIDs) }

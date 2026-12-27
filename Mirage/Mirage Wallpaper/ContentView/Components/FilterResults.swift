@@ -86,7 +86,8 @@ struct FilterResults: View {
     var body: some View {
         VStack {
             ScrollView {
-                LazyVStack(spacing: 30) {
+                LazyVStack(spacing: 20) {
+                    LibraryFolderSection(model: viewModel)
                     Button {
                         viewModel.reset()
                     } label: {

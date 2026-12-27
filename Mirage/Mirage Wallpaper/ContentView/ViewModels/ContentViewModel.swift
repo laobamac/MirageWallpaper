@@ -176,11 +176,21 @@ class ContentViewModel: DropDelegate {
     struct LibrarySnapshot {
         let items: [WEWallpaper]
         let byID: [String: WEWallpaper]
+        let folderKeys: Set<String>
 
         init(_ items: [WEWallpaper]) {
             self.items = items
+            folderKeys = Set(items.map { LibraryFolder.key($0.id) })
             byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         }
+    }
+
+    var folders = LibraryFolders()
+    var folderURL = LibraryFolders.location
+    var folderReadError: String?
+    var folderEdit: LibraryFolderEdit?
+    var activeFolderID: UUID? {
+        didSet { if oldValue != activeFolderID { currentPage = 1 } }
     }
 
     var librarySnapshot = LibrarySnapshot([]) {
@@ -380,6 +390,12 @@ class ContentViewModel: DropDelegate {
 
     init(observeLibrary: Bool = true) {
         guard observeLibrary else { return }
+        do { folders = try LibraryFolders.load(from: folderURL) }
+        catch {
+            let message = L("无法读取壁纸文件夹：%@", error.localizedDescription)
+            folderReadError = message
+            alertImportModal(which: .batch(message))
+        }
         let typeMigration = "FRTypeImageMigration"
         if !UserDefaults.standard.bool(forKey: typeMigration) {
             if [15, 31].contains(type.rawValue) {
@@ -463,6 +479,8 @@ class ContentViewModel: DropDelegate {
         let items: [WEWallpaper]
         let number: Int
         let pageCount: Int
+        var resultIDs: [String] = []
+        var folderID: UUID?
     }
 
     // Cached, background-computed result of the search/filter/sort/paginate
@@ -476,28 +494,44 @@ class ContentViewModel: DropDelegate {
 
     private var allWallpapers: [WEWallpaper] { wallpapers }
 
-    func importWallpapers(urls: [URL]) {
-        self.isStaging = true
-        DispatchQueue.global(qos: .userInitiated).async {
-            var lastError: WPImportError?
+    private static let importQueue = DispatchQueue(label: "cn.laobamac.Mirage.import", qos: .userInitiated)
+
+    func importWallpapers(urls: [URL], into folderID: UUID? = nil, unreadable: Int = 0) {
+        isStaging = true
+        Self.importQueue.async {
+            var added = Set<String>()
+            var failures = [String]()
+            if unreadable > 0 { failures.append(L("无法读取 %d 个拖入的文件", unreadable)) }
             for url in urls {
-                do { try WallpaperLibrary.shared.importAny(at: url) }
-                catch let e as WPImportError { lastError = e }
-                catch { lastError = .unknown }
+                autoreleasepool {
+                    do {
+                        let imported = try WallpaperLibrary.shared.importAny(at: url)
+                        added.insert(imported.path(percentEncoded: false))
+                    } catch {
+                        let details = [error.localizedDescription, (error as? WPImportError)?.recoverySuggestion]
+                            .compactMap { $0 }.joined(separator: " ")
+                        failures.append("\(url.lastPathComponent) — \(details)")
+                    }
+                }
             }
-            DispatchQueue.main.async {
-                WEWallpaper.invalidateSizeCache()
-                if let e = lastError { self.alertImportModal(which: e) }
+            DispatchQueue.main.async { [added, failures] in
+                if let folderID { self.addToFolder(folderID, members: added) }
+                if !failures.isEmpty {
+                    let summary = L("已导入 %d 项，%d 项失败", added.count, urls.count + unreadable - added.count)
+                    self.alertImportModal(which: .batch(([summary] + failures.prefix(6)).joined(separator: "\n")))
+                }
                 self.refresh()
             }
         }
     }
-    
+
     // Immutable snapshot of every input the pipeline reads. Captured on the
     // main thread, then processed on a background queue so the search, filter,
     // sort and paginate work never runs inside a SwiftUI view body.
     private struct PipelineInput {
-        let wallpapers: [WEWallpaper]
+        var wallpapers: [WEWallpaper]
+        let folderID: UUID?
+        let folderMembers: Set<String>?
         let searchText: String
         let showOnly: FRShowOnly
         let type: FRType
@@ -523,6 +557,8 @@ class ContentViewModel: DropDelegate {
     private func currentPipelineInput() -> PipelineInput {
         PipelineInput(
             wallpapers: wallpapers,
+            folderID: activeFolderID,
+            folderMembers: activeFolder?.members,
             searchText: searchText,
             showOnly: showOnly,
             type: type,
@@ -558,7 +594,8 @@ class ContentViewModel: DropDelegate {
                 guard let self else { return }
                 let sameItems = self.wallpaperPage.items.count == page.items.count &&
                     zip(self.wallpaperPage.items, page.items).allSatisfy { $0.hasSamePresentation(as: $1) }
-                if !sameItems || self.wallpaperPage.number != page.number || self.wallpaperPage.pageCount != page.pageCount {
+                if self.wallpaperPage.folderID != page.folderID || self.wallpaperPage.resultIDs != page.resultIDs ||
+                    !sameItems || self.wallpaperPage.number != page.number || self.wallpaperPage.pageCount != page.pageCount {
                     self.wallpaperPage = page
                 }
             }
@@ -567,6 +604,9 @@ class ContentViewModel: DropDelegate {
 
     private static func computePage(_ snapshot: PipelineInput) -> WallpaperPage {
         var input = snapshot
+        if let members = input.folderMembers {
+            input.wallpapers = input.wallpapers.filter { members.contains(LibraryFolder.key($0.id)) }
+        }
         input.importedPrefix = WallpaperLibrary.shared.importedDirectory.path
         if input.sortingBy == .recentlyAdded {
             input.additionDates = WallpaperLibrary.shared.additionDates(for: input.wallpapers)
@@ -575,17 +615,18 @@ class ContentViewModel: DropDelegate {
         let filtered = filtered(searched, input)
         let sorted = sorted(filtered, input)
 
+        let resultIDs = sorted.map(\.id)
         guard input.wallpapersPerPage > 0 else {
-            return WallpaperPage(items: sorted, number: 1, pageCount: 1)
+            return WallpaperPage(items: sorted, number: 1, pageCount: 1, resultIDs: resultIDs, folderID: input.folderID)
         }
         let pageCount = max(1, Int(ceil(Double(sorted.count) / Double(input.wallpapersPerPage))))
         let page = min(max(input.currentPage, 1), pageCount)
         let startIndex = (page - 1) * input.wallpapersPerPage
         guard startIndex < sorted.count else {
-            return WallpaperPage(items: [], number: page, pageCount: pageCount)
+            return WallpaperPage(items: [], number: page, pageCount: pageCount, resultIDs: resultIDs, folderID: input.folderID)
         }
         let endIndex = min(startIndex + input.wallpapersPerPage, sorted.count)
-        return WallpaperPage(items: Array(sorted[startIndex..<endIndex]), number: page, pageCount: pageCount)
+        return WallpaperPage(items: Array(sorted[startIndex..<endIndex]), number: page, pageCount: pageCount, resultIDs: resultIDs, folderID: input.folderID)
     }
 
     private static func searched(_ input: PipelineInput) -> [WEWallpaper] {
@@ -716,6 +757,7 @@ class ContentViewModel: DropDelegate {
                     comparison = left < right ? .orderedAscending : .orderedDescending
                 }
             }
+            if comparison == .orderedSame { return $0.id < $1.id }
             return input.sortingSequence == .increase
                 ? comparison == .orderedAscending
                 : comparison == .orderedDescending
@@ -810,28 +852,39 @@ class ContentViewModel: DropDelegate {
     }
 
     func performDrop(info: DropInfo) -> Bool {
-        let providers = info.itemProviders(for: [UTType.fileURL])
-        guard !providers.isEmpty else {
-            alertImportModal(which: .unknown)
-            return false
-        }
-        var urls: [URL] = []
+        importProviders(info.itemProviders(for: [UTType.fileURL]), into: activeFolderID)
+    }
+
+    func importProviders(_ providers: [NSItemProvider], into folderID: UUID?) -> Bool {
+        guard !providers.isEmpty else { return false }
+        let batch = ImportURLBatch(count: providers.count)
         let group = DispatchGroup()
-        for provider in providers {
+        for (index, provider) in providers.enumerated() {
             group.enter()
             provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
                 defer { group.leave() }
-                if let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) {
-                    urls.append(url)
-                }
+                let url = (item as? URL) ?? (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
+                if let url, url.isFileURL { batch.store(url, at: index) }
             }
         }
         group.notify(queue: .main) { [weak self] in
-            self?.importWallpapers(urls: urls)
+            let urls = batch.urls.compactMap { $0 }
+            self?.importWallpapers(urls: urls, into: folderID, unreadable: providers.count - urls.count)
         }
         return true
     }
-    
+
+    private final class ImportURLBatch: @unchecked Sendable {
+        private let lock = NSLock()
+        private(set) var urls: [URL?]
+        init(count: Int) { urls = Array(repeating: nil, count: count) }
+        func store(_ url: URL, at index: Int) {
+            lock.lock()
+            defer { lock.unlock() }
+            urls[index] = url
+        }
+    }
+
     public func refresh() {
         guard Thread.isMainThread else {
             DispatchQueue.main.async { [weak self] in self?.refresh() }

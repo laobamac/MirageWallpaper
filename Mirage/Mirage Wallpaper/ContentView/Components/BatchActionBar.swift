@@ -21,6 +21,8 @@ struct BatchActionBar: View {
     let selectedCount: Int
     let allSelected: Bool
     let hintText: String
+    var folderModel: ContentViewModel? = nil
+    var members: Set<String> = []
     let actions: [BatchActionItem]
     let onClose: () -> Void
     let onToggleSelectAll: () -> Void
@@ -64,6 +66,14 @@ struct BatchActionBar: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+            }
+
+            if let folderModel {
+                HStack(spacing: 8) {
+                    LibraryFolderActions(model: folderModel, members: members)
+                }
+                .buttonStyle(.bordered)
+                .fixedSize(horizontal: false, vertical: true)
             }
 
             if !actions.isEmpty {

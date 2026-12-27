@@ -23,7 +23,8 @@ struct ExplorerTopBar: SubviewOfContentView {
             Button {
                 viewModel.isFilterReveal.toggle()
             } label: {
-                Label("筛选", systemImage: "checklist.checked")
+                Label(viewModel.activeFolder?.name ?? L("文件夹与筛选"), systemImage: "sidebar.left")
+                    .lineLimit(1).frame(maxWidth: 144)
             }
             .buttonStyle(.borderedProminent)
             Button {

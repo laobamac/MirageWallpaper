@@ -31,6 +31,28 @@ final class GridMultiSelectController {
         isActive && selectedIDs.contains(id)
     }
 
+    func rememberAnchor(_ id: String) {
+        lastAnchorID = id
+    }
+
+    func toggleLibraryItem(_ id: String, in ids: [String]) {
+        if !isActive, let anchor = lastAnchorID, anchor != id, ids.contains(anchor) {
+            enter(selecting: anchor)
+        }
+        toggle(id, orderedIDs: ids)
+    }
+
+    func selectRange(through id: String, in ids: [String], extending: Bool) {
+        guard let anchor = lastAnchorID, let start = ids.firstIndex(of: anchor),
+              let end = ids.firstIndex(of: id) else {
+            enter(selecting: id)
+            return
+        }
+        let range = ids[min(start, end)...max(start, end)]
+        isActive = true
+        if extending { selectedIDs.formUnion(range) } else { selectedIDs = Set(range) }
+    }
+
     func enter(selecting id: String) {
         isActive = true
         selectedIDs = [id]
@@ -38,7 +60,7 @@ final class GridMultiSelectController {
     }
 
     func exit() {
-        guard isActive || !selectedIDs.isEmpty || isDragSelecting else { return }
+        guard isActive || !selectedIDs.isEmpty || isDragSelecting || lastAnchorID != nil else { return }
         isActive = false
         selectedIDs.removeAll()
         lastAnchorID = nil
@@ -62,6 +84,7 @@ final class GridMultiSelectController {
         isActive = true
         if selectedIDs.contains(id) {
             selectedIDs.remove(id)
+            if lastAnchorID == id { lastAnchorID = orderedIDs.first { selectedIDs.contains($0) } }
             if selectedIDs.isEmpty {
                 exit()
             }
@@ -149,6 +172,9 @@ final class GridMultiSelectController {
     }
 
     func reconcile(validIDs: [String]) {
+        if let anchor = lastAnchorID, !validIDs.contains(anchor) {
+            lastAnchorID = validIDs.first { selectedIDs.contains($0) }
+        }
         guard isActive else { return }
         let valid = Set(validIDs)
         let filtered = selectedIDs.intersection(valid)
@@ -224,6 +250,8 @@ final class GridFrameTracker {
         }
     }
 
+    func size(of id: String) -> CGSize? { frames[id]?.size }
+
     func columnCount(orderedIDs: [String]) -> Int? {
         var rows: [(midY: CGFloat, height: CGFloat, count: Int)] = []
         for id in orderedIDs {
@@ -298,6 +326,7 @@ struct GridDragSelectAnchor: NSViewRepresentable {
     let tracker: GridFrameTracker
     let orderedIDs: [String]
     let isEnabled: Bool
+    var library: ContentViewModel? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(controller: controller, tracker: tracker)
@@ -306,6 +335,7 @@ struct GridDragSelectAnchor: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let view = NSView(frame: .zero)
         view.translatesAutoresizingMaskIntoConstraints = false
+        context.coordinator.library = library
         context.coordinator.attach(to: view)
         context.coordinator.orderedIDs = orderedIDs
         context.coordinator.isEnabled = isEnabled
@@ -313,6 +343,7 @@ struct GridDragSelectAnchor: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.library = library
         context.coordinator.attach(to: nsView)
         context.coordinator.orderedIDs = orderedIDs
         context.coordinator.isEnabled = isEnabled
@@ -324,7 +355,66 @@ struct GridDragSelectAnchor: NSViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator {
+    final class Coordinator: NSObject, NSDraggingSource {
+        weak var library: ContentViewModel?
+        private var mouseDownEvent: NSEvent?
+        private var resultIDs: [String] { library?.wallpaperPage.resultIDs ?? orderedIDs }
+
+        func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+            context == .withinApplication ? .copy : []
+        }
+
+        private func startLibraryDrag(from view: NSView, index: Int) -> Bool {
+            guard let library, let event = mouseDownEvent, orderedIDs.indices.contains(index) else { return false }
+            let id = orderedIDs[index]
+            let members = controller.isSelected(id) ? controller.selectedIDs : [id]
+            guard let data = LibraryDrag(members: members).data else { return false }
+            let writer = NSPasteboardItem()
+            writer.setData(data, forType: NSPasteboard.PasteboardType(LibraryDrag.type.identifier))
+            let item = NSDraggingItem(pasteboardWriter: writer)
+            let point = view.convert(event.locationInWindow, from: nil)
+            let scale = view.window?.backingScaleFactor ?? 1
+            let pixels = WorkshopImageLoader.pixels(for: tracker.size(of: id) ?? CGSize(width: 180, height: 180), scale: scale)
+            let preview = library.wallpapersByID[id].flatMap { wallpaper in
+                let source = WorkshopImageLoader.Source(
+                    url: wallpaper.wallpaperDirectory.appending(path: wallpaper.project.preview),
+                    directory: wallpaper.wallpaperDirectory, relativePath: wallpaper.project.preview)
+                return WorkshopImageLoader.shared.cachedImage(source: source, variant: .init(pixels: pixels, animated: false))?.image
+            }
+            let size = CGSize(width: 100, height: 94)
+            let image = NSImage(size: size, flipped: false) { _ in
+                for offset in (0..<min(members.count, 3)).reversed() {
+                    let inset = CGFloat(offset) * 4
+                    let box = CGRect(x: 2 + inset, y: 2 + inset, width: 74, height: 74)
+                    NSColor.windowBackgroundColor.setFill()
+                    NSBezierPath(roundedRect: box, xRadius: 8, yRadius: 8).fill()
+                    NSColor.separatorColor.setStroke()
+                    NSBezierPath(roundedRect: box, xRadius: 8, yRadius: 8).stroke()
+                }
+                let thumb = preview ?? NSImage(systemSymbolName: "photo", accessibilityDescription: nil)
+                if let thumb {
+                    let frame = WallpaperLayout(source: thumb.size, bounds: CGRect(x: 6, y: 6, width: 66, height: 66),
+                                                fillMode: "contain", position: .center).frame
+                    thumb.draw(in: frame)
+                }
+                let text = NSAttributedString(string: String(members.count), attributes: [
+                    .font: NSFont.boldSystemFont(ofSize: 13), .foregroundColor: NSColor.white
+                ])
+                let badge = CGRect(x: 96 - max(24, text.size().width + 12), y: 68,
+                                   width: max(24, text.size().width + 12), height: 24)
+                NSColor.systemRed.setFill()
+                NSBezierPath(roundedRect: badge, xRadius: 12, yRadius: 12).fill()
+                text.draw(at: CGPoint(x: badge.midX - text.size().width / 2, y: badge.midY - text.size().height / 2))
+                return true
+            }
+            item.setDraggingFrame(CGRect(x: point.x - 40, y: point.y - 40, width: size.width, height: size.height),
+                                  contents: image)
+            cancelInteractionState()
+            library.isFilterReveal = true
+            view.beginDraggingSession(with: [item], event: event, source: self)
+            return true
+        }
+
         private enum KeyCode {
             static let a: UInt16 = 0
             static let escape: UInt16 = 53
@@ -341,7 +431,9 @@ struct GridDragSelectAnchor: NSViewRepresentable {
         private let tracker: GridFrameTracker
         private weak var anchorView: NSView?
 
-        var orderedIDs: [String] = []
+        var orderedIDs: [String] = [] {
+            didSet { if oldValue != orderedIDs { cancelInteractionState() } }
+        }
         var isEnabled = false {
             didSet {
                 if !isEnabled {
@@ -403,6 +495,7 @@ struct GridDragSelectAnchor: NSViewRepresentable {
             if didStartDragSelect {
                 controller.finishDragSelect()
             }
+            mouseDownEvent = nil
             pendingLongPressIndex = nil
             downItemIndex = nil
             longPressTriggered = false
@@ -462,8 +555,17 @@ struct GridDragSelectAnchor: NSViewRepresentable {
             lastWindowPoint = event.locationInWindow
             downItemIndex = index
 
+            if library != nil && (modifiers == .shift || modifiers == [.command, .shift]) {
+                controller.selectRange(through: orderedIDs[index], in: resultIDs, extending: modifiers.contains(.command))
+                suppressNextMouseUp = true
+                return true
+            }
             if modifiers == .command {
-                controller.toggle(orderedIDs[index], orderedIDs: orderedIDs, modifiers: modifiers)
+                if library != nil {
+                    controller.toggleLibraryItem(orderedIDs[index], in: resultIDs)
+                } else {
+                    controller.toggle(orderedIDs[index], orderedIDs: orderedIDs, modifiers: modifiers)
+                }
                 suppressNextMouseUp = true
                 return true
             }
@@ -478,6 +580,7 @@ struct GridDragSelectAnchor: NSViewRepresentable {
                 return false
             }
 
+            mouseDownEvent = event
             if controller.isActive {
                 mouseDownInMultiSelect = true
                 return true
@@ -512,6 +615,11 @@ struct GridDragSelectAnchor: NSViewRepresentable {
                 event.locationInWindow.x - downWindowPoint.x,
                 event.locationInWindow.y - downWindowPoint.y
             )
+
+            if library != nil, !longPressTriggered, !didStartDragSelect,
+               distance >= Self.dragStartThreshold, let index = downItemIndex, orderedIDs.indices.contains(index),
+               !controller.isActive || controller.isSelected(orderedIDs[index]),
+               startLibraryDrag(from: anchorView, index: index) { return true }
 
             if pendingLongPressIndex != nil && !longPressTriggered {
                 if distance > Self.dragStartThreshold {
@@ -585,7 +693,11 @@ struct GridDragSelectAnchor: NSViewRepresentable {
             let wasMultiSelectTap = mouseDownInMultiSelect && !didStartDragSelect
             let shouldSuppress = suppressNextMouseUp
             let tapIndex = downItemIndex
+            if library != nil, !controller.isActive, let index = pendingLongPressIndex, orderedIDs.indices.contains(index) {
+                controller.rememberAnchor(orderedIDs[index])
+            }
 
+            mouseDownEvent = nil
             pendingLongPressIndex = nil
             downItemIndex = nil
             longPressTriggered = false
@@ -599,7 +711,7 @@ struct GridDragSelectAnchor: NSViewRepresentable {
                 return !wasLongPress
             }
             if wasMultiSelectTap, let tapIndex, tapIndex >= 0, tapIndex < orderedIDs.count {
-                controller.toggle(orderedIDs[tapIndex], orderedIDs: orderedIDs)
+                controller.toggle(orderedIDs[tapIndex], orderedIDs: resultIDs)
                 return true
             }
             return shouldSuppress
@@ -615,7 +727,7 @@ struct GridDragSelectAnchor: NSViewRepresentable {
                modifiers == .command,
                canHandleSelectAll(in: window),
                !orderedIDs.isEmpty {
-                controller.selectAll(orderedIDs: orderedIDs)
+                controller.selectAll(orderedIDs: resultIDs)
                 return true
             }
             return false
@@ -623,7 +735,7 @@ struct GridDragSelectAnchor: NSViewRepresentable {
 
         private func canHandleSelectAll(in window: NSWindow) -> Bool {
             guard !(window.firstResponder is NSTextView) else { return false }
-            if controller.isActive { return true }
+            if library != nil || controller.isActive { return true }
             guard let anchorView, let scrollView = anchorView.enclosingScrollView else { return false }
             if let responderView = window.firstResponder as? NSView {
                 if responderView.isDescendant(of: scrollView) || responderView === window.contentView {

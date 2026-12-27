@@ -66,6 +66,7 @@ enum LegacyWorkshopMigration {
 
         let result = migrate(candidates)
         if !result.mappings.isEmpty {
+            AppDelegate.shared.contentViewModel.changeFolders { $0.remap(result.mappings) }
             WallpaperViewModel.remapPersistedPaths(result.mappings)
             PlaylistManager.remapPersistedWallpaperIDs(result.mappings)
             FavoritesManager.remapPersistedWallpaperIDs(result.mappings)

@@ -1748,7 +1748,9 @@ class WorkshopViewModel {
                 self.subscriptionCatalogItems.removeAll { $0.publishedFileId == id }
                 self.rebuildSubscriptionPage(startIndex: self.subscriptionStartIndex)
                 do {
-                    try WallpaperLibrary.shared.removeManagedWorkshopItem(workshopId: id)
+                    if let url = try WallpaperLibrary.shared.removeManagedWorkshopItem(workshopId: id) {
+                        AppDelegate.shared.contentViewModel.forgetRemovedWallpaper(url)
+                    }
                     self.refreshInstalledState(reconcileDownloads: true)
                 } catch {
                     self.subscriptionActionError = L("已取消订阅，但无法删除 Mirage 下载副本：%@", error.localizedDescription)
