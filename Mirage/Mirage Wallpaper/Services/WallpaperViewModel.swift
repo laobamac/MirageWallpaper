@@ -1541,7 +1541,7 @@ class WallpaperViewModel: PlaylistPlayback {
                     }
                 }
             }
-        case .video, .unsupported:
+        case .video, .image, .unsupported:
             break
         }
     }

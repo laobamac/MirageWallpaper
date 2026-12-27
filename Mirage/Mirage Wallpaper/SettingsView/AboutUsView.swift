@@ -62,7 +62,7 @@ struct AboutUsView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Mirage").bold().font(.largeTitle)
                             Text("macOS 动态壁纸引擎").font(.footnote).foregroundStyle(.secondary)
-                            Text("场景 · 网页 · 视频").font(.caption).foregroundStyle(.tertiary)
+                            Text("场景 · 网页 · 视频 · 图片").font(.caption).foregroundStyle(.tertiary)
                         }
                     }
 

@@ -5,6 +5,7 @@
 //
 
 import Cocoa
+import UniformTypeIdentifiers
 
 extension AppDelegate {
     @objc func openImportFromFolderPanel() {
@@ -12,9 +13,9 @@ extension AppDelegate {
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = [.folder, .movie, .mpeg4Movie, .quickTimeMovie]
+        panel.allowedContentTypes = [.folder, .movie, .mpeg4Movie, .quickTimeMovie] + WallpaperLibrary.pictureTypes + [UTType(filenameExtension: "apng") ?? .png]
         panel.prompt = L("导入")
-        panel.message = L("选择壁纸文件夹（含 project.json）或视频文件")
+        panel.message = L("选择壁纸文件夹（含 project.json）、图片或视频文件")
         panel.begin { [weak self] response in
             guard response == .OK, let self else { return }
             self.contentViewModel.importWallpapers(urls: panel.urls)

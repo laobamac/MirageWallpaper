@@ -635,7 +635,7 @@ struct WEProject: Codable, Equatable, Hashable {
 }
 
 enum WallpaperKind: String {
-    case scene, web, video, unsupported
+    case scene, web, video, image, unsupported
 
     var supportsDynamicLockScreen: Bool { self == .scene || self == .web || self == .video }
 
@@ -644,6 +644,7 @@ enum WallpaperKind: String {
         case "scene": self = .scene
         case "web": self = .web
         case "video": self = .video
+        case "image": self = .image
         default: self = .unsupported
         }
     }
@@ -653,6 +654,7 @@ enum WallpaperKind: String {
         case .scene: return L("场景")
         case .web: return L("网页")
         case .video: return L("视频")
+        case .image: return L("图片")
         case .unsupported: return L("不支持")
         }
     }
@@ -723,11 +725,11 @@ struct WEWallpaper: Codable, RawRepresentable, Identifiable, Equatable, Hashable
     }
 
     var supportsMobileMPKGExport: Bool {
-        isValid && [.video, .scene].contains(kind)
+        isValid && [.video, .scene, .image].contains(kind)
     }
 
     var supportsMiragePeerSync: Bool {
-        isValid && [.video, .scene, .web].contains(kind)
+        isValid && [.video, .scene, .web, .image].contains(kind)
     }
 
     var supportsBake: Bool {

@@ -249,7 +249,7 @@
 "在访达中显示" = "Show in Finder";
 "地址已复制" = "Address copied";
 "场景" = "Scene";
-"场景 · 网页 · 视频" = "Scene · Web · Video";
+"场景 · 网页 · 视频 · 图片" = "Scene · Web · Video · Image";
 "场景壁纸加载失败" = "Failed to Load Scene Wallpaper";
 "场景屏保组件不可用" = "Scene Screen Saver Component Unavailable";
 "场景屏保资源不完整" = "Scene Screen Saver Resources Are Incomplete";
@@ -1487,7 +1487,7 @@
 "管理设备与配对" = "Manage Devices & Pairing";
 "Mirage 互传" = "Mirage Sync";
 "官方 App (MPKG)" = "Official App (MPKG)";
-"与其他 Mirage Mobile 或 Mirage Wallpaper 互传原版视频、场景与网页壁纸。" = "Transfer original video, scene, and web wallpapers between Mirage Mobile and Mirage Wallpaper.";
+"与兼容的 Mirage Mobile 或 Mirage Wallpaper 设备互传原版图片、视频、场景和网页壁纸。" = "Transfer original images, videos, scenes, and web wallpapers between compatible devices running Mirage Mobile or Mirage Wallpaper.";
 "互传服务运行中" = "Sync Service Running";
 "互传服务未运行" = "Sync Service Stopped";
 "地址：%@ · 端口 %@" = "Address: %@ · Port %@";
@@ -1591,3 +1591,9 @@
 "预览仅以首个场景壁纸为参考，设置将应用于所选场景壁纸" = "Preview uses the first scene wallpaper as reference; settings apply to all selected scenes";
 "包含未信任网页壁纸：%@ 等 %d 项" = "Includes untrusted web wallpapers: %@ (%d total)";
 "包含未信任网页壁纸：%@" = "Includes untrusted web wallpapers: %@";
+
+"图片" = "Image";
+"图片布局" = "Image Layout";
+"选择壁纸文件夹（含 project.json）、图片或视频文件" = "Select wallpaper folders containing project.json, images, or videos.";
+"请选择壁纸项目、图片或 MP4、MOV、M4V 视频。" = "Choose a wallpaper project, image, or MP4, MOV, or M4V video.";
+"手动导入的项目、图片和视频壁纸" = "Manually imported projects, images, and video wallpapers";

@@ -4,9 +4,6 @@
 //  Copyright © 2026 王孝慈. All rights reserved.
 //
 
-//  Native Wallpaper Engine Android MPKG export for verified video wallpapers.
-//
-
 import Foundation
 
 enum MobileMPKGExporter {
@@ -19,6 +16,28 @@ enum MobileMPKGExporter {
         isCancelled: (() -> Bool)? = nil,
         progress: ((UInt64, UInt64) -> Void)? = nil
     ) throws {
+        if wallpaper.kind == .image {
+            guard wallpaper.isValid, let dimensions = WallpaperPicture.dimensions(at: wallpaper.entryURL) else {
+                throw MobileMPKGExportError.invalidProject
+            }
+            let stage = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: stage) }
+            try PictureMovie.write(source: wallpaper.entryURL, to: stage.appending(path: "wallpaper.mp4"),
+                                   size: PictureMovie.frameSize(dimensions), fill: "stretch", check: {
+                if isCancelled?() == true { throw CancellationError() }
+            })
+            let project = WEProject(file: "wallpaper.mp4", preview: wallpaper.project.preview,
+                                    title: wallpaper.project.title, type: "video")
+            let video = WEWallpaper(using: project, where: wallpaper.wallpaperDirectory, renderDirectory: stage)
+            try exportVideo(video, to: outputURL, isCancelled: isCancelled, progress: progress)
+        } else {
+            try exportVideo(wallpaper, to: outputURL, isCancelled: isCancelled, progress: progress)
+        }
+    }
+
+    private static func exportVideo(_ wallpaper: WEWallpaper, to outputURL: URL,
+                                    isCancelled: (() -> Bool)?, progress: ((UInt64, UInt64) -> Void)?) throws {
         guard wallpaper.isValid, wallpaper.kind == .video else {
             throw MobileMPKGExportError.unsupportedWallpaperType(wallpaper.kind)
         }

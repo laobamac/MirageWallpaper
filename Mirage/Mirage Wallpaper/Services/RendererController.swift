@@ -987,7 +987,7 @@ final class RendererController {
         let token = UUID().uuidString
         queryLock.lock()
         guard !shuttingDown, !suspended,
-              wallpaper.kind == .scene || wallpaper.kind == .video else {
+              wallpaper.kind == .scene || wallpaper.kind == .video || wallpaper.kind == .image else {
             queryLock.unlock()
             DispatchQueue.main.async { completion(false) }
             return token
@@ -1055,6 +1055,8 @@ final class RendererController {
                     environment["DYLD_FALLBACK_LIBRARY_PATH"] = environment["DYLD_FALLBACK_LIBRARY_PATH"]
                         .map { "\(frameworks.path):\($0)" } ?? frameworks.path
                 }
+            } else if wallpaper.kind == .image {
+                arguments += ["--image", wallpaper.resolvedEntryURL.path]
             } else {
                 arguments += [wallpaper.renderDirectory.path, "--volume", "0"]
             }
@@ -1221,14 +1223,14 @@ final class RendererController {
         switch kind {
         case .scene: name = "SceneWallpaper"
         case .web: name = "WebWallpaper"
-        case .video: name = "VideoWallpaper"
+        case .video, .image: name = "VideoWallpaper"
         case .unsupported: return nil
         }
         let bundled = renderersDir.appending(path: name)
         if FileManager.default.fileExists(atPath: bundled.path) {
             return bundled
         }
-        return Self.devFallback[kind]
+        return Self.devFallback[kind == .image ? .video : kind]
     }
 
     private var sceneAssetsDir: URL {
@@ -1540,6 +1542,10 @@ final class RendererController {
             }
             args += ["--control-stdin", "--deferred-show"]
 
+        case .image:
+            args += ["--image", wallpaper.resolvedEntryURL.path, "--display-id", String(displayID),
+                     "--fill", options.fillMode.rawValue, "--control-stdin", "--deferred-show"]
+
         case .video:
             args += [wallpaper.renderDirectory.path]
             args += ["--display-id", String(displayID)]
@@ -1555,7 +1561,7 @@ final class RendererController {
             return false
         }
 
-        if wallpaper.kind == .scene || wallpaper.kind == .video {
+        if wallpaper.kind == .scene || wallpaper.kind == .video || wallpaper.kind == .image {
             args += ["--position-x", String(options.position.x),
                      "--position-y", String(options.position.y)]
             if wallpaper.kind == .scene { args += ["--fill", options.fillMode.rawValue] }
@@ -3519,7 +3525,7 @@ final class RendererController {
     }
 
     private func sendPosition(_ position: WallpaperPosition, to handle: RendererProcess) {
-        guard handle.wallpaper.kind == .scene || handle.wallpaper.kind == .video else { return }
+        guard handle.wallpaper.kind == .scene || handle.wallpaper.kind == .video || handle.wallpaper.kind == .image else { return }
         handle.send(["cmd": "position", "x": position.x, "y": position.y])
     }
 
@@ -3672,7 +3678,7 @@ final class RendererController {
                 guard let property = props[key] else { continue }
                 handle.send(Self.propertyCommand(key: key, property: property))
             }
-        case .video, .unsupported:
+        case .video, .image, .unsupported:
             break
         }
     }

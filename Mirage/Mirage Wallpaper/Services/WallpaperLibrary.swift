@@ -6,9 +6,13 @@
 
 import AppKit
 import AVFoundation
+import ImageIO
+import UniformTypeIdentifiers
 import Foundation
 
 enum WPImportError: LocalizedError, Identifiable {
+    case batch(String)
+    case invalidImage
     case permissionDenied
     case doesNotContainWallpaper
     case unsupportedType
@@ -19,6 +23,8 @@ enum WPImportError: LocalizedError, Identifiable {
 
     var errorDescription: String? {
         switch self {
+        case .batch(let details): return details
+        case .invalidImage: return L("无法读取所选图片")
         case .permissionDenied: return L("没有访问权限")
         case .doesNotContainWallpaper: return L("文件夹内没有壁纸")
         case .unsupportedType: return L("不支持的壁纸类型")
@@ -29,9 +35,10 @@ enum WPImportError: LocalizedError, Identifiable {
 
     var recoverySuggestion: String? {
         switch self {
+        case .batch, .invalidImage: return nil
         case .permissionDenied: return L("请在“系统设置 - 隐私与安全性”中授予访问权限后重试。")
         case .doesNotContainWallpaper: return L("所选文件夹需包含 project.json，请确认后重试。")
-        case .unsupportedType: return L("Mirage 仅支持 场景 / 网页 / 视频 类壁纸。")
+        case .unsupportedType: return L("请选择壁纸项目、图片或 MP4、MOV、M4V 视频。")
         case .copyFailed: return L("请检查磁盘空间与权限后重试。")
         case .unknown: return nil
         }
@@ -205,7 +212,7 @@ final class WallpaperLibrary {
         for directory in legacyWorkshopDirectories where containsWorkshopWallpaper(in: directory) {
             append(.legacyWorkshop, L("Mirage 旧版下载目录"), L("尚未迁移的 Mirage 创意工坊壁纸"), directory)
         }
-        append(.imported, L("导入壁纸目录"), L("手动导入或由视频创建的本地壁纸"), importedDirectory, always: true)
+        append(.imported, L("导入壁纸目录"), L("手动导入的项目、图片和视频壁纸"), importedDirectory, always: true)
         return result
     }
 
@@ -505,11 +512,69 @@ final class WallpaperLibrary {
         return dest
     }
 
+    static let pictureTypes: [UTType] = [.png, .jpeg, .heic, .heif, .gif, .tiff, .bmp, .webP]
+
+    @discardableResult
+    func importPicture(at url: URL) throws -> URL {
+        let directory = importedDirectory
+        let stage = directory.appending(path: ".mirage-picture-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let title = url.deletingPathExtension().lastPathComponent
+        let name = title.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        let original = "original." + url.pathExtension.lowercased()
+        let copy = stage.appending(path: original)
+        let destination = uniqueDestination(for: name.isEmpty ? "Image" : name)
+        do {
+            try fm.createDirectory(at: stage, withIntermediateDirectories: false)
+            defer { try? fm.removeItem(at: stage) }
+            let resolved = url.resolvingSymlinksInPath()
+            guard try resolved.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                throw WPImportError.invalidImage
+            }
+            try fm.copyItem(at: resolved, to: copy)
+            guard let source = CGImageSourceCreateWithURL(copy as CFURL, nil),
+                  let identifier = CGImageSourceGetType(source) as String?,
+                  let actual = UTType(identifier),
+                  Self.pictureTypes.contains(where: { actual.conforms(to: $0) }),
+                  let size = WallpaperPicture.dimensions(source),
+                  let preview = WallpaperPicture.decode(source, maxPixel: 640) else {
+                throw WPImportError.invalidImage
+            }
+            let animated = CGImageSourceGetCount(source) > 1 && (actual == .gif || actual == .png || actual == .webP)
+            let previewName = "preview.jpg"
+            guard let output = CGImageDestinationCreateWithURL(stage.appending(path: previewName) as CFURL,
+                                                                UTType.jpeg.identifier as CFString, 1, nil) else {
+                throw WPImportError.invalidImage
+            }
+            CGImageDestinationAddImage(output, preview, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
+            guard CGImageDestinationFinalize(output) else { throw WPImportError.invalidImage }
+            if animated {
+                try PictureMovie.write(source: copy, to: stage.appending(path: "animation.mp4"),
+                                       size: PictureMovie.frameSize(size), animated: true, fill: "stretch")
+            }
+            let project = WEProject(file: animated ? "animation.mp4" : original,
+                                    preview: previewName, title: title, type: animated ? "video" : "image")
+            try JSONEncoder().encode(project).write(to: stage.appending(path: "project.json"), options: .atomic)
+            try fm.moveItem(at: stage, to: destination)
+        } catch let error as WPImportError {
+            throw error
+        } catch let error as WallpaperBakeError {
+            throw WPImportError.batch(error.localizedDescription)
+        } catch {
+            throw WPImportError.copyFailed(error.localizedDescription)
+        }
+        recordAdded(at: destination)
+        libraryDidChange(at: destination)
+        return destination
+    }
+
     @discardableResult
     func importAny(at url: URL) throws -> URL {
         let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
         if isDir {
             return try importWallpaperFolder(at: url)
+        } else if let type = UTType(filenameExtension: url.pathExtension),
+                  Self.pictureTypes.contains(where: { type.conforms(to: $0) }) || url.pathExtension.lowercased() == "apng" {
+            return try importPicture(at: url)
         } else {
             return try importVideoFile(at: url)
         }

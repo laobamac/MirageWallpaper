@@ -57,7 +57,7 @@ struct WallpaperBakeView: View {
     private var isBatch: Bool { wallpapers.count > 1 }
     private var hasScene: Bool { wallpapers.contains { $0.kind == .scene } }
     private var hasWeb: Bool { wallpapers.contains { $0.kind == .web } }
-    private var hasNonWeb: Bool { wallpapers.contains { $0.kind != .web } }
+    private var hasAudio: Bool { wallpapers.contains { $0.kind == .video || $0.kind == .scene } }
     private var hasNonVideo: Bool { wallpapers.contains { $0.kind != .video } }
     private var untrustedWebWallpapers: [WEWallpaper] {
         wallpapers.filter { $0.kind == .web && !WallpaperViewModel.isWallpaperTrusted($0) }
@@ -108,7 +108,7 @@ struct WallpaperBakeView: View {
                 if hasScene {
                     Stepper(value: $settings.warmup, in: 0...10) { Text(L("预热：%d 秒", settings.warmup)) }
                 }
-                if hasNonWeb {
+                if hasAudio {
                     Toggle("包含壁纸自身音频", isOn: $settings.audio)
                 }
                 if hasNonVideo { Toggle("高画质（文件更大）", isOn: $settings.highQuality) }

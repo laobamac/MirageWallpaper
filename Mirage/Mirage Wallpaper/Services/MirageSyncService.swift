@@ -382,6 +382,7 @@ final class MirageSyncService: NSObject, ObservableObject, @unchecked Sendable {
 
         let syncType: MirageSyncProtocol.WallpaperType?
         switch wallpaper.kind {
+        case .image: syncType = .image
         case .video: syncType = .video
         case .scene: syncType = .scene
         case .web: syncType = .web

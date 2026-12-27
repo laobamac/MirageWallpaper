@@ -380,6 +380,14 @@ class ContentViewModel: DropDelegate {
 
     init(observeLibrary: Bool = true) {
         guard observeLibrary else { return }
+        let typeMigration = "FRTypeImageMigration"
+        if !UserDefaults.standard.bool(forKey: typeMigration) {
+            if [15, 31].contains(type.rawValue) {
+                type = .all
+                UserDefaults.standard.set(type.rawValue, forKey: "FRType")
+            }
+            UserDefaults.standard.set(true, forKey: typeMigration)
+        }
         let showOnlyMigrationKey = "FRShowOnlyMigrationV2"
         if !UserDefaults.standard.bool(forKey: showOnlyMigrationKey) {
             if let legacyRaw = UserDefaults.standard.object(forKey: "FRShowOnly") as? Int {
@@ -621,6 +629,8 @@ class ContentViewModel: DropDelegate {
                 type = .preset
             } else {
                 switch wallpaper.project.type.lowercased() {
+                case "image":
+                    type = .image
                 case "video":
                     type = .video
                 case "scene":
@@ -633,8 +643,7 @@ class ContentViewModel: DropDelegate {
                     break
                 }
             }
-            let selectedTypes = input.type == .legacyAll ? FRType.all : input.type
-            guard selectedTypes.contains(type) else { return false }
+            guard input.type.contains(type) else { return false }
 
             var ageRating: FRAgeRating
             switch wallpaper.project.contentrating {

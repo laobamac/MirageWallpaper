@@ -30,14 +30,14 @@ enum MobileWallpaperExportService {
         let propertyOverridesJSON = wallpaper.kind == .scene && options.preRendered == nil
             ? serializedPropertyOverrides(for: wallpaper)
             : nil
-        let progress = MobileTransferProgressModel.shared
         // Coordinate mobile pre-renders with desktop baking to avoid GPU memory contention.
-        let queue = wallpaper.kind == .scene && options.preRendered != nil
+        let queue = wallpaper.kind == .image || (wallpaper.kind == .scene && options.preRendered != nil)
             ? WallpaperBakeService.renderQueue
             : conversionQueue
         try await withCheckedThrowingContinuation {
             (continuation: CheckedContinuation<Void, Error>) in
             queue.async {
+                let progress = MobileTransferProgressModel.shared
                 do {
                     if cancellation?.isCancelled == true { throw CancellationError() }
                     try FileManager.default.createDirectory(
@@ -45,7 +45,7 @@ enum MobileWallpaperExportService {
                         withIntermediateDirectories: true
                     )
                     switch wallpaper.kind {
-                    case .video:
+                    case .video, .image:
                         try MobileMPKGExporter.export(
                             wallpaper,
                             to: output,

@@ -213,20 +213,22 @@ struct WallpaperPreview: SubviewOfContentView {
                             isConfirmingUnsubscribe: $isConfirmingUnsubscribe
                         )
 
-                        sectionHeader("播放控制")
+                        sectionHeader(previewWallpaper.kind == .image ? "图片布局" : "播放控制")
                         VStack(spacing: 16) {
-                            HStack {
-                                Label("音量", systemImage: "speaker.wave.3.fill")
-                                Spacer()
-                                MirageSlider(value: Binding(
-                                    get: { wallpaperViewModel.playVolume },
-                                    set: { wallpaperViewModel.setVolume($0, for: displayKey) }), in: 0...1,
-                                    onEditingChanged: { editing in
-                                        if !editing { wallpaperViewModel.flushInteractiveChanges(for: displayKey) }
-                                    })
-                                    .frame(width: 100)
-                                Text(String(format: "%.0f", wallpaperViewModel.playVolume * 100) + "%")
-                                    .frame(width: 35)
+                            if previewWallpaper.kind != .image {
+                                HStack {
+                                    Label("音量", systemImage: "speaker.wave.3.fill")
+                                    Spacer()
+                                    MirageSlider(value: Binding(
+                                        get: { wallpaperViewModel.playVolume },
+                                        set: { wallpaperViewModel.setVolume($0, for: displayKey) }), in: 0...1,
+                                        onEditingChanged: { editing in
+                                            if !editing { wallpaperViewModel.flushInteractiveChanges(for: displayKey) }
+                                        })
+                                        .frame(width: 100)
+                                    Text(String(format: "%.0f", wallpaperViewModel.playVolume * 100) + "%")
+                                        .frame(width: 35)
+                                }
                             }
                             if previewWallpaper.kind == .scene ||
                                 previewWallpaper.kind == .video {
@@ -244,7 +246,7 @@ struct WallpaperPreview: SubviewOfContentView {
                                     .frame(width: 35)
                                 }
                             }
-                            if previewWallpaper.kind == .video {
+                            if previewWallpaper.kind == .video || previewWallpaper.kind == .image {
                                 HStack {
                                     Label("填充模式", systemImage: "aspectratio.fill")
                                     Spacer()
@@ -259,7 +261,7 @@ struct WallpaperPreview: SubviewOfContentView {
                         }
 
                         if previewWallpaper.kind == .scene ||
-                            previewWallpaper.kind == .video {
+                            previewWallpaper.kind == .video || previewWallpaper.kind == .image {
                             sectionHeader("画面位置")
                             positionControls
                         }
@@ -276,18 +278,19 @@ struct WallpaperPreview: SubviewOfContentView {
                             .disabled(wallpaperViewModel.controlState.colorAdjustment.isIdentity)
                         }
 
-                        sectionHeader("壁纸属性")
-                        if propertyRows.isEmpty {
-                            PropertyEmptyState()
-                        } else {
-                            ForEach(visibleRows) { entry in
-                                PropertyRow(wallpaper: previewWallpaper, key: entry.id,
-                                    property: entry.property, valueState: entry.state,
-                                    displayKey: displayKey, conditions: conditions)
-                                    .environment(wallpaperViewModel)
+                        if previewWallpaper.kind != .image {
+                            sectionHeader("壁纸属性")
+                            if propertyRows.isEmpty {
+                                PropertyEmptyState()
+                            } else {
+                                ForEach(visibleRows) { entry in
+                                    PropertyRow(wallpaper: previewWallpaper, key: entry.id,
+                                        property: entry.property, valueState: entry.state,
+                                        displayKey: displayKey, conditions: conditions)
+                                        .environment(wallpaperViewModel)
+                                }
                             }
                         }
-
                         sectionHeader("壁纸")
                         VStack(spacing: 3) {
                             Button {

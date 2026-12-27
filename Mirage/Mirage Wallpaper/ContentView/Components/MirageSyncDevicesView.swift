@@ -53,7 +53,7 @@ struct MirageSyncDevicesView: View {
             Text("Mirage 互传")
                 .font(.largeTitle)
                 .multilineTextAlignment(.center)
-            Text("与其他 Mirage Mobile 或 Mirage Wallpaper 互传原版视频、场景与网页壁纸。")
+            Text("与兼容的 Mirage Mobile 或 Mirage Wallpaper 设备互传原版图片、视频、场景和网页壁纸。")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

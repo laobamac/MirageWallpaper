@@ -163,6 +163,7 @@ struct WorkshopItemCard: View {
         case .scene: return .purple
         case .web: return .orange
         case .video: return .blue
+        case .image: return .teal
         case .unsupported: return .gray
         }
     }

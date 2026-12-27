@@ -56,6 +56,7 @@ enum MirageSyncProtocol {
     }
 
     enum Capability: String, Codable, CaseIterable, Sendable {
+        case rawImage = "raw-image"
         case rawVideo = "raw-video"
         case rawScene = "raw-scene"
         case rawWeb = "raw-web"
@@ -101,12 +102,14 @@ enum MirageSyncProtocol {
     }
 
     enum WallpaperType: String, Codable, Sendable {
+        case image
         case video
         case scene
         case web
 
         var requiredCapability: Capability {
             switch self {
+            case .image: return .rawImage
             case .video: return .rawVideo
             case .scene: return .rawScene
             case .web: return .rawWeb

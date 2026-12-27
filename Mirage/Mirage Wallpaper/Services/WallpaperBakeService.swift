@@ -278,7 +278,7 @@ final class WallpaperBakeService: ObservableObject {
         try job.cancellation.check()
         let renderDuration = job.renderDuration ?? Double(job.settings.duration)
         guard renderDuration.isFinite, (1...600).contains(renderDuration),
-              job.settings.isValid, job.snapshot.speed.isFinite, (0.1...4).contains(job.snapshot.speed) else {
+              job.settings.isValid, job.wallpaper.kind == .image || (job.snapshot.speed.isFinite && (0.1...4).contains(job.snapshot.speed)) else {
             throw WallpaperBakeError.code("invalid_request")
         }
         let source = job.wallpaper.resolvedEntryURL
@@ -291,6 +291,7 @@ final class WallpaperBakeService: ObservableObject {
         switch job.wallpaper.kind {
         case .scene: name = "SceneBaker"
         case .web: name = "WebBaker"
+        case .image: name = "PictureMovie"
         case .video: name = "VideoBaker"
         case .unsupported: throw WallpaperBakeError.code("invalid_source")
         }
@@ -301,7 +302,13 @@ final class WallpaperBakeService: ObservableObject {
         let preset = "macos-clang-release"
         #endif
         let relative = job.wallpaper.kind == .scene ? "SceneRenderer/build/\(preset)" : job.wallpaper.kind == .web ? "WebRenderer/build/release" : "VideoRenderer/build/release"
-        let binary = fm.isExecutableFile(atPath: bundled.path) ? bundled : projectRoot.appending(path: "\(relative)/Tools/\(name)/\(name)")
+        let binary: URL
+        if job.wallpaper.kind == .image {
+            guard let host = Bundle.main.executableURL else { throw WallpaperBakeError.code("helper_missing") }
+            binary = host
+        } else {
+            binary = fm.isExecutableFile(atPath: bundled.path) ? bundled : projectRoot.appending(path: "\(relative)/Tools/\(name)/\(name)")
+        }
         guard fm.isExecutableFile(atPath: binary.path) else { throw WallpaperBakeError.code("helper_missing") }
         let assetBundle = resources.appending(path: "assets")
         let assets = fm.fileExists(atPath: assetBundle.path) ? assetBundle : projectRoot.appending(path: "assets")
@@ -318,12 +325,59 @@ final class WallpaperBakeService: ObservableObject {
             "cache": cache.path, "output": output.path, "properties": properties,
             "storage": job.snapshot.scriptStorage ?? [:], "width": job.settings.width, "height": job.settings.height,
             "fps": job.settings.fps, "duration": renderDuration, "warmup": job.settings.warmup,
-            "audio": job.settings.audio && job.wallpaper.kind != .web, "volume": job.volume,
-            "speed": job.wallpaper.kind == .web ? 1.0 : Double(job.snapshot.speed), "seed": job.settings.seed,
+            "audio": job.settings.audio && job.wallpaper.kind != .web && job.wallpaper.kind != .image, "volume": job.volume,
+            "speed": job.wallpaper.kind == .web || job.wallpaper.kind == .image ? 1.0 : Double(job.snapshot.speed), "seed": job.settings.seed,
             "fillMode": job.snapshot.fillMode, "positionX": job.snapshot.position.x, "positionY": job.snapshot.position.y,
             "quality": job.settings.highQuality ? "high" : "standard"
         ]
         let requestURL = stage.appending(path: "request.json")
+        if job.wallpaper.kind == .image {
+            try PictureMovie.write(source: source, to: output,
+                size: CGSize(width: job.settings.width, height: job.settings.height),
+                fps: job.settings.fps, duration: renderDuration, highQuality: job.settings.highQuality,
+                fill: job.snapshot.fillMode, position: job.snapshot.position, adjustment: job.snapshot.colorAdjustment ?? .init(),
+                check: job.cancellation.check) { frame, count in
+                update("progress", WallpaperBakeProgress(completed: Double(frame), total: Double(count)), nil)
+            }
+        } else {
+            try runHelper(job, request: request, requestURL: requestURL, binary: binary,
+                          stage: stage, resources: resources, logURL: logURL, update: update)
+        }
+        let after = try WallpaperBakeIO.digest(roots, check: job.cancellation.check) { update("rechecking", $0, nil) }
+        guard before == after else { throw WallpaperBakeError.code("source_changed") }
+        update("preview", nil, nil)
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: output))
+        generator.appliesPreferredTrackTransform = true
+        let image = try generator.copyCGImage(at: .zero, actualTime: nil)
+        guard let preview = NSBitmapImageRep(cgImage: image).representation(using: .jpeg,
+            properties: [.compressionFactor: 0.85]) else { throw WallpaperBakeError.code("decode_failed") }
+        try preview.write(to: stage.appending(path: "preview.jpg"), options: .atomic)
+        update("finalizing", nil, nil)
+        var project = WEProject(author: job.wallpaper.project.resolvedAuthor, contentrating: job.wallpaper.project.contentrating,
+            file: "wallpaper.mp4", preview: "preview.jpg", tags: job.wallpaper.project.tags,
+            title: job.title, type: "video")
+        project.mirageBake = WallpaperBakeMetadata(id: job.id, sourceTitle: job.wallpaper.project.title,
+            sourceKind: job.wallpaper.kind.rawValue, sourceDigest: before, createdAt: Date(),
+            width: job.settings.width, height: job.settings.height, fps: job.settings.fps, duration: job.settings.duration)
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(project).write(to: stage.appending(path: "project.json"), options: .atomic)
+        var receipt = request
+        if job.wallpaper.kind == .image { receipt["colorAdjustment"] = (job.snapshot.colorAdjustment ?? .init()).dictionary }
+        receipt.removeValue(forKey: "output"); receipt.removeValue(forKey: "cache")
+        receipt["sourceDigest"] = before; receipt["rendererDigest"] = try WallpaperBakeIO.digest([binary], check: job.cancellation.check)
+        try JSONSerialization.data(withJSONObject: receipt, options: [.prettyPrinted, .sortedKeys]).write(to: stage.appending(path: "bake.json"), options: .atomic)
+        try? fm.removeItem(at: cache); try? fm.removeItem(at: requestURL)
+        try? fm.removeItem(at: stage.appending(path: "decoded.mp4"))
+        try job.cancellation.check()
+        let destination = job.destination.appendingPathComponent("Mirage-Baked-\(job.id.uuidString)", isDirectory: true)
+        try fm.moveItem(at: stage, to: destination)
+        return destination
+    }
+
+    nonisolated private static func runHelper(_ job: Request, request: [String: Any], requestURL: URL,
+                                              binary: URL, stage: URL, resources: URL, logURL: URL,
+                                              update: @escaping (String, WallpaperBakeProgress?, URL?) -> Void) throws {
+        let fm = FileManager.default
         try JSONSerialization.data(withJSONObject: request, options: [.sortedKeys]).write(to: requestURL, options: .atomic)
         let process = Process(), pipe = Pipe()
         process.executableURL = binary; process.arguments = [requestURL.path]
@@ -375,34 +429,6 @@ final class WallpaperBakeService: ObservableObject {
         process.waitUntilExit()
         try job.cancellation.check()
         guard process.terminationStatus == 0, complete, failure == nil else { throw WallpaperBakeError.code(failure ?? "render_failed") }
-        let after = try WallpaperBakeIO.digest(roots, check: job.cancellation.check) { update("rechecking", $0, nil) }
-        guard before == after else { throw WallpaperBakeError.code("source_changed") }
-        update("preview", nil, nil)
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: output))
-        generator.appliesPreferredTrackTransform = true
-        let image = try generator.copyCGImage(at: .zero, actualTime: nil)
-        guard let preview = NSBitmapImageRep(cgImage: image).representation(using: .jpeg,
-            properties: [.compressionFactor: 0.85]) else { throw WallpaperBakeError.code("decode_failed") }
-        try preview.write(to: stage.appending(path: "preview.jpg"), options: .atomic)
-        update("finalizing", nil, nil)
-        var project = WEProject(author: job.wallpaper.project.resolvedAuthor, contentrating: job.wallpaper.project.contentrating,
-            file: "wallpaper.mp4", preview: "preview.jpg", tags: job.wallpaper.project.tags,
-            title: job.title, type: "video")
-        project.mirageBake = WallpaperBakeMetadata(id: job.id, sourceTitle: job.wallpaper.project.title,
-            sourceKind: job.wallpaper.kind.rawValue, sourceDigest: before, createdAt: Date(),
-            width: job.settings.width, height: job.settings.height, fps: job.settings.fps, duration: job.settings.duration)
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(project).write(to: stage.appending(path: "project.json"), options: .atomic)
-        var receipt = request
-        receipt.removeValue(forKey: "output"); receipt.removeValue(forKey: "cache")
-        receipt["sourceDigest"] = before; receipt["rendererDigest"] = try WallpaperBakeIO.digest([binary], check: job.cancellation.check)
-        try JSONSerialization.data(withJSONObject: receipt, options: [.prettyPrinted, .sortedKeys]).write(to: stage.appending(path: "bake.json"), options: .atomic)
-        try? fm.removeItem(at: cache); try? fm.removeItem(at: requestURL)
-        try? fm.removeItem(at: stage.appending(path: "decoded.mp4"))
-        try job.cancellation.check()
-        let destination = job.destination.appendingPathComponent("Mirage-Baked-\(job.id.uuidString)", isDirectory: true)
-        try fm.moveItem(at: stage, to: destination)
-        return destination
     }
 
 }

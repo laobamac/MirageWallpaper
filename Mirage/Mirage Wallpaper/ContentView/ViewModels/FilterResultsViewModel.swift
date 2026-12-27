@@ -153,7 +153,8 @@ struct FRType: FilterResultsModel {
         "视频",
         "网页",
         "应用程序",
-        "预设"
+        "预设",
+        "图片"
     ]
     static let scene            = FRType(rawValue: 1 << 0)
     static let video            = FRType(rawValue: 1 << 1)
@@ -161,8 +162,8 @@ struct FRType: FilterResultsModel {
     static let application      = FRType(rawValue: 1 << 3)
     static let preset           = FRType(rawValue: 1 << 4)
     
-    static let legacyAll        = FRType(rawValue: 0b1111)
-    static let all: FRType      = [.scene, .video, .web, .application, .preset]
+    static let image            = FRType(rawValue: 1 << 5)
+    static let all: FRType      = [.scene, .video, .web, .application, .preset, .image]
     static let none: FRType     = []
 }
 
@@ -400,7 +401,7 @@ enum FRResolutionFilter {
         }
         let kinds: [Kind]
         switch wallpaper.kind {
-        case .video, .scene, .web:
+        case .video, .scene, .web, .image:
             kinds = measuredKinds(for: wallpaper)
         default:
             kinds = wallpaper.project.tags?.compactMap { kind(forTag: normalized($0)) } ?? []
@@ -465,6 +466,11 @@ enum FRResolutionFilter {
 
         var result: [Kind] = []
         switch wallpaper.kind {
+        case .image:
+            if let size = WallpaperPicture.dimensions(at: wallpaper.entryURL),
+               let kind = kind(for: Dimensions(width: Int(size.width), height: Int(size.height))) {
+                result = [kind]
+            }
         case .video:
             if let dimensions = videoDimensions(at: wallpaper.resolvedEntryURL),
                let kind = kind(for: dimensions) {
