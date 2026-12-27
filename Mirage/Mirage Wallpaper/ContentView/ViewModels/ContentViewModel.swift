@@ -177,11 +177,26 @@ class ContentViewModel: DropDelegate {
         let items: [WEWallpaper]
         let byID: [String: WEWallpaper]
         let folderKeys: Set<String>
+        let authors: [String: InstalledAuthorSource]
+        let workshopIDs: Set<String>
 
         init(_ items: [WEWallpaper]) {
             self.items = items
             folderKeys = Set(items.map { LibraryFolder.key($0.id) })
             byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let sources = items.isEmpty ? [] : WallpaperLibrary.shared.librarySources
+            var authors: [String: InstalledAuthorSource] = [:]
+            var workshopIDs = Set<String>()
+            for wallpaper in items {
+                let id = wallpaper.verifiedWorkshopID(in: sources)
+                if let id { workshopIDs.insert(id) }
+                let credit = wallpaper.project.resolvedAuthor
+                if id != nil || credit != nil {
+                    authors[wallpaper.id] = InstalledAuthorSource(workshopID: id, credit: credit)
+                }
+            }
+            self.authors = authors
+            self.workshopIDs = workshopIDs
         }
     }
 
@@ -194,7 +209,10 @@ class ContentViewModel: DropDelegate {
     }
 
     var librarySnapshot = LibrarySnapshot([]) {
-        didSet { scheduleRecomputePage() }
+        didSet {
+            authorIndex?.setInstalled(librarySnapshot.workshopIDs)
+            scheduleRecomputePage()
+        }
     }
 
     var wallpapers: [WEWallpaper] { librarySnapshot.items }
@@ -349,6 +367,7 @@ class ContentViewModel: DropDelegate {
             searchDebounceWorkItem?.cancel()
             let work = DispatchWorkItem { [weak self] in
                 guard let self else { return }
+                self.updateAuthorSearch()
                 if self.currentPage != 1 {
                     self.currentPage = 1  // its didSet schedules the recompute
                 } else {
@@ -361,6 +380,49 @@ class ContentViewModel: DropDelegate {
     }
 
     private var searchDebounceWorkItem: DispatchWorkItem?
+    let authorIndex: InstalledAuthorIndex?
+    private(set) var authorFilter: InstalledAuthorSource?
+    private var previousSearch: (text: String, page: Int)?
+    var authorLookupEnabled = true {
+        didSet { if oldValue != authorLookupEnabled { updateAuthorSearch() } }
+    }
+
+    var authorFilterTitle: String? {
+        guard let authorFilter else { return nil }
+        if let id = authorFilter.workshopID, let author = authorIndex?.entries[id] {
+            return L("作者：%@", author.name ?? authorFilter.credit ?? author.steamID)
+        }
+        if let credit = authorFilter.credit { return L("相同署名：%@", credit) }
+        return authorIndex?.isLoading == true ? L("正在获取作者信息…") : L("无法获取该壁纸的作者")
+    }
+
+    func showSameAuthor(as wallpaper: WEWallpaper) {
+        guard let source = librarySnapshot.authors[wallpaper.id] else { return }
+        if authorFilter == nil { previousSearch = (searchText, wallpaperPage.number) }
+        authorFilter = source
+        searchText = ""
+        searchDebounceWorkItem?.cancel()
+        updateAuthorSearch()
+        currentPage = 1
+    }
+
+    func clearAuthorFilter() {
+        guard authorFilter != nil else { return }
+        authorFilter = nil
+        let restore = searchText.isEmpty ? previousSearch : nil
+        previousSearch = nil
+        if let restore { searchText = restore.text }
+        searchDebounceWorkItem?.cancel()
+        updateAuthorSearch()
+        currentPage = restore?.page ?? 1
+    }
+
+    func updateAuthorSearch(retry: Bool = false) {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let needsNames = !query.isEmpty && !WorkshopViewModel.isSteamUserId(query)
+        authorIndex?.search(active: authorLookupEnabled && (!query.isEmpty || authorFilter?.workshopID != nil),
+                            priorityID: authorFilter?.workshopID, needsNames: needsNames, retry: retry)
+    }
 
     var isSteamSetupPresented = false
     
@@ -388,7 +450,12 @@ class ContentViewModel: DropDelegate {
         refresh()
     }
 
-    init(observeLibrary: Bool = true) {
+    init(observeLibrary: Bool = true, authorIndex: InstalledAuthorIndex? = nil) {
+        self.authorIndex = authorIndex ?? (observeLibrary ? .shared : nil)
+        self.authorIndex?.didUpdate = { [weak self] in
+            guard let self, self.authorFilter != nil || !self.searchText.isEmpty else { return }
+            self.scheduleRecomputePage()
+        }
         guard observeLibrary else { return }
         do { folders = try LibraryFolders.load(from: folderURL) }
         catch {
@@ -533,6 +600,9 @@ class ContentViewModel: DropDelegate {
         let folderID: UUID?
         let folderMembers: Set<String>?
         let searchText: String
+        let authorFilter: InstalledAuthorSource?
+        let authors: [String: InstalledAuthorSource]
+        let authorEntries: InstalledAuthorIndex.Entries
         let showOnly: FRShowOnly
         let type: FRType
         let ageRating: FRAgeRating
@@ -560,6 +630,9 @@ class ContentViewModel: DropDelegate {
             folderID: activeFolderID,
             folderMembers: activeFolder?.members,
             searchText: searchText,
+            authorFilter: authorFilter,
+            authors: librarySnapshot.authors,
+            authorEntries: authorIndex?.entries ?? [:],
             showOnly: showOnly,
             type: type,
             ageRating: ageRating,
@@ -630,9 +703,13 @@ class ContentViewModel: DropDelegate {
     }
 
     private static func searched(_ input: PipelineInput) -> [WEWallpaper] {
-        let query = input.searchText.lowercased()
-        guard !query.isEmpty else { return input.wallpapers }
+        let query = input.searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !query.isEmpty || input.authorFilter != nil else { return input.wallpapers }
         return input.wallpapers.filter { wallpaper in
+            let source = input.authors[wallpaper.id]
+            if let filter = input.authorFilter,
+               source?.hasSameAuthor(as: filter, in: input.authorEntries) != true { return false }
+            if query.isEmpty || source?.matches(query, in: input.authorEntries) == true { return true }
             let project = wallpaper.project
             if project.title.lowercased().contains(query) { return true }
             if project.type.lowercased().contains(query) { return true }
@@ -935,6 +1012,7 @@ class ContentViewModel: DropDelegate {
     }
     
     public func reset() {
+        clearAuthorFilter()
         self.showOnly = .none
         self.type = .all
         self.ageRating = .all

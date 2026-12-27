@@ -578,15 +578,23 @@ class WorkshopViewModel {
     }
 
     func installedCreator(for wallpaper: WEWallpaper) -> WorkshopCreator? {
-        guard let item = installedWorkshopItem(for: wallpaper) else { return nil }
-        return WorkshopCreator(item: item)
+        guard let id = wallpaper.verifiedWorkshopID() else { return nil }
+        let creator = installedWorkshopItems[id].flatMap(WorkshopCreator.init(item:))
+        guard let cached = InstalledAuthorIndex.shared.entries[id] else { return creator }
+        let profile = creator?.steamId == cached.steamID ? creator : nil
+        return WorkshopCreator(steamId: cached.steamID, name: cached.name ?? profile?.name ?? cached.steamID,
+                               avatarURL: profile?.avatarURL, profileURL: profile?.profileURL)
     }
 
     /// Local manifests do not consistently contain a human-readable author.
     /// Prefer the verified Steam profile name, then the manifest's author text,
     /// and finally the Steam ID when that is all the API made available.
     func installedAuthorName(for wallpaper: WEWallpaper) -> String? {
-        if let item = installedWorkshopItem(for: wallpaper),
+        let id = wallpaper.verifiedWorkshopID()
+        let cached = id.flatMap { InstalledAuthorIndex.shared.entries[$0] }
+        if let name = cached?.name { return name }
+        let item = id.flatMap { installedWorkshopItems[$0] }
+        if let item, cached == nil || item.creatorSteamId == cached?.steamID,
            let name = item.creatorName?.trimmingCharacters(in: .whitespacesAndNewlines),
            !name.isEmpty {
             return name
@@ -594,7 +602,8 @@ class WorkshopViewModel {
         if let local = wallpaper.project.resolvedAuthor {
             return local
         }
-        if let item = installedWorkshopItem(for: wallpaper), !item.creatorSteamId.isEmpty {
+        if let cached { return cached.steamID }
+        if let item, !item.creatorSteamId.isEmpty {
             return item.creatorSteamId
         }
         return nil
@@ -609,8 +618,9 @@ class WorkshopViewModel {
         Task { @MainActor [weak self] in
             guard let self else { return }
             let details = (try? await SteamWebAPI.shared.getFileDetails(workshopIds: [id])) ?? []
-            for item in details where item.consumerAppId == 431960 {
+            for item in details where item.publishedFileId == id && item.consumerAppId == 431960 {
                 self.installedWorkshopItems[item.publishedFileId] = item
+                InstalledAuthorIndex.shared.remember([item], confirmedInstalled: true)
                 self.refreshSubscriptionStates(for: [item])
             }
             // A transient API error must be retryable on the next selection.
@@ -1319,6 +1329,7 @@ class WorkshopViewModel {
     }
 
     private func rememberCreators(in items: [WorkshopItem]) {
+        InstalledAuthorIndex.shared.remember(items)
         var creators = Dictionary(uniqueKeysWithValues: knownCreators.map { ($0.id, $0) })
         for item in items {
             guard let creator = WorkshopCreator(item: item) else { continue }
@@ -1337,7 +1348,7 @@ class WorkshopViewModel {
         }
     }
 
-    private static func isSteamUserId(_ value: String) -> Bool {
+    static func isSteamUserId(_ value: String) -> Bool {
         value.count == 17 && value.hasPrefix("7656119") && value.allSatisfy(\.isNumber)
     }
 
@@ -2146,6 +2157,7 @@ class WorkshopViewModel {
 
                 if case .completed = state {
                     self.cancelledDownloadIDs.remove(attemptID)
+                    InstalledAuthorIndex.shared.remember([self.downloadQueue[idx].workshopItem], confirmedInstalled: true)
                     if let directory = SteamServiceManager.shared.downloadedItemDirectory(workshopId: workshopId) {
                         WallpaperLibrary.shared.recordAdded(at: directory, workshopID: workshopId)
                     }

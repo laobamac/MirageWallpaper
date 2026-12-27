@@ -373,6 +373,15 @@
 "搜索、筛选、排序海量壁纸" = "Search, Filter, and Sort Thousands of Wallpapers";
 "搜索创意工坊壁纸..." = "Search Workshop Wallpapers...";
 "搜索作品、作者或作品 ID..." = "Search titles, authors, or Workshop ID...";
+"搜索作品或作者" = "Title or author";
+"查看同作者壁纸" = "Show Wallpapers by This Author";
+"作者：%@" = "Author: %@";
+"相同署名：%@" = "Same credit: %@";
+"清除作者筛选" = "Clear Author Filter";
+"正在获取作者信息…" = "Loading author information…";
+"无法获取该壁纸的作者" = "Author unavailable for this wallpaper";
+"部分作者信息暂不可用" = "Some author information is unavailable.";
+"暂无匹配结果" = "No matches yet";
 "搜索浏览" = "Search and Browse";
 "撤销" = "Undo";
 "播放列表" = "Playlist";

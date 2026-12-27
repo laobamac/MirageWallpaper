@@ -51,6 +51,19 @@ struct WallpaperExplorer: SubviewOfContentView {
                             }
                         }
                         .padding(.top, 30)
+                    } else if page.items.isEmpty, viewModel.authorIndex?.isLoading == true {
+                        ProgressView("正在获取作者信息…")
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 50)
+                    } else if page.items.isEmpty, viewModel.authorIndex?.isIncomplete == true {
+                        ContentUnavailableView {
+                            Label("暂无匹配结果", systemImage: "magnifyingglass")
+                        } description: {
+                            Text("部分作者信息暂不可用")
+                        } actions: {
+                            Button("重试") { viewModel.updateAuthorSearch(retry: true) }
+                        }
+                        .padding(.top, 30)
                     } else if page.items.isEmpty {
                         HStack {
                             Spacer()
@@ -100,7 +113,8 @@ struct WallpaperExplorer: SubviewOfContentView {
                                     ExplorerItemMenu(
                                         contentViewModel: viewModel,
                                         wallpaperViewModel: wallpaperViewModel,
-                                        current: wallpaper
+                                        current: wallpaper,
+                                        showsInstalledAuthorFilter: true
                                     )
                                     ExplorerGlobalMenu(
                                         contentViewModel: viewModel,
@@ -133,6 +147,9 @@ struct WallpaperExplorer: SubviewOfContentView {
                 .onChange(of: page.folderID) { _, _ in
                     scrollProxy.scrollTo("top", anchor: .top)
                 }
+                .onChange(of: viewModel.authorFilter) { _, _ in
+                    scrollProxy.scrollTo("top", anchor: .top)
+                }
                 .onChange(of: page.number) { _, _ in
                     scrollProxy.scrollTo("top", anchor: .top)
                 }
@@ -157,7 +174,8 @@ struct WallpaperExplorer: SubviewOfContentView {
         .onChange(of: page.resultIDs) { _, newIDs in
             multiSelect.reconcile(validIDs: newIDs)
         }
-        .onChange(of: isActive) { _, active in
+        .onChange(of: isActive, initial: true) { _, active in
+            viewModel.authorLookupEnabled = active
             if !active {
                 multiSelect.exit()
             }

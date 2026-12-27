@@ -826,12 +826,12 @@ struct WorkshopCreator: Identifiable, Hashable {
 extension WEWallpaper {
     /// Returns a Workshop ID only when the manifest or a trusted Steam source
     /// provides one. Imported folders are never identified by name alone.
-    func verifiedWorkshopID() -> String? {
+    func verifiedWorkshopID(in sources: [WallpaperLibrarySource]? = nil) -> String? {
         if let manifestID = project.workshopid?.rawValue,
            Self.isValidWorkshopID(manifestID) {
             return manifestID
         }
-        guard WallpaperLibrary.shared.isWorkshopSource(self) else { return nil }
+        guard WallpaperLibrary.shared.isWorkshopSource(self, in: sources) else { return nil }
         let directoryID = wallpaperDirectory.lastPathComponent
         return Self.isValidWorkshopID(directoryID) ? directoryID : nil
     }

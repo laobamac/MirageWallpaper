@@ -628,9 +628,9 @@ final class WallpaperLibrary {
     /// is intentionally separate from `isImported`: a numeric folder name in a
     /// user-selected import directory is not enough evidence that it is a
     /// Workshop item.
-    func isWorkshopSource(_ wallpaper: WEWallpaper) -> Bool {
+    func isWorkshopSource(_ wallpaper: WEWallpaper, in sources: [WallpaperLibrarySource]? = nil) -> Bool {
         let path = wallpaper.wallpaperDirectory.standardizedFileURL.path
-        return librarySources.contains { source in
+        return (sources ?? librarySources).contains { source in
             guard source.role != .imported else { return false }
             let prefix = source.url.standardizedFileURL.path
             return path == prefix || path.hasPrefix(prefix + "/")

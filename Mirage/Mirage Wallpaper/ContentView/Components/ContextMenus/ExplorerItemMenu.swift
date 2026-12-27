@@ -13,6 +13,7 @@ struct ExplorerItemMenu: SubviewOfContentView {
     @Bindable var workshopViewModel: WorkshopViewModel
     private let mobileDevicesViewModel: MobileDevicesViewModel
     private let peerSyncService: MirageSyncService
+    private let showsInstalledAuthorFilter: Bool
 
     var hoveredWallpaper: WEWallpaper
 
@@ -21,13 +22,15 @@ struct ExplorerItemMenu: SubviewOfContentView {
          workshopViewModel: WorkshopViewModel = AppDelegate.shared.workshopViewModel,
          mobileDevicesViewModel: MobileDevicesViewModel = AppDelegate.shared.mobileDevicesViewModel,
          peerSyncService: MirageSyncService = AppDelegate.shared.peerSyncService,
-         current hoveredWallpaper: WEWallpaper) {
+         current hoveredWallpaper: WEWallpaper,
+         showsInstalledAuthorFilter: Bool = false) {
         self.wallpaperViewModel = wallpaperViewModel
         self.viewModel = viewModel
         self.workshopViewModel = workshopViewModel
         self.mobileDevicesViewModel = mobileDevicesViewModel
         self.peerSyncService = peerSyncService
         self.hoveredWallpaper = hoveredWallpaper
+        self.showsInstalledAuthorFilter = showsInstalledAuthorFilter
     }
     var body: some View {
         Group {
@@ -137,14 +140,23 @@ struct ExplorerItemMenu: SubviewOfContentView {
                         Label(LocalizedStringKey("查看作者主页和作品"), systemImage: "person.crop.circle")
                     }
                 }
-                Menu("相关壁纸") {
-                    Link(destination: URL(string: "https://github.com/laobamac/MirageWallpaper")!) {
-                        Label("浏览该作者全部", systemImage: "person.fill")
+                if showsInstalledAuthorFilter {
+                    Button {
+                        viewModel.showSameAuthor(as: hoveredWallpaper)
+                    } label: {
+                        Label("查看同作者壁纸", systemImage: "person.2")
                     }
-                    Link(destination: URL(string: "https://github.com/laobamac/MirageWallpaper")!) {
-                        Label("浏览预设", systemImage: "cloud.fill")
-                    }
-                }.disabled(true)
+                    .disabled(viewModel.librarySnapshot.authors[hoveredWallpaper.id] == nil)
+                } else {
+                    Menu("相关壁纸") {
+                        Link(destination: URL(string: "https://github.com/laobamac/MirageWallpaper")!) {
+                            Label("浏览该作者全部", systemImage: "person.fill")
+                        }
+                        Link(destination: URL(string: "https://github.com/laobamac/MirageWallpaper")!) {
+                            Label("浏览预设", systemImage: "cloud.fill")
+                        }
+                    }.disabled(true)
+                }
                 Menu("举报与屏蔽") {
                     Button(role: .destructive) {
                         
