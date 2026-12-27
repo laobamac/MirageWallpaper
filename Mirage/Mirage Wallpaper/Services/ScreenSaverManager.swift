@@ -472,7 +472,7 @@ final class ScreenSaverManager {
                                      forDynamicLockScreen: Bool = false,
                                      preservingSettingsFrom existing: [String: Any]? = nil) throws -> Data {
         guard wallpaper.isValid else { throw MirageScreenSaverError.noWallpaper }
-        guard wallpaper.kind == .video || wallpaper.kind == .scene || wallpaper.kind == .web else {
+        guard wallpaper.kind.supportsDynamicLockScreen else {
             throw MirageScreenSaverError.unsupportedWallpaper
         }
         if wallpaper.kind == .web {
@@ -701,7 +701,7 @@ final class ScreenSaverManager {
         guard let data = try? Data(contentsOf: url),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let kind = object["kind"] as? String,
-              kind == WallpaperKind.video.rawValue || kind == WallpaperKind.scene.rawValue ||
+              kind == WallpaperKind.image.rawValue || kind == WallpaperKind.video.rawValue || kind == WallpaperKind.scene.rawValue ||
                 (kind == WallpaperKind.web.rawValue && object["webTrusted"] as? Bool == true)
         else { return nil }
         return object

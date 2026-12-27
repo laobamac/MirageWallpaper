@@ -143,7 +143,7 @@ final class MirageLockConfigurationStore {
         let configuration = try JSONDecoder().decode(MirageLockConfiguration.self, from: data)
         guard (1...2).contains(configuration.version), !configuration.displays.isEmpty,
               configuration.displays.values.allSatisfy({
-                  $0.kind == "video" || $0.kind == "scene" || ($0.kind == "web" && $0.webTrusted == true)
+                  $0.kind == "image" || $0.kind == "video" || $0.kind == "scene" || ($0.kind == "web" && $0.webTrusted == true)
               }) else {
             throw MirageLockBridge.failure("Unsupported lock screen configuration")
         }

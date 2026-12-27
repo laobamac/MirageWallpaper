@@ -135,6 +135,7 @@ final class MirageLockRenderer {
     private var isLocked: Bool
     private var holdsLockPreview = false
     private let dynamicEnabled: Bool
+    private var picture: WallpaperPictureLayer?
     private let isVideo: Bool
     var isWeb: Bool { configuration.kind == "web" }
     private var sceneLibrary: MirageSceneLibrary?
@@ -217,6 +218,20 @@ final class MirageLockRenderer {
         startedAt = ProcessInfo.processInfo.systemUptime
         if isLocked { armDeadline() }
         switch configuration.kind {
+        case "image":
+            let url = URL(fileURLWithPath: configuration.entryPath)
+            let adjustment = configuration.colorAdjustment ?? .init()
+            DispatchQueue.global(qos: .userInitiated).async { [weak self, attempt] in
+                let image = WallpaperPicture.load(url, adjustment: adjustment)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.attempt == attempt, self.phase == .starting else { return }
+                    guard let image else { self.renderFailed("Image decoding failed"); return }
+                    self.rootLayer.backgroundColor = CGColor(gray: 0, alpha: 1)
+                    self.picture = WallpaperPictureLayer(image, in: self.rootLayer,
+                        fillMode: self.configuration.fillMode, position: self.configuration.position ?? .center)
+                    self.firstFrameReady()
+                }
+            }
         case "video": loadVideo(configuration)
         case "scene":
             let work = DispatchWorkItem { [weak self, attempt] in
@@ -671,7 +686,10 @@ final class MirageLockRenderer {
     private func resetResources() {
         attempt = UUID()
         cancelTimers()
-        if isVideo { resetVideoResources() }
+        if configuration.kind == "image" {
+            picture?.layer.removeFromSuperlayer()
+            picture = nil
+        } else if isVideo { resetVideoResources() }
         else if isWeb { resetWebResources() }
         else { resetSceneResources() }
     }

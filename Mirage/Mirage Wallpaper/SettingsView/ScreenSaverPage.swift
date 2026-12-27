@@ -130,12 +130,12 @@ struct ScreenSaverPage: SettingsPage {
             } header: {
                 Label("屏保壁纸", systemImage: "photo.on.rectangle.angled")
             } footer: {
-                Text("屏保始终静音，并保存当前预设、自定义属性、色彩和帧率设置。视频与场景还会保存填充方式。之后对同一壁纸的自定义修改会自动同步。")
+                Text("屏保始终静音，并保存当前预设、自定义属性、色彩和帧率设置。图片、视频与场景还会保存填充方式。之后对同一壁纸的自定义修改会自动同步。")
                     .font(.caption)
             }
 
             Section {
-                Text("视频、场景和网页壁纸由独立屏保组件加载，不要求 Mirage 主程序保持运行。屏保始终静音；网页视频和动画继续播放，音频响应使用静默输入。")
+                Text("独立屏保组件可加载图片、视频、场景和网页壁纸，无需保持 Mirage 运行。屏保始终静音。网页视频和动画继续播放，音频响应使用静默输入。")
                     .foregroundStyle(.secondary)
             } header: {
                 Label("运行方式", systemImage: "info.circle")
@@ -177,7 +177,7 @@ struct ScreenSaverPage: SettingsPage {
                     Button("打开系统墙纸设置") {
                         dynamicLockScreenManager.openSystemSettings()
                     }
-                    Text(LocalizedStringKey("动态锁屏使用逆向得到的系统 API，可能随 macOS 更新失效。支持视频、场景和网页壁纸。启用后请在系统墙纸设置中选择 Mirage 动态锁屏。"))
+                    Text(LocalizedStringKey("动态锁屏使用逆向得到的系统 API，可能随 macOS 更新失效。支持图片、视频、场景和网页壁纸。启用后请在系统墙纸设置中选择 Mirage 动态锁屏。"))
                         .foregroundStyle(.secondary)
                 }
                 Toggle("启用动态锁屏方案 B", isOn: Binding(

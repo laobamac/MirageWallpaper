@@ -63,7 +63,7 @@ private struct MirageSaverConfiguration {
               let decoded = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               (decoded["version"] as? Int) == 1,
               let kind = decoded["kind"] as? String,
-              kind == "video" || kind == "scene" || kind == "web",
+              kind == "image" || kind == "video" || kind == "scene" || kind == "web",
               let entryPath = decoded["entryPath"] as? String else { return nil }
         var object = decoded
         if kind == "web" && object["webTrusted"] as? Bool != true { return nil }
@@ -372,6 +372,7 @@ final class MirageScreenSaverView: ScreenSaverView {
     private var looper: AVPlayerLooper?
     private var memoryAssetLoader: MirageMemoryVideoAssetLoader?
     private var playerLayer: AVPlayerLayer?
+    private var picture: WallpaperPictureLayer?
     private var videoLayout: WallpaperVideoLayout?
     private var messageLabel: NSTextField?
     private var configuration: MirageSaverConfiguration?
@@ -542,6 +543,26 @@ final class MirageScreenSaverView: ScreenSaverView {
         self.configuration = configuration
         animationTimeInterval = 1.0 / Double(configuration.fps)
         switch configuration.kind {
+        case "image":
+            animationTimeInterval = 1
+            let id = UUID()
+            videoLoadID = id
+            let url = configuration.entryURL, adjustment = configuration.colorAdjustment
+            videoLoadTask = Task.detached(priority: .userInitiated) { [weak self] in
+                let image = WallpaperPicture.load(url, adjustment: adjustment)
+                guard !Task.isCancelled else { return }
+                await MainActor.run { [weak self] in
+                    guard let self, self.videoLoadID == id, let root = self.layer, let value = self.configuration else { return }
+                    self.videoLoadTask = nil
+                    guard let image else {
+                        if !self.restorePreviousWallpaper() { self.showMessage(self.localized("不支持的壁纸格式")) }
+                        return
+                    }
+                    self.picture = WallpaperPictureLayer(image, in: root, fillMode: value.fillMode,
+                                                         position: self.position(for: value))
+                    self.finishConfigurationReload()
+                }
+            }
         case "video": loadVideo(configuration)
         case "scene": loadScene(configuration)
         case "web": loadWeb(configuration)
@@ -641,13 +662,17 @@ final class MirageScreenSaverView: ScreenSaverView {
         }
     }
 
+    private func restorePreviousWallpaper() -> Bool {
+        guard let restore = restoreReload else { return false }
+        finishReload = nil
+        restoreReload = nil
+        releaseWallpaper(preservingReload: true)
+        restore()
+        return true
+    }
+
     private func handleWebFailure(_ failed: MirageSaverConfiguration, message: String) {
-        if let restore = restoreReload {
-            finishReload = nil
-            restoreReload = nil
-            releaseWallpaper(preservingReload: true)
-            restore()
-        } else {
+        if !restorePreviousWallpaper() {
             webSession?.stop()
             webSession = nil
             webView?.removeFromSuperview()
@@ -827,6 +852,7 @@ final class MirageScreenSaverView: ScreenSaverView {
         scheduleWallpaperLoad()
         guard let rootLayer = layer else { return }
         rootLayer.contentsScale = window?.backingScaleFactor ?? rootLayer.contentsScale
+        picture?.update(in: rootLayer)
         videoLayout?.update(bounds: videoPresentationBounds)
         playerLayer?.contentsScale = rootLayer.contentsScale
         if let playerLayer, let configuration {
@@ -851,7 +877,9 @@ final class MirageScreenSaverView: ScreenSaverView {
     }
 
     private func preserveWallpaperForReload() {
-        guard finishReload == nil, sceneView != nil || playerLayer != nil || webView != nil else { return }
+        guard finishReload == nil, picture != nil || sceneView != nil || playerLayer != nil || webView != nil else { return }
+        let oldPicture = picture
+        picture = nil
         let oldSession = sceneSession, oldView = sceneView
         let oldWebSession = webSession, oldWebView = webView
         let oldPlayer = player, oldLayer = playerLayer, oldLooper = looper, oldLoader = memoryAssetLoader
@@ -869,6 +897,7 @@ final class MirageScreenSaverView: ScreenSaverView {
         memoryAssetLoader = nil
         videoLayout = nil
         finishReload = {
+            oldPicture?.layer.removeFromSuperlayer()
             oldSession?.stop()
             oldView?.removeFromSuperview()
             oldWebSession?.stop()
@@ -882,6 +911,7 @@ final class MirageScreenSaverView: ScreenSaverView {
         }
         restoreReload = { [weak self] in
             guard let self else { return }
+            picture = oldPicture
             sceneSession = oldSession
             sceneView = oldView
             webSession = oldWebSession
@@ -940,6 +970,8 @@ final class MirageScreenSaverView: ScreenSaverView {
         looper?.disableLooping()
         playerLayer?.player = nil
         player?.removeAllItems()
+        picture?.layer.removeFromSuperlayer()
+        picture = nil
         videoLayout = nil
         playerLayer?.removeFromSuperlayer()
         playerLayer = nil

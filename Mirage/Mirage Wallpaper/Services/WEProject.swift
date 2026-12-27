@@ -637,7 +637,7 @@ struct WEProject: Codable, Equatable, Hashable {
 enum WallpaperKind: String {
     case scene, web, video, image, unsupported
 
-    var supportsDynamicLockScreen: Bool { self == .scene || self == .web || self == .video }
+    var supportsDynamicLockScreen: Bool { self != .unsupported }
 
     init(rawType: String) {
         switch rawType.lowercased() {
