@@ -58,28 +58,7 @@ enum WallpaperVideoColor {
         let value = adjustment.normalized
         guard !value.isIdentity else { completion(true); return }
         AVVideoComposition.videoComposition(with: item.asset, applyingCIFiltersWithHandler: { request in
-            let s = CGFloat(value.saturation)
-            var image = request.sourceImage.applyingFilter("CIColorMatrix", parameters: [
-                "inputRVector": CIVector(x: 0.213 + 0.787 * s, y: 0.715 - 0.715 * s, z: 0.072 - 0.072 * s, w: 0),
-                "inputGVector": CIVector(x: 0.213 - 0.213 * s, y: 0.715 + 0.285 * s, z: 0.072 - 0.072 * s, w: 0),
-                "inputBVector": CIVector(x: 0.213 - 0.213 * s, y: 0.715 - 0.715 * s, z: 0.072 + 0.928 * s, w: 0)
-            ])
-            if !hdr { image = clamp(image) }
-            let c = CGFloat(value.contrast)
-            image = image.applyingFilter("CIColorMatrix", parameters: [
-                "inputRVector": CIVector(x: c, y: 0, z: 0, w: 0),
-                "inputGVector": CIVector(x: 0, y: c, z: 0, w: 0),
-                "inputBVector": CIVector(x: 0, y: 0, z: c, w: 0),
-                "inputBiasVector": CIVector(x: 0.5 * (1 - c), y: 0.5 * (1 - c), z: 0.5 * (1 - c), w: 0)
-            ])
-            if !hdr { image = clamp(image) }
-            let b = CGFloat(value.brightness)
-            image = image.applyingFilter("CIColorMatrix", parameters: [
-                "inputRVector": CIVector(x: b, y: 0, z: 0, w: 0),
-                "inputGVector": CIVector(x: 0, y: b, z: 0, w: 0),
-                "inputBVector": CIVector(x: 0, y: 0, z: b, w: 0)
-            ])
-            if !hdr { image = clamp(image) }
+            let image = adjusted(request.sourceImage, value: value, hdr: hdr)
             request.finish(with: image.cropped(to: request.sourceImage.extent), context: context)
         }, completionHandler: { composition, error in
             DispatchQueue.main.async {
@@ -88,6 +67,33 @@ enum WallpaperVideoColor {
                 completion(true)
             }
         })
+    }
+
+    static func adjusted(_ input: CIImage, value: WallpaperColorAdjustment, hdr: Bool) -> CIImage {
+        guard !value.isIdentity else { return input }
+        let s = CGFloat(value.saturation)
+        var image = input.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: 0.213 + 0.787 * s, y: 0.715 - 0.715 * s, z: 0.072 - 0.072 * s, w: 0),
+            "inputGVector": CIVector(x: 0.213 - 0.213 * s, y: 0.715 + 0.285 * s, z: 0.072 - 0.072 * s, w: 0),
+            "inputBVector": CIVector(x: 0.213 - 0.213 * s, y: 0.715 - 0.715 * s, z: 0.072 + 0.928 * s, w: 0)
+        ])
+        if !hdr { image = clamp(image) }
+        let c = CGFloat(value.contrast)
+        image = image.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: c, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: c, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: c, w: 0),
+            "inputBiasVector": CIVector(x: 0.5 * (1 - c), y: 0.5 * (1 - c), z: 0.5 * (1 - c), w: 0)
+        ])
+        if !hdr { image = clamp(image) }
+        let b = CGFloat(value.brightness)
+        image = image.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: b, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: b, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: b, w: 0)
+        ])
+        if !hdr { image = clamp(image) }
+        return image
     }
 
     private static func clamp(_ image: CIImage) -> CIImage {
