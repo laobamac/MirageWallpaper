@@ -7,6 +7,24 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         <title>Mirage</title>
         <item>
             <title>1.1.7</title>
+            <pubDate>Sun, 27 Dec 2026 11:47:43 +0000</pubDate>
+            <link>https://github.com/laobamac/MirageWallpaper</link>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>629</sparkle:version>
+            <sparkle:shortVersionString>1.1.7</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.2</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="plain-text"><![CDATA[Commit: bf591bd25ee9671d2efbd684c26378db901e33b7
+Channel: beta
+
+feat(library): search and filter installed wallpapers by author
+
+
+]]></description>
+            <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-629-bf591bd25ee9-macOS-arm64.zip" length="59878978" type="application/octet-stream" sparkle:edSignature="lw2Cf+MYsTLqJJiqaD7h2qQwVAyTSmnsiz2lz1L9jjcFAmxLGXHLiO32Wg0sSLtG0QAV3pSkLHWNV1XbCt0ZAQ=="/>
+        </item>
+        <item>
+            <title>1.1.7</title>
             <pubDate>Fri, 25 Dec 2026 16:13:58 +0000</pubDate>
             <link>https://github.com/laobamac/MirageWallpaper</link>
             <sparkle:channel>beta</sparkle:channel>
@@ -588,6 +606,6 @@ Builds use ad-hoc signing; macOS may require “Open Anyway” under System Sett
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: qjhs5j6oOCL4ChaY74T8+aRijXANARro6hGgB5xu61ikKN6UwI5yCMyZZHiINImuo7WJcSA6qF2ZgrBMiW+SAw==
-length: 48682
+edSignature: Ng4vkZ5/XPR7TNURAxh5eCtNxAXihsaEE6WvtIMxP6Z8TRIBuL/3glVMw8mvYZxFHblGHgq/75ctIdnlYgrjCg==
+length: 49728
 -->
