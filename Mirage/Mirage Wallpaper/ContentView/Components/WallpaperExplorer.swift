@@ -55,7 +55,7 @@ struct WallpaperExplorer: SubviewOfContentView {
                         ProgressView("正在获取作者信息…")
                             .frame(maxWidth: .infinity)
                             .padding(.top, 50)
-                    } else if page.items.isEmpty, viewModel.authorIndex?.isIncomplete == true {
+                    } else if page.items.isEmpty, viewModel.authorIndex?.hasLookupFailure == true {
                         ContentUnavailableView {
                             Label("暂无匹配结果", systemImage: "magnifyingglass")
                         } description: {

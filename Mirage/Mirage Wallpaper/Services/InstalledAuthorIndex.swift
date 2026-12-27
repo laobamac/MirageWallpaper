@@ -41,7 +41,7 @@ final class InstalledAuthorIndex {
 
     private(set) var entries: Entries = [:]
     private(set) var isLoading = false
-    private(set) var isIncomplete = false
+    private(set) var hasLookupFailure = false
     @ObservationIgnored var didUpdate: (() -> Void)?
 
     private let cacheURL: URL
@@ -56,6 +56,7 @@ final class InstalledAuthorIndex {
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var saveWork: DispatchWorkItem?
     @ObservationIgnored private var retryAfter: [String: Date] = [:]
+    @ObservationIgnored private var failedLookupIDs: Set<String> = []
     @ObservationIgnored private var networkRetryAfter = Date.distantPast
     @ObservationIgnored private var nextCheck = Date.distantPast
 
@@ -82,6 +83,7 @@ final class InstalledAuthorIndex {
     func setInstalled(_ ids: Set<String>) {
         guard installed != ids else { return }
         installed = ids
+        failedLookupIDs.formIntersection(ids)
         retryAfter = retryAfter.filter { ids.contains($0.key) }
         refresh()
     }
@@ -89,10 +91,7 @@ final class InstalledAuthorIndex {
     func search(active: Bool, priorityID: String?, needsNames: Bool, retry: Bool = false) {
         guard retry || self.active != active || self.priorityID != priorityID || self.needsNames != needsNames ||
               (active && task == nil && Date() >= nextCheck) else { return }
-        if retry {
-            retryAfter.removeAll()
-            networkRetryAfter = .distantPast
-        }
+        if retry { networkRetryAfter = .distantPast }
         self.active = active
         self.priorityID = priorityID
         self.needsNames = needsNames
@@ -152,7 +151,7 @@ final class InstalledAuthorIndex {
     private func refresh() {
         task?.cancel()
         task = nil
-        isIncomplete = false
+        hasLookupFailure = false
         isLoading = active && !installed.isEmpty
         guard isLoading, loaded else { return }
         let now = Date()
@@ -160,6 +159,7 @@ final class InstalledAuthorIndex {
             updateStatus()
             return
         }
+        failedLookupIDs.removeAll()
         var pending = installed.filter { id in
             guard retryAfter[id, default: .distantPast] <= now else { return false }
             guard let entry = entries[id] else { return true }
@@ -185,11 +185,18 @@ final class InstalledAuthorIndex {
                     guard !Task.isCancelled else { return }
                     let requested = Set(batch)
                     remember(items.filter { requested.contains($0.publishedFileId) })
-                    for id in batch where entries[id]?.name == nil || (entries[id]?.updated ?? .distantPast) < now {
-                        retryAfter[id] = Date().addingTimeInterval(300)
+                    for id in batch {
+                        if let entry = entries[id] {
+                            if entry.name == nil || entry.updated < now {
+                                retryAfter[id] = Date().addingTimeInterval(300)
+                            }
+                        } else {
+                            retryAfter[id] = Date().addingTimeInterval(3_600)
+                        }
                     }
                 } catch {
                     guard !Task.isCancelled else { return }
+                    failedLookupIDs = pending.union(batch)
                     networkRetryAfter = Date().addingTimeInterval(60)
                     break
                 }
@@ -202,7 +209,7 @@ final class InstalledAuthorIndex {
     private func updateStatus() {
         nextCheck = Date().addingTimeInterval(60)
         isLoading = false
-        isIncomplete = installed.contains { id in
+        hasLookupFailure = failedLookupIDs.contains { id in
             guard let entry = entries[id] else { return true }
             return needsNames && entry.name == nil
         }

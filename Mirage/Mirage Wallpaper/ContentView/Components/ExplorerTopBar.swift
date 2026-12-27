@@ -62,8 +62,8 @@ struct ExplorerTopBar: SubviewOfContentView {
             .frame(width: 120)
         }
         let loading = viewModel.authorIndex?.isLoading == true && !viewModel.wallpaperPage.items.isEmpty
-        let incomplete = viewModel.authorIndex?.isIncomplete == true && !viewModel.wallpaperPage.items.isEmpty
-        if viewModel.authorFilter != nil || loading || incomplete {
+        let failed = viewModel.authorIndex?.hasLookupFailure == true && !viewModel.wallpaperPage.items.isEmpty
+        if viewModel.authorFilter != nil || loading || failed {
             HStack(spacing: 8) {
                 if let title = viewModel.authorFilterTitle {
                     Button(action: viewModel.clearAuthorFilter) {
@@ -81,7 +81,7 @@ struct ExplorerTopBar: SubviewOfContentView {
                     if viewModel.authorFilter == nil {
                         Text("正在获取作者信息…").foregroundStyle(.secondary)
                     }
-                } else if incomplete {
+                } else if failed {
                     Label("部分作者信息暂不可用", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.secondary)
                         .layoutPriority(1)
