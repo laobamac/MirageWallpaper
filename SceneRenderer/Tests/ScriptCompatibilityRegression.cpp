@@ -14,6 +14,7 @@
 
 import sr.json;
 import sr.pkg.parse;
+import sr.pkg.puppet;
 import sr.script;
 import sr.types;
 import sr.scene;
@@ -1786,8 +1787,145 @@ void TestInvalidSoundVolumeWrites() {
           "script rejects invalid volume without breaking finite volume and clamping");
 }
 
+void TestPuppetBoneScriptApi() {
+    auto puppet = std::make_shared<sr::WPPuppet>();
+    puppet->bones.resize(2);
+    puppet->bones[0].name        = "Root";
+    puppet->bones[0].bind_parent = sr::WPPuppet::NO_PARENT;
+    puppet->bones[0].anim_parent = sr::WPPuppet::NO_PARENT;
+    puppet->bones[0].file_parent = sr::WPPuppet::NO_PARENT;
+    puppet->bones[0].local_bind  = Eigen::Affine3f::Identity();
+
+    puppet->bones[1].name        = "Tip";
+    puppet->bones[1].bind_parent = 0;
+    puppet->bones[1].anim_parent = 0;
+    puppet->bones[1].file_parent = 0;
+    puppet->bones[1].local_bind  = Eigen::Affine3f::Identity();
+    puppet->prepared();
+
+    auto layer = std::make_shared<sr::WPPuppetLayer>(puppet);
+    layer->prepared({});
+
+    sr::SceneNode         node;
+    sr::script::JsRuntime runtime;
+    runtime.SetBoneResolvers(sr::script::JsRuntime::BoneResolvers {
+        .count = [layer](sr::SceneNode*) -> std::size_t {
+            return layer->boneCount();
+        },
+        .index = [layer](sr::SceneNode*, std::string_view name) -> std::int32_t {
+            auto found = layer->boneIndex(name);
+            return found ? static_cast<std::int32_t>(*found) : -1;
+        },
+        .parent_index = [layer](sr::SceneNode*, std::uint32_t index) -> std::int32_t {
+            auto parent = layer->boneParentIndex(index);
+            return parent ? static_cast<std::int32_t>(*parent) : -1;
+        },
+        .transform = [layer](sr::SceneNode*, std::uint32_t index, double time)
+            -> std::optional<Eigen::Vector3f> {
+            auto bone = layer->boneTransform(index, time);
+            return bone ? std::optional<Eigen::Vector3f>(bone->translation()) : std::nullopt;
+        },
+        .get_local_origin = [layer](sr::SceneNode*, std::uint32_t index, double time)
+            -> std::optional<Eigen::Vector3f> {
+            return layer->localBoneOrigin(index, time);
+        },
+        .set_local_origin =
+            [layer](sr::SceneNode*, std::uint32_t index, const Eigen::Vector3f& origin) {
+                (void)layer->setLocalBoneOrigin(index, origin);
+            },
+        .get_local_angles = [layer](sr::SceneNode*, std::uint32_t index, double time)
+            -> std::optional<Eigen::Vector3f> {
+            return layer->localBoneAngles(index, time);
+        },
+        .set_local_angles =
+            [layer](sr::SceneNode*, std::uint32_t index, const Eigen::Vector3f& angles) {
+                (void)layer->setLocalBoneAngles(index, angles);
+            },
+        .begin_frame_reset =
+            [layer]() {
+                layer->clearBoneOverrides();
+            },
+    });
+
+    auto* script = runtime.MakeFieldScript(
+        R"JS(
+            let step = 0;
+            export function init() {
+                if (thisLayer.getBoneCount() !== 2) return -1;
+                if (thisLayer.getBoneIndex('Root') !== 0) return -2;
+                if (thisLayer.getBoneIndex('Tip') !== 1) return -3;
+                if (thisLayer.getBoneIndex('Missing') !== -1) return -4;
+                if (thisLayer.getBoneIndex(undefined) !== -1) return -5;
+                if (thisLayer.getBoneParentIndex(0) !== -1) return -6;
+                if (thisLayer.getBoneParentIndex('Tip') !== 0) return -7;
+                if (thisLayer.getBoneParentIndex(undefined) !== -1) return -8;
+                return 1;
+            }
+            export function update() {
+                step++;
+                if (step === 1) {
+                    thisLayer.setLocalBoneOrigin(0, new Vec3(10, -20, 0));
+                    thisLayer.setLocalBoneAngles(0, new Vec3(0, 0, Math.PI / 2));
+                    thisLayer.setLocalBoneOrigin('Tip', [4, 0, 0]);
+                    // Non-numeric / non-finite bone indices must not clobber bone 0.
+                    thisLayer.setLocalBoneOrigin(undefined, new Vec3(99, 99, 0));
+                    thisLayer.setLocalBoneOrigin(null, new Vec3(99, 99, 0));
+                    thisLayer.setLocalBoneOrigin(NaN, new Vec3(99, 99, 0));
+                    thisLayer.setLocalBoneOrigin(false, new Vec3(99, 99, 0));
+                    thisLayer.setLocalBoneAngles(Infinity, new Vec3(1, 1, 1));
+                    const o0 = thisLayer.getLocalBoneOrigin(0);
+                    const a0 = thisLayer.getLocalBoneAngles(0);
+                    const t1 = thisLayer.getBoneTransform('Tip').translation();
+                    if (Math.abs(o0.x - 10) > 1e-4 || Math.abs(o0.y + 20) > 1e-4) return -10;
+                    if (Math.abs(a0.z - Math.PI / 2) > 1e-4) return -11;
+                    if (Math.abs(t1.x - 10) > 1e-3 || Math.abs(t1.y + 16) > 1e-3) return -12;
+                    return 1;
+                }
+                // Frame 2: overrides from frame 1 reset to bind pose.
+                const o0 = thisLayer.getLocalBoneOrigin(0);
+                const a0 = thisLayer.getLocalBoneAngles(0);
+                if (Math.abs(o0.x) > 1e-4 || Math.abs(o0.y) > 1e-4 || Math.abs(a0.z) > 1e-4)
+                    return -20;
+                return 2;
+            }
+        )JS",
+        "test/puppet_bone_script_api",
+        sr::script::FieldKind::Scalar,
+        Parse("{}"),
+        Parse("0"),
+        &node);
+    Check(script != nullptr, "puppet bone script compiles");
+    if (! script) return;
+    runtime.SetSceneRoot(&node);
+    const auto* init_val = std::get_if<sr::script::ScalarValue>(&script->last_value());
+    Check(init_val && init_val->v == 1, "0-based bone index/count/parent APIs succeed in init");
+
+    sr::script::FrameInputs fi;
+    fi.frametime = 1.0f / 60.0f;
+    fi.runtime   = 0.0f;
+    runtime.SetFrameInputs(fi);
+    runtime.TickAll();
+    const auto* v1 = std::get_if<sr::script::ScalarValue>(&script->last_value());
+    Check(v1 && v1->v == 1, "setLocalBoneOrigin/Angles compose parent-child bone transforms");
+    auto frame1 = layer->genFrame(0.0);
+    Check(frame1.size() == 2 && std::abs(frame1[1].translation().x() - 10.0f) < 1e-3f &&
+              std::abs(frame1[1].translation().y() + 16.0f) < 1e-3f,
+          "WPPuppetLayer::genFrame reflects script local bone overrides");
+
+    fi.runtime = 1.0f / 60.0f;
+    runtime.SetFrameInputs(fi);
+    runtime.TickAll();
+    const auto* v2 = std::get_if<sr::script::ScalarValue>(&script->last_value());
+    Check(v2 && v2->v == 2, "local bone overrides reset automatically on subsequent frames");
+    auto frame2 = layer->genFrame(1.0 / 60.0);
+    Check(frame2.size() == 2 && frame2[0].translation().norm() < 1e-4f &&
+              frame2[1].translation().norm() < 1e-4f,
+          "WPPuppetLayer::genFrame returns to bind pose after reset");
+}
+
 int main() {
     TestInvalidSoundVolumeWrites();
+    TestPuppetBoneScriptApi();
     TestStorageSnapshots();
     TestVectorAngle2();
     TestMediaCompatibilityFields();

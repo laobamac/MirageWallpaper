@@ -102,7 +102,25 @@ static Quaterniond ToQuaternion(Vector3f euler) {
     const std::array<Vector3d, 3> axis { Vector3d::UnitX(), Vector3d::UnitY(), Vector3d::UnitZ() };
     return AngleAxis<double>(euler.z(), axis[2]) * AngleAxis<double>(euler.y(), axis[1]) *
            AngleAxis<double>(euler.x(), axis[0]);
-};
+}
+
+// Inverse of ToQuaternion() (Rz(z) * Ry(y) * Rx(x)), returning XYZ Euler
+// angles in radians.
+static Vector3f FromQuaternion(const Quaterniond& q) {
+    const Matrix3d r     = q.normalized().toRotationMatrix();
+    const double   sin_y = std::clamp(-r(2, 0), -1.0, 1.0);
+    const double   y     = std::asin(sin_y);
+    double         x     = 0.0;
+    double         z     = 0.0;
+    if (std::abs(std::cos(y)) > 1e-6) {
+        x = std::atan2(r(2, 1), r(2, 2));
+        z = std::atan2(r(1, 0), r(0, 0));
+    } else {
+        x = std::atan2(-r(1, 2), r(1, 1));
+        z = 0.0;
+    }
+    return { static_cast<float>(x), static_cast<float>(y), static_cast<float>(z) };
+}
 
 static BindLinear DecomposeBindLinear(const Matrix3f& linear) {
     Matrix3f rot = linear;
@@ -172,6 +190,8 @@ void WPPuppet::prepared() {
 
     m_final_affines.resize(bones.size());
     m_final_alphas.assign(bones.size(), 1.0f);
+    m_final_local_origins.assign(bones.size(), Vector3f::Zero());
+    m_final_local_rotations.assign(bones.size(), Quaterniond::Identity());
 }
 
 // A curve that never leaves 1.0 is indistinguishable from "no curve", so it
@@ -302,6 +322,14 @@ std::span<const Eigen::Affine3f> WPPuppet::genFrame(WPPuppetLayer& puppet_layer,
             alpha *= LayerBoneAlpha(*layer.anim, i, layer.interp_info, layer.anim_layer.blend);
         }
         m_final_alphas[i] = static_cast<float>(std::clamp(alpha, 0.0, 1.0));
+
+        if (puppet_layer.m_has_bone_overrides && i < puppet_layer.m_bone_overrides.size()) {
+            const auto& ov = puppet_layer.m_bone_overrides[i];
+            if (ov.origin) trans = *ov.origin;
+            if (ov.angles) quat = ToQuaternion(*ov.angles);
+        }
+        m_final_local_origins[i]   = trans;
+        m_final_local_rotations[i] = quat;
 
         if (bone.noBindParent() && world_anchored_bones) {
             trans += bone.vertex_centroid_offset;
@@ -618,27 +646,90 @@ std::span<const Eigen::Affine3f> WPPuppetLayer::genFrame(double time) noexcept {
     m_pose.assign(pose.begin(), pose.end());
     const auto alphas = m_puppet->boneAlphas();
     m_pose_alphas.assign(alphas.begin(), alphas.end());
+    const auto local_origins = m_puppet->boneLocalOrigins();
+    m_pose_local_origins.assign(local_origins.begin(), local_origins.end());
+    const auto local_rotations = m_puppet->boneLocalRotations();
+    m_pose_local_rotations.assign(local_rotations.begin(), local_rotations.end());
     m_pose_time = time;
     return m_pose;
 }
 
 std::span<const float> WPPuppetLayer::boneAlphas() const noexcept { return m_pose_alphas; }
 
-uint32_t WPPuppetLayer::boneIndex(std::string_view name) const noexcept {
-    if (! m_puppet) return 0;
+std::size_t WPPuppetLayer::boneCount() const noexcept {
+    return m_puppet ? m_puppet->bones.size() : 0;
+}
+
+std::optional<uint32_t> WPPuppetLayer::boneIndex(std::string_view name) const noexcept {
+    if (! m_puppet) return std::nullopt;
     for (uint32_t i = 0; i < m_puppet->bones.size(); ++i) {
-        if (m_puppet->bones[i].name == name) return i + 1;
+        if (m_puppet->bones[i].name == name) return i;
     }
-    return 0;
+    return std::nullopt;
+}
+
+std::optional<uint32_t> WPPuppetLayer::boneParentIndex(uint32_t index) const noexcept {
+    if (! m_puppet || index >= m_puppet->bones.size()) return std::nullopt;
+    const uint32_t parent = m_puppet->bones[index].file_parent;
+    if (parent == WPPuppet::NO_PARENT || parent >= m_puppet->bones.size()) return std::nullopt;
+    return parent;
 }
 
 std::optional<Eigen::Affine3f> WPPuppetLayer::boneTransform(uint32_t index, double time) noexcept {
-    if (! m_puppet || index == 0) return std::nullopt;
-    const uint32_t zero_based = index - 1;
-    if (zero_based >= m_puppet->bones.size()) return std::nullopt;
+    if (! m_puppet || index >= m_puppet->bones.size()) return std::nullopt;
     auto frame = genFrame(time);
-    if (zero_based >= frame.size()) return std::nullopt;
-    return frame[zero_based] * m_puppet->bones[zero_based].world_bind;
+    if (index >= frame.size()) return std::nullopt;
+    return frame[index] * m_puppet->bones[index].world_bind;
+}
+
+std::optional<Eigen::Vector3f> WPPuppetLayer::localBoneOrigin(uint32_t index,
+                                                              double   time) noexcept {
+    if (! m_puppet || index >= m_puppet->bones.size()) return std::nullopt;
+    if (m_has_bone_overrides && index < m_bone_overrides.size() && m_bone_overrides[index].origin)
+        return *m_bone_overrides[index].origin;
+    (void)genFrame(time);
+    if (index >= m_pose_local_origins.size()) return std::nullopt;
+    return m_pose_local_origins[index];
+}
+
+bool WPPuppetLayer::setLocalBoneOrigin(uint32_t index, const Eigen::Vector3f& origin) noexcept {
+    if (! m_puppet || index >= m_puppet->bones.size() || ! origin.allFinite()) return false;
+    if (m_bone_overrides.size() != m_puppet->bones.size())
+        m_bone_overrides.resize(m_puppet->bones.size());
+    m_bone_overrides[index].origin = origin;
+    m_has_bone_overrides           = true;
+    m_pose_time.reset();
+    return true;
+}
+
+std::optional<Eigen::Vector3f> WPPuppetLayer::localBoneAngles(uint32_t index,
+                                                              double   time) noexcept {
+    if (! m_puppet || index >= m_puppet->bones.size()) return std::nullopt;
+    if (m_has_bone_overrides && index < m_bone_overrides.size() && m_bone_overrides[index].angles)
+        return *m_bone_overrides[index].angles;
+    (void)genFrame(time);
+    if (index >= m_pose_local_rotations.size()) return std::nullopt;
+    return FromQuaternion(m_pose_local_rotations[index]);
+}
+
+bool WPPuppetLayer::setLocalBoneAngles(uint32_t index, const Eigen::Vector3f& angles) noexcept {
+    if (! m_puppet || index >= m_puppet->bones.size() || ! angles.allFinite()) return false;
+    if (m_bone_overrides.size() != m_puppet->bones.size())
+        m_bone_overrides.resize(m_puppet->bones.size());
+    m_bone_overrides[index].angles = angles;
+    m_has_bone_overrides           = true;
+    m_pose_time.reset();
+    return true;
+}
+
+void WPPuppetLayer::clearBoneOverrides() noexcept {
+    if (! m_has_bone_overrides) return;
+    for (auto& ov : m_bone_overrides) {
+        ov.origin.reset();
+        ov.angles.reset();
+    }
+    m_has_bone_overrides = false;
+    m_pose_time.reset();
 }
 
 std::optional<Eigen::Affine3f> WPPuppetLayer::attachmentTransform(std::size_t index,

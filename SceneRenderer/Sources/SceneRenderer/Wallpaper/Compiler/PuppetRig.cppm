@@ -239,6 +239,12 @@ public:
     // Per-bone opacity for the pose `genFrame` just produced, in bone order.
     // Valid until the next genFrame() on the same puppet.
     std::span<const float> boneAlphas() const noexcept { return m_final_alphas; }
+    std::span<const Eigen::Vector3f> boneLocalOrigins() const noexcept {
+        return m_final_local_origins;
+    }
+    std::span<const Eigen::Quaterniond> boneLocalRotations() const noexcept {
+        return m_final_local_rotations;
+    }
     // True when any animation ships a blend curve that actually departs from
     // fully opaque. Drives the SKINNING_ALPHA shader combo, so puppets with
     // all-1.0 curves (the overwhelming majority) keep their old permutation.
@@ -248,8 +254,10 @@ public:
     std::optional<Eigen::Affine3f> attachmentBindTransform(std::size_t index) const noexcept;
 
 private:
-    std::vector<Eigen::Affine3f> m_final_affines;
-    std::vector<float>           m_final_alphas;
+    std::vector<Eigen::Affine3f>    m_final_affines;
+    std::vector<float>              m_final_alphas;
+    std::vector<Eigen::Vector3f>    m_final_local_origins;
+    std::vector<Eigen::Quaterniond> m_final_local_rotations;
 };
 
 class WPPuppetLayer {
@@ -318,14 +326,26 @@ public:
     // Per-bone opacity matching the most recent genFrame(). Call genFrame()
     // first; this does not advance the animation clock on its own.
     std::span<const float>           boneAlphas() const noexcept;
-    uint32_t                         boneIndex(std::string_view name) const noexcept;
+    std::size_t                      boneCount() const noexcept;
+    std::optional<uint32_t>          boneIndex(std::string_view name) const noexcept;
+    std::optional<uint32_t>          boneParentIndex(uint32_t index) const noexcept;
     std::optional<Eigen::Affine3f>   boneTransform(uint32_t index, double time) noexcept;
+    std::optional<Eigen::Vector3f>   localBoneOrigin(uint32_t index, double time) noexcept;
+    bool setLocalBoneOrigin(uint32_t index, const Eigen::Vector3f& origin) noexcept;
+    std::optional<Eigen::Vector3f> localBoneAngles(uint32_t index, double time) noexcept;
+    bool setLocalBoneAngles(uint32_t index, const Eigen::Vector3f& angles) noexcept;
+    void clearBoneOverrides() noexcept;
     std::optional<Eigen::Affine3f>   attachmentTransform(std::size_t index,
                                                          double time) noexcept;
 
     void updateInterpolation(double time) noexcept;
 
 private:
+    struct LocalBoneOverride {
+        std::optional<Eigen::Vector3f> origin;
+        std::optional<Eigen::Vector3f> angles;
+    };
+
     struct Layer {
         AnimationLayer                         anim_layer;
         const WPPuppet::Animation*             anim { nullptr };
@@ -347,9 +367,13 @@ private:
     // multi-pass nodes (e.g. puppet with mask pre-pass + clipped-main)
     // advancing animation N× per frame.
     double m_last_elapsed { -1.0 };
-    std::optional<double>        m_pose_time;
-    std::vector<Eigen::Affine3f> m_pose;
-    std::vector<float>           m_pose_alphas;
+    std::optional<double>           m_pose_time;
+    std::vector<Eigen::Affine3f>    m_pose;
+    std::vector<float>              m_pose_alphas;
+    std::vector<Eigen::Vector3f>    m_pose_local_origins;
+    std::vector<Eigen::Quaterniond> m_pose_local_rotations;
+    std::vector<LocalBoneOverride>  m_bone_overrides;
+    bool                            m_has_bone_overrides { false };
 
     AnimationHandle           m_next_animation_handle { 1 };
     std::vector<AnimationHandle> m_animation_order;

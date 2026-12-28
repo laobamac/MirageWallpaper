@@ -472,9 +472,11 @@ std::shared_ptr<WPPuppetLayer>
 FindPuppetLayerWithBone(const std::shared_ptr<PuppetLayerRegistry>& layers, SceneNode* node,
                         std::string_view name, uint32_t& index) {
     if (! layers || ! node) return nullptr;
-    if (auto it = layers->by_node.find(node); it != layers->by_node.end()) {
-        index = it->second ? it->second->boneIndex(name) : 0;
-        if (index != 0) return it->second;
+    if (auto it = layers->by_node.find(node); it != layers->by_node.end() && it->second) {
+        if (auto found = it->second->boneIndex(name)) {
+            index = *found;
+            return it->second;
+        }
     }
     for (auto& child : node->GetChildren()) {
         if (auto hit = FindPuppetLayerWithBone(layers, child.as_ptr(), name, index)) return hit;
@@ -554,21 +556,38 @@ script::ScriptScene& EnsureScriptScene(ParseContext& context) {
         context.script_scene->runtime().SetCanvasSize(static_cast<float>(context.ortho_w),
                                                       static_cast<float>(context.ortho_h));
         auto layers          = context.puppet_layers;
-        context.script_scene->runtime().SetBoneResolvers(
-            [layers](SceneNode* node, std::string_view name) -> uint32_t {
-                auto     layer = LookupPuppetLayer(layers, node);
-                uint32_t index = layer ? layer->boneIndex(name) : 0;
-                if (index != 0) return index;
-
+        context.script_scene->runtime().SetBoneResolvers(script::JsRuntime::BoneResolvers {
+            .count = [layers](SceneNode* node) -> std::size_t {
+                auto layer = LookupPuppetLayer(layers, node);
+                return layer ? layer->boneCount() : 0;
+            },
+            .index = [layers](SceneNode* node, std::string_view name) -> std::int32_t {
+                if (layers && node) {
+                    if (auto it = layers->by_node.find(node); it != layers->by_node.end()) {
+                        auto found = it->second ? it->second->boneIndex(name) : std::nullopt;
+                        return found ? static_cast<std::int32_t>(*found) : -1;
+                    }
+                    if (auto it = layers->fallback_by_node.find(node);
+                        it != layers->fallback_by_node.end() && it->second) {
+                        if (auto found = it->second->boneIndex(name))
+                            return static_cast<std::int32_t>(*found);
+                    }
+                }
+                uint32_t index = 0;
                 if (auto fallback = FindPuppetLayerWithBone(layers, RootOf(node), name, index)) {
                     layers->fallback_by_node[node] = std::move(fallback);
-                    return index;
+                    return static_cast<std::int32_t>(index);
                 }
-                return 0;
+                return -1;
             },
-            [layers](SceneNode* node,
-                     uint32_t   index,
-                     double     time) -> std::optional<script::BoneTranslation> {
+            .parent_index = [layers](SceneNode* node, uint32_t index) -> std::int32_t {
+                auto layer = LookupPuppetLayer(layers, node);
+                if (! layer) return -1;
+                auto parent = layer->boneParentIndex(index);
+                return parent ? static_cast<std::int32_t>(*parent) : -1;
+            },
+            .transform = [layers](SceneNode* node, uint32_t index, double time)
+                -> std::optional<Eigen::Vector3f> {
                 auto layer = LookupPuppetLayer(layers, node);
                 if (! layer) return std::nullopt;
                 auto bone = layer->boneTransform(index, time);
@@ -577,9 +596,35 @@ script::ScriptScene& EnsureScriptScene(ParseContext& context) {
                 node->UpdateTrans();
                 Eigen::Affine3f world = Eigen::Affine3f::Identity();
                 world.matrix()        = node->ModelTrans().cast<float>();
-                Eigen::Vector3f t     = (world * *bone).translation();
-                return script::BoneTranslation { t.x(), t.y(), t.z() };
-            });
+                return (world * *bone).translation();
+            },
+            .get_local_origin = [layers](SceneNode* node, uint32_t index, double time)
+                -> std::optional<Eigen::Vector3f> {
+                auto layer = LookupPuppetLayer(layers, node);
+                return layer ? layer->localBoneOrigin(index, time) : std::nullopt;
+            },
+            .set_local_origin =
+                [layers](SceneNode* node, uint32_t index, const Eigen::Vector3f& origin) {
+                    if (auto layer = LookupPuppetLayer(layers, node))
+                        (void)layer->setLocalBoneOrigin(index, origin);
+                },
+            .get_local_angles = [layers](SceneNode* node, uint32_t index, double time)
+                -> std::optional<Eigen::Vector3f> {
+                auto layer = LookupPuppetLayer(layers, node);
+                return layer ? layer->localBoneAngles(index, time) : std::nullopt;
+            },
+            .set_local_angles =
+                [layers](SceneNode* node, uint32_t index, const Eigen::Vector3f& angles) {
+                    if (auto layer = LookupPuppetLayer(layers, node))
+                        (void)layer->setLocalBoneAngles(index, angles);
+                },
+            .begin_frame_reset =
+                [layers]() {
+                    for (auto& [node, layer] : layers->by_node) {
+                        if (layer) layer->clearBoneOverrides();
+                    }
+                },
+        });
         context.script_scene->runtime().SetAnimationLayerResolvers(
             [layers](SceneNode* node) -> std::size_t {
                 auto layer = LookupPuppetLayer(layers, node);
