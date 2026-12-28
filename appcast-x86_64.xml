@@ -7,6 +7,23 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         <title>Mirage</title>
         <item>
             <title>1.1.7</title>
+            <pubDate>Mon, 28 Dec 2026 18:18:29 +0000</pubDate>
+            <link>https://github.com/laobamac/MirageWallpaper</link>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>632</sparkle:version>
+            <sparkle:shortVersionString>1.1.7</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.2</sparkle:minimumSystemVersion>
+            <description sparkle:format="plain-text"><![CDATA[Commit: bb6c30096c8357812295ce4f977cf8deab270142
+Channel: beta
+
+fix(renderer): support zero-based SceneScript bone controls with isolated poses
+
+
+]]></description>
+            <enclosure url="https://github.com/laobamac/MirageWallpaper/releases/download/prerelease/Mirage-632-bb6c30096c83-macOS-x86_64.zip" length="62362952" type="application/octet-stream" sparkle:edSignature="ZTv8sSwXeJh2xelbFo4oEsM1MyeT+5E6VXb2zLOraZLIcDgNyhI2VISu/p8VT4kRU+wK24pJaIN5kWC2Q2JUAw=="/>
+        </item>
+        <item>
+            <title>1.1.7</title>
             <pubDate>Sun, 27 Dec 2026 15:38:59 +0000</pubDate>
             <link>https://github.com/laobamac/MirageWallpaper</link>
             <sparkle:channel>beta</sparkle:channel>
@@ -614,6 +631,6 @@ Builds use ad-hoc signing; macOS may require “Open Anyway” under System Sett
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: 1oUhc5Ha9xOn0ApfI0SD2EVTLbH1aS4x2Lf6Jwl9oAMDiHp28xq996WDA/Q0DvGUmCFaMiuC0VZj0swjYB7MCg==
-length: 49979
+edSignature: 0VrWTDOUC6g88e46usqK84HgwENQgAMMOGQIT2sk5c8T8ffLnxtZ7boJ8ZS8PU5Uf3j/6DALnrEoYhrUtb1zDA==
+length: 50963
 -->
