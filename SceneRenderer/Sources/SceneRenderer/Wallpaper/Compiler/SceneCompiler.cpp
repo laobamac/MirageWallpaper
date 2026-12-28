@@ -323,9 +323,7 @@ std::shared_ptr<WPPuppetLayer> LookupPuppetLayer(const std::shared_ptr<PuppetLay
                                                  SceneNode*                                  node) {
     if (! layers || ! node) return nullptr;
     auto it = layers->by_node.find(node);
-    if (it != layers->by_node.end()) return it->second;
-    auto fallback_it = layers->fallback_by_node.find(node);
-    return fallback_it == layers->fallback_by_node.end() ? nullptr : fallback_it->second;
+    return it == layers->by_node.end() ? nullptr : it->second;
 }
 
 script::AnimationLayerControl
@@ -360,12 +358,6 @@ MakeAnimationLayerControl(std::shared_ptr<WPPuppetLayer> layer,
         .pause     = [layer, handle] { layer->pauseAnimation(handle); },
         .stop      = [layer, handle] { layer->stopAnimation(handle); },
     };
-}
-
-SceneNode* RootOf(SceneNode* node) {
-    if (! node) return nullptr;
-    while (node->Parent()) node = node->Parent();
-    return node;
 }
 
 void CollectLinkedSourceIdsFromJsonValue(
@@ -468,20 +460,6 @@ float ParticleTextureRatio(const SceneMaterial& material) {
     return r[1] / r[0];
 }
 
-std::shared_ptr<WPPuppetLayer>
-FindPuppetLayerWithBone(const std::shared_ptr<PuppetLayerRegistry>& layers, SceneNode* node,
-                        std::string_view name, uint32_t& index) {
-    if (! layers || ! node) return nullptr;
-    if (auto it = layers->by_node.find(node); it != layers->by_node.end()) {
-        index = it->second ? it->second->boneIndex(name) : 0;
-        if (index != 0) return it->second;
-    }
-    for (auto& child : node->GetChildren()) {
-        if (auto hit = FindPuppetLayerWithBone(layers, child.as_ptr(), name, index)) return hit;
-    }
-    return nullptr;
-}
-
 void InstallImageAlignmentBinding(script::JsRuntime& runtime, SceneNode* node,
                                   std::string_view alignment,
                                   const ParseContext::ImageAlignmentSetter& setter) {
@@ -532,7 +510,7 @@ std::vector<sr::SceneNode*> SpawnLayerClones(ParseContext& context, SceneNode* t
         clone->AddMesh(tmpl->MeshShared());
         clone->ID() = -((i32)i + 1); // negative IDs reserved for clones
         context.shader_updater->CopyNodeData(tmpl, clone.as_ptr());
-        if (auto layer = LookupPuppetLayer(context.puppet_layers, tmpl))
+        if (auto layer = context.shader_updater->PuppetLayerForNode(clone.as_ptr()))
             RegisterPuppetLayer(context, clone.as_ptr(), std::move(layer));
         CloneImageAlignmentBinding(context, tmpl, clone.as_ptr());
         out.push_back(clone.as_ptr());
@@ -553,22 +531,34 @@ script::ScriptScene& EnsureScriptScene(ParseContext& context) {
             context.script_scene->runtime().SetPersistence(context.script_persistence_path);
         context.script_scene->runtime().SetCanvasSize(static_cast<float>(context.ortho_w),
                                                       static_cast<float>(context.ortho_h));
-        auto layers          = context.puppet_layers;
-        context.script_scene->runtime().SetBoneResolvers(
-            [layers](SceneNode* node, std::string_view name) -> uint32_t {
-                auto     layer = LookupPuppetLayer(layers, node);
-                uint32_t index = layer ? layer->boneIndex(name) : 0;
-                if (index != 0) return index;
-
-                if (auto fallback = FindPuppetLayerWithBone(layers, RootOf(node), name, index)) {
-                    layers->fallback_by_node[node] = std::move(fallback);
-                    return index;
-                }
-                return 0;
+        auto layers     = context.puppet_layers;
+        auto boneSetter = [layers](auto setter) {
+            return [layers, setter](SceneNode* node, uint32_t index, const Eigen::Vector3f& value) {
+                auto layer = LookupPuppetLayer(layers, node);
+                if (! layer) return;
+                const bool first = ! layer->hasBoneOverrides();
+                if (std::invoke(setter, *layer, index, value) && first)
+                    layers->overridden.push_back(std::move(layer));
+            };
+        };
+        context.script_scene->runtime().SetBoneResolvers(script::JsRuntime::BoneResolvers {
+            .count = [layers](SceneNode* node) -> std::size_t {
+                auto layer = LookupPuppetLayer(layers, node);
+                return layer ? layer->boneCount() : 0;
             },
-            [layers](SceneNode* node,
-                     uint32_t   index,
-                     double     time) -> std::optional<script::BoneTranslation> {
+            .index = [layers](SceneNode* node, std::string_view name) -> std::int32_t {
+                auto layer = LookupPuppetLayer(layers, node);
+                auto index = layer ? layer->boneIndex(name) : std::nullopt;
+                return index ? static_cast<std::int32_t>(*index) : -1;
+            },
+            .parent_index = [layers](SceneNode* node, uint32_t index) -> std::int32_t {
+                auto layer = LookupPuppetLayer(layers, node);
+                if (! layer) return -1;
+                auto parent = layer->boneParentIndex(index);
+                return parent ? static_cast<std::int32_t>(*parent) : -1;
+            },
+            .transform = [layers](SceneNode* node, uint32_t index, double time)
+                -> std::optional<Eigen::Vector3f> {
                 auto layer = LookupPuppetLayer(layers, node);
                 if (! layer) return std::nullopt;
                 auto bone = layer->boneTransform(index, time);
@@ -577,9 +567,26 @@ script::ScriptScene& EnsureScriptScene(ParseContext& context) {
                 node->UpdateTrans();
                 Eigen::Affine3f world = Eigen::Affine3f::Identity();
                 world.matrix()        = node->ModelTrans().cast<float>();
-                Eigen::Vector3f t     = (world * *bone).translation();
-                return script::BoneTranslation { t.x(), t.y(), t.z() };
-            });
+                return (world * *bone).translation();
+            },
+            .get_local_origin = [layers](SceneNode* node, uint32_t index, double time)
+                -> std::optional<Eigen::Vector3f> {
+                auto layer = LookupPuppetLayer(layers, node);
+                return layer ? layer->localBoneOrigin(index, time) : std::nullopt;
+            },
+            .set_local_origin = boneSetter(&WPPuppetLayer::setLocalBoneOrigin),
+            .get_local_angles = [layers](SceneNode* node, uint32_t index, double time)
+                -> std::optional<Eigen::Vector3f> {
+                auto layer = LookupPuppetLayer(layers, node);
+                return layer ? layer->localBoneAngles(index, time) : std::nullopt;
+            },
+            .set_local_angles = boneSetter(&WPPuppetLayer::setLocalBoneAngles),
+            .begin_frame_reset =
+                [layers]() {
+                    for (auto& layer : layers->overridden) layer->clearBoneOverrides();
+                    layers->overridden.clear();
+                },
+        });
         context.script_scene->runtime().SetAnimationLayerResolvers(
             [layers](SceneNode* node) -> std::size_t {
                 auto layer = LookupPuppetLayer(layers, node);

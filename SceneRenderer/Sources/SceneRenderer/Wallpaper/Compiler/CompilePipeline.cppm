@@ -27,7 +27,7 @@ using SceneObjectVar = std::variant<wpscene::ImageObject, wpscene::ShapeObject,
 
 struct PuppetLayerRegistry {
     std::unordered_map<SceneNode*, std::shared_ptr<WPPuppetLayer>> by_node;
-    std::unordered_map<SceneNode*, std::shared_ptr<WPPuppetLayer>> fallback_by_node;
+    std::vector<std::shared_ptr<WPPuppetLayer>>                    overridden;
 };
 
 enum class TextRenderMode

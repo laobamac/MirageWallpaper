@@ -556,8 +556,17 @@ struct EngineHostState {
         std::function<void(const Eigen::Vector3f&)> set_origin;
     };
     std::unordered_map<sr::SceneNode*, TextOriginHooks> text_origin_hooks;
-    JsRuntime::BoneIndexResolver                        bone_index_resolver;
-    JsRuntime::BoneTransformResolver                    bone_transform_resolver;
+    JsRuntime::BoneResolvers                            bone_resolvers;
+    bool                                                bone_reset_pending { false };
+
+    void BeginBoneFrame() {
+        if (! bone_reset_pending && ! scripts_halted) return;
+        bone_reset_pending = false;
+        if (bone_resolvers.begin_frame_reset) bone_resolvers.begin_frame_reset();
+    }
+
+    double BoneTime() const { return scene ? scene->elapsingTime : inputs.runtime; }
+
     JsRuntime::AnimationLayerCountResolver              animation_layer_count_resolver;
     JsRuntime::AnimationLayerResolver                   animation_layer_resolver;
     JsRuntime::PlaySingleAnimationResolver              play_single_animation_resolver;
@@ -2005,6 +2014,14 @@ function __wwCreateNodeStub() {
             if (key === 'getEffectCount')      return () => 0;
             if (key === 'getCameraTransforms') return () => ({ eye: new Vec3(), center: new Vec3(0, 0, -1), up: new Vec3(0, 1, 0) });
             if (key === 'setCameraTransforms') return (_v) => undefined;
+            if (key === 'getBoneCount')        return () => 0;
+            if (key === 'getBoneIndex')        return (_n) => -1;
+            if (key === 'getBoneParentIndex')  return (_b) => -1;
+            if (key === 'getBoneTransform')    return (_b) => ({ translation() { return new Vec3(0, 0, 0); } });
+            if (key === 'getLocalBoneOrigin')  return (_b) => new Vec3(0, 0, 0);
+            if (key === 'setLocalBoneOrigin')  return (_b, _v) => undefined;
+            if (key === 'getLocalBoneAngles')  return (_b) => new Vec3(0, 0, 0);
+            if (key === 'setLocalBoneAngles')  return (_b, _v) => undefined;
             if (key === 'getTextureAnimation') return () => __wwCreateTexAnimStub();
             if (key === 'getVideoTexture')     return () => __wwCreateVideoTextureStub();
             if (key === 'getAnimation')        return ()   => __wwCreateAnimationStub();
@@ -3036,31 +3053,114 @@ JSValue MakeBoneTransform(JSContext* ctx, const Eigen::Vector3f& translation) {
     return obj;
 }
 
+std::optional<Eigen::Vector3f> ReadBoneVec3(JSContext* ctx, JSValueConst v) {
+    if (! JS_IsObject(v)) return std::nullopt;
+    constexpr std::array<const char*, 3> keys { "x", "y", "z" };
+    const bool                           array = JS_IsArray(v);
+    Eigen::Vector3f                      result;
+    for (uint32_t i = 0; i < keys.size(); ++i) {
+        JSValue elem = array ? JS_GetPropertyUint32(ctx, v, i) : JS_GetPropertyStr(ctx, v, keys[i]);
+        if (JS_IsException(elem)) return std::nullopt;
+        double     value {};
+        const bool ok = JS_IsNumber(elem) && JS_ToFloat64(ctx, &value, elem) == 0;
+        JS_FreeValue(ctx, elem);
+        if (! ok || ! std::isfinite(value) || std::abs(value) > std::numeric_limits<float>::max())
+            return std::nullopt;
+        result[i] = static_cast<float>(value);
+    }
+    return result;
+}
+
+std::optional<uint32_t> ResolveBoneIndexArg(JSContext* ctx, EngineHostState* host, sr::SceneNode* n,
+                                            JSValueConst arg) {
+    if (JS_IsString(arg)) {
+        if (! host->bone_resolvers.index) return std::nullopt;
+        std::size_t length {};
+        const char* name = JS_ToCStringLen(ctx, &length, arg);
+        if (! name) return std::nullopt;
+        const auto index = host->bone_resolvers.index(n, std::string_view(name, length));
+        JS_FreeCString(ctx, name);
+        if (index < 0) return std::nullopt;
+        return static_cast<uint32_t>(index);
+    }
+    double raw {};
+    if (! JS_IsNumber(arg) || JS_ToFloat64(ctx, &raw, arg) != 0 || ! std::isfinite(raw) ||
+        raw < 0 || raw > std::numeric_limits<uint32_t>::max() || std::trunc(raw) != raw)
+        return std::nullopt;
+    return static_cast<uint32_t>(raw);
+}
+
+JSValue NodeGetBoneCount(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
+    auto* host = static_cast<EngineHostState*>(JS_GetContextOpaque(ctx));
+    auto* n    = GetLayerNode(this_val);
+    if (! host || ! n || ! host->bone_resolvers.count) return JS_NewInt32(ctx, 0);
+    return JS_NewInt64(ctx, static_cast<int64_t>(host->bone_resolvers.count(n)));
+}
+
 JSValue NodeGetBoneIndex(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
     auto* host = static_cast<EngineHostState*>(JS_GetContextOpaque(ctx));
     auto* n    = GetLayerNode(this_val);
-    if (! n || argc < 1 || ! host->bone_index_resolver) return JS_NewInt32(ctx, 0);
-    const char* name = JS_ToCString(ctx, argv[0]);
-    if (! name) return JS_NewInt32(ctx, 0);
-    const uint32_t index = host->bone_index_resolver(n, name);
-    JS_FreeCString(ctx, name);
-    return JS_NewInt32(ctx, static_cast<int32_t>(index));
+    if (! host || ! n || argc < 1 || ! JS_IsString(argv[0]) || ! host->bone_resolvers.index)
+        return JS_NewInt32(ctx, -1);
+    auto index = ResolveBoneIndexArg(ctx, host, n, argv[0]);
+    if (! index && JS_HasException(ctx)) return JS_EXCEPTION;
+    return JS_NewInt32(ctx, index ? static_cast<int32_t>(*index) : -1);
+}
+
+JSValue NodeGetBoneParentIndex(JSContext* ctx, JSValueConst this_val, int argc,
+                               JSValueConst* argv) {
+    auto* host = static_cast<EngineHostState*>(JS_GetContextOpaque(ctx));
+    auto* n    = GetLayerNode(this_val);
+    if (! host || ! n || argc < 1 || ! host->bone_resolvers.parent_index)
+        return JS_NewInt32(ctx, -1);
+    auto index = ResolveBoneIndexArg(ctx, host, n, argv[0]);
+    if (! index) return JS_HasException(ctx) ? JS_EXCEPTION : JS_NewInt32(ctx, -1);
+    return JS_NewInt32(ctx, host->bone_resolvers.parent_index(n, *index));
 }
 
 JSValue NodeGetBoneTransform(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
     auto* host = static_cast<EngineHostState*>(JS_GetContextOpaque(ctx));
     auto* n    = GetLayerNode(this_val);
-    if (! n || argc < 1 || ! host->bone_transform_resolver)
+    if (! host || ! n || argc < 1 || ! host->bone_resolvers.transform)
         return MakeBoneTransform(ctx, { 0.0f, 0.0f, 0.0f });
 
-    int32_t index = 0;
-    JS_ToInt32(ctx, &index, argv[0]);
-    if (index <= 0) return MakeBoneTransform(ctx, { 0.0f, 0.0f, 0.0f });
+    auto index = ResolveBoneIndexArg(ctx, host, n, argv[0]);
+    if (! index && JS_HasException(ctx)) return JS_EXCEPTION;
+    if (! index) return MakeBoneTransform(ctx, { 0.0f, 0.0f, 0.0f });
 
-    auto bone =
-        host->bone_transform_resolver(n, static_cast<uint32_t>(index), host->inputs.runtime);
+    host->BeginBoneFrame();
+    auto bone = host->bone_resolvers.transform(n, *index, host->BoneTime());
     if (! bone) return MakeBoneTransform(ctx, { 0.0f, 0.0f, 0.0f });
-    return MakeBoneTransform(ctx, { bone->x, bone->y, bone->z });
+    return MakeBoneTransform(ctx, *bone);
+}
+
+template<auto Getter>
+JSValue NodeGetLocalBone(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+    auto* host = static_cast<EngineHostState*>(JS_GetContextOpaque(ctx));
+    auto* n    = GetLayerNode(this_val);
+    if (! host || ! n || argc < 1 || ! (host->bone_resolvers.*Getter))
+        return MakeVec3(ctx, 0.0, 0.0, 0.0);
+    auto index = ResolveBoneIndexArg(ctx, host, n, argv[0]);
+    if (! index && JS_HasException(ctx)) return JS_EXCEPTION;
+    if (! index) return MakeVec3(ctx, 0.0, 0.0, 0.0);
+    host->BeginBoneFrame();
+    auto value = (host->bone_resolvers.*Getter)(n, *index, host->BoneTime());
+    if (! value) return MakeVec3(ctx, 0.0, 0.0, 0.0);
+    return MakeVec3(ctx, value->x(), value->y(), value->z());
+}
+
+template<auto Setter>
+JSValue NodeSetLocalBone(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+    auto* host = static_cast<EngineHostState*>(JS_GetContextOpaque(ctx));
+    auto* n    = GetLayerNode(this_val);
+    if (! host || ! n || argc < 2 || ! (host->bone_resolvers.*Setter)) return JS_UNDEFINED;
+    auto index = ResolveBoneIndexArg(ctx, host, n, argv[0]);
+    if (! index) return JS_HasException(ctx) ? JS_EXCEPTION : JS_UNDEFINED;
+    auto value = ReadBoneVec3(ctx, argv[1]);
+    if (! value) return JS_HasException(ctx) ? JS_EXCEPTION : JS_UNDEFINED;
+    host->BeginBoneFrame();
+    (host->bone_resolvers.*Setter)(n, *index, *value);
+    return JS_UNDEFINED;
 }
 
 JSValue NodeGetChildren(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
@@ -4129,8 +4229,18 @@ const JSCFunctionListEntry s_layer_proto_funcs[] = {
     JS_CFUNC_DEF("getInitialLayerConfig", 1, NodeSceneGetInitialLayerConfig),
     JS_CFUNC_DEF("getCameraTransforms", 0, NodeSceneGetCameraTransforms),
     JS_CFUNC_DEF("setCameraTransforms", 1, NodeSceneSetCameraTransforms),
+    JS_CFUNC_DEF("getBoneCount", 0, NodeGetBoneCount),
     JS_CFUNC_DEF("getBoneIndex", 1, NodeGetBoneIndex),
+    JS_CFUNC_DEF("getBoneParentIndex", 1, NodeGetBoneParentIndex),
     JS_CFUNC_DEF("getBoneTransform", 1, NodeGetBoneTransform),
+    JS_CFUNC_DEF("getLocalBoneOrigin", 1,
+                 NodeGetLocalBone<&JsRuntime::BoneResolvers::get_local_origin>),
+    JS_CFUNC_DEF("setLocalBoneOrigin", 2,
+                 NodeSetLocalBone<&JsRuntime::BoneResolvers::set_local_origin>),
+    JS_CFUNC_DEF("getLocalBoneAngles", 1,
+                 NodeGetLocalBone<&JsRuntime::BoneResolvers::get_local_angles>),
+    JS_CFUNC_DEF("setLocalBoneAngles", 2,
+                 NodeSetLocalBone<&JsRuntime::BoneResolvers::set_local_angles>),
     JS_CFUNC_DEF("getTextureAnimation", 0, NodeGetTextureAnimation),
     JS_CFUNC_DEF("getVideoTexture", 0, NodeGetVideoTexture),
     JS_CFUNC_DEF("getAnimation", 1, NodeGetAnimation),
@@ -4637,10 +4747,8 @@ void JsRuntime::SetMediaStatus(const MediaStatus& status) {
     m_impl->host.active_field_script = nullptr;
 }
 
-void JsRuntime::SetBoneResolvers(BoneIndexResolver     index_resolver,
-                                 BoneTransformResolver transform_resolver) {
-    m_impl->host.bone_index_resolver     = std::move(index_resolver);
-    m_impl->host.bone_transform_resolver = std::move(transform_resolver);
+void JsRuntime::SetBoneResolvers(BoneResolvers resolvers) {
+    m_impl->host.bone_resolvers = std::move(resolvers);
 }
 
 void JsRuntime::SetAnimationLayerResolvers(AnimationLayerCountResolver count_resolver,
@@ -4775,6 +4883,7 @@ void JsRuntime::TickAll() {
     // writes. Runs before the halt check so a store dirtied by the script that
     // was just disabled still reaches disk.
     MaybeFlushLocalStorage(&m_impl->host);
+    m_impl->host.BeginBoneFrame();
     // A script the watchdog interrupted is never called again: without this the
     // engine would re-enter the same runaway loop and burn the whole budget
     // every frame, for the life of the wallpaper. Actuators keep applying each
@@ -4909,6 +5018,7 @@ void JsRuntime::TickAll() {
         JS_FreeValue(ctx, ret);
     }
     m_impl->host.active_field_script = nullptr;
+    m_impl->host.bone_reset_pending  = true;
 }
 
 void JsRuntime::ForEachScript(EachFn fn, void* user) {

@@ -946,7 +946,12 @@ std::shared_ptr<WPPuppetLayer> SceneUniformUpdater::PuppetLayerForNode(void* nod
 void SceneUniformUpdater::CopyNodeData(void* src, void* dst) {
     auto it = m_nodeDataMap.find(src);
     if (it == m_nodeDataMap.end()) return;
-    m_nodeDataMap[dst] = it->second;
+    auto copy = it->second;
+    if (copy.puppet_layer) {
+        copy.puppet_layer = std::make_shared<WPPuppetLayer>(*copy.puppet_layer);
+        copy.puppet_layer->clearBoneOverrides();
+    }
+    m_nodeDataMap[dst] = std::move(copy);
 }
 
 void SceneUniformUpdater::SetTexelSize(float x, float y) { m_texelSize = { x, y }; }

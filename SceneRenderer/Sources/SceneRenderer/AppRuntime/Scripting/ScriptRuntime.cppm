@@ -41,10 +41,6 @@ struct BoolValue {
 using ScriptValue = std::variant<std::monostate, ScalarValue, BoolValue, Vec2Value, Vec3Value,
                                  Vec4Value, ColorValue, StringValue>;
 
-struct BoneTranslation {
-    float x { 0.0f }, y { 0.0f }, z { 0.0f };
-};
-
 struct AnimationLayerSnapshot {
     double      fps { 0.0 };
     std::int32_t frame_count { 0 };
@@ -248,11 +244,22 @@ public:
 
     void SetUserShortcutOpener(UserShortcutOpener opener);
 
-    using BoneIndexResolver = std::function<uint32_t(sr::SceneNode*, std::string_view)>;
-    using BoneTransformResolver =
-        std::function<std::optional<BoneTranslation>(sr::SceneNode*, uint32_t, double)>;
-    void SetBoneResolvers(BoneIndexResolver     index_resolver,
-                          BoneTransformResolver transform_resolver);
+    struct BoneResolvers {
+        using Getter =
+            std::function<std::optional<Eigen::Vector3f>(sr::SceneNode*, uint32_t, double)>;
+        using Setter = std::function<void(sr::SceneNode*, uint32_t, const Eigen::Vector3f&)>;
+
+        std::function<std::size_t(sr::SceneNode*)>                    count;
+        std::function<std::int32_t(sr::SceneNode*, std::string_view)> index;
+        std::function<std::int32_t(sr::SceneNode*, uint32_t)>         parent_index;
+        Getter                                                        transform;
+        Getter                                                        get_local_origin;
+        Setter                                                        set_local_origin;
+        Getter                                                        get_local_angles;
+        Setter                                                        set_local_angles;
+        std::function<void()>                                         begin_frame_reset;
+    };
+    void SetBoneResolvers(BoneResolvers resolvers);
 
     using AnimationLayerCountResolver = std::function<std::size_t(sr::SceneNode*)>;
     using AnimationLayerResolver =

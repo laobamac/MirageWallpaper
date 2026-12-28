@@ -318,14 +318,33 @@ public:
     // Per-bone opacity matching the most recent genFrame(). Call genFrame()
     // first; this does not advance the animation clock on its own.
     std::span<const float>           boneAlphas() const noexcept;
-    uint32_t                         boneIndex(std::string_view name) const noexcept;
+    std::size_t                      boneCount() const noexcept;
+    std::optional<uint32_t>          boneIndex(std::string_view name) const noexcept;
+    std::optional<uint32_t>          boneParentIndex(uint32_t index) const noexcept;
     std::optional<Eigen::Affine3f>   boneTransform(uint32_t index, double time) noexcept;
+    std::optional<Eigen::Vector3f>   localBoneOrigin(uint32_t index, double time) noexcept;
+    bool setLocalBoneOrigin(uint32_t index, const Eigen::Vector3f& origin) noexcept;
+    std::optional<Eigen::Vector3f> localBoneAngles(uint32_t index, double time) noexcept;
+    bool setLocalBoneAngles(uint32_t index, const Eigen::Vector3f& angles) noexcept;
+    bool hasBoneOverrides() const noexcept { return ! m_overridden_bones.empty(); }
+    void clearBoneOverrides() noexcept;
     std::optional<Eigen::Affine3f>   attachmentTransform(std::size_t index,
                                                          double time) noexcept;
 
     void updateInterpolation(double time) noexcept;
 
 private:
+    struct LocalPose {
+        Eigen::Vector3f    origin;
+        Eigen::Quaterniond rotation;
+        Eigen::Vector3f    scale;
+    };
+
+    struct LocalBoneOverride {
+        std::optional<Eigen::Vector3f> origin;
+        std::optional<Eigen::Vector3f> angles;
+    };
+
     struct Layer {
         AnimationLayer                         anim_layer;
         const WPPuppet::Animation*             anim { nullptr };
@@ -343,18 +362,28 @@ private:
     Layer*       findAnimation(AnimationHandle handle) noexcept;
     const Layer* findAnimation(AnimationHandle handle) const noexcept;
 
+    LocalPose          sampleLocalPose(uint32_t index) const noexcept;
+    const LocalPose&   baseLocalPose(uint32_t index, double time) noexcept;
+    LocalBoneOverride& boneOverride(uint32_t index) noexcept;
+    void               invalidateAnimationPose() noexcept;
+
     // Absolute scene elapsed time of the last advance. Guards against
     // multi-pass nodes (e.g. puppet with mask pre-pass + clipped-main)
     // advancing animation N× per frame.
     double m_last_elapsed { -1.0 };
-    std::optional<double>        m_pose_time;
-    std::vector<Eigen::Affine3f> m_pose;
-    std::vector<float>           m_pose_alphas;
+    std::optional<double>          m_pose_time;
+    std::vector<Eigen::Affine3f>   m_pose;
+    std::vector<float>             m_pose_alphas;
+    std::optional<double>          m_local_pose_time;
+    std::vector<LocalPose>         m_local_pose;
+    std::vector<LocalBoneOverride> m_bone_overrides;
+    std::vector<uint32_t>          m_overridden_bones;
 
     AnimationHandle           m_next_animation_handle { 1 };
     std::vector<AnimationHandle> m_animation_order;
     std::vector<Layer>        m_layers;
     std::shared_ptr<WPPuppet> m_puppet;
+    mutable std::unordered_map<std::string_view, uint32_t> m_bone_indices;
 };
 
 } // namespace sr

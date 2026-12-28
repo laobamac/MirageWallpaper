@@ -102,7 +102,23 @@ static Quaterniond ToQuaternion(Vector3f euler) {
     const std::array<Vector3d, 3> axis { Vector3d::UnitX(), Vector3d::UnitY(), Vector3d::UnitZ() };
     return AngleAxis<double>(euler.z(), axis[2]) * AngleAxis<double>(euler.y(), axis[1]) *
            AngleAxis<double>(euler.x(), axis[0]);
-};
+}
+
+static Vector3f FromQuaternion(const Quaterniond& q) {
+    const Matrix3d r     = q.normalized().toRotationMatrix();
+    const double   sin_y = std::clamp(-r(2, 0), -1.0, 1.0);
+    const double   y     = std::asin(sin_y);
+    double         x     = 0.0;
+    double         z     = 0.0;
+    if (std::abs(std::cos(y)) > 1e-6) {
+        x = std::atan2(r(2, 1), r(2, 2));
+        z = std::atan2(r(1, 0), r(0, 0));
+    } else {
+        x = std::atan2(-r(1, 2), r(1, 1));
+        z = 0.0;
+    }
+    return { static_cast<float>(x), static_cast<float>(y), static_cast<float>(z) };
+}
 
 static BindLinear DecomposeBindLinear(const Matrix3f& linear) {
     Matrix3f rot = linear;
@@ -202,9 +218,93 @@ WPPuppet::attachmentBindTransform(std::size_t index) const noexcept {
     return attachments[index].bind_xform;
 }
 
+WPPuppetLayer::LocalPose WPPuppetLayer::sampleLocalPose(uint32_t i) const noexcept {
+    const auto& bone = m_puppet->bones[i];
+    if (m_layers.empty() && bone.local_bind.linear().isIdentity(0.0f))
+        return { bone.local_bind.translation(), Quaterniond::Identity(), Vector3f::Ones() };
+
+    const WPPuppet::BoneFrame*  replace_base_frame { nullptr };
+    const WPPuppetLayer::Layer* replace_layer { nullptr };
+    for (const auto& layer : m_layers) {
+        if (layer.anim == nullptr || ! layer.anim_layer.visible || layer.anim_layer.additive)
+            continue;
+        if (i >= layer.anim->bone_tracks.size()) continue;
+        const auto& track = layer.anim->bone_tracks[i];
+        if (! HasAuthoredTrack(track)) continue;
+        const double blend =
+            LayerBoneBlend(*layer.anim, i, layer.interp_info, layer.anim_layer.blend);
+        if (blend <= 0.0) continue;
+        replace_base_frame = std::addressof(track.frames[(usize)0]);
+        replace_layer      = std::addressof(layer);
+        break;
+    }
+
+    // Bind state. vco is a fixed render-time pivot offset for root sprite
+    // bones (matches world_bind's pretranslate in prepared()) and is added
+    // after layer deltas so the replacement anchor stays in puppet space.
+    const BindLinear bind_linear = DecomposeBindLinear(bone.local_bind.linear());
+
+    Vector3f trans { replace_base_frame != nullptr ? replace_base_frame->position
+                                                   : bone.local_bind.translation() };
+    Vector3f scale { replace_base_frame != nullptr ? replace_base_frame->scale
+                                                   : bind_linear.scale };
+    // quat absorbs the anchor rotation directly. Each layer multiplies in its
+    // frame delta from frame[0], whose delta is identity.
+    Quaterniond       quat { replace_base_frame != nullptr ? replace_base_frame->quaternion
+                                                           : bind_linear.rotation };
+    const Quaterniond ident { Quaterniond::Identity() };
+
+    for (const auto& layer : m_layers) {
+        auto& alayer = layer.anim_layer;
+        if (layer.anim == nullptr || ! alayer.visible) continue;
+        if (i >= layer.anim->bone_tracks.size()) continue;
+        if (! alayer.additive && replace_layer != std::addressof(layer)) continue;
+
+        auto& info  = layer.interp_info;
+        auto& track = layer.anim->bone_tracks[i];
+        if (! HasAuthoredTrack(track)) continue;
+        auto& frame_base = track.frames[(usize)0];
+        auto& frame_a    = track.frames[(usize)info.frame_a];
+        auto& frame_b    = track.frames[(usize)info.frame_b];
+
+        double t     = info.t;
+        double one_t = 1.0 - info.t;
+        double blend = LayerBoneBlend(*layer.anim, i, info, alayer.blend);
+        if (blend <= 0.0) continue;
+
+        auto frame_a_quat_delta = frame_a.quaternion * frame_base.quaternion.conjugate();
+        auto frame_b_quat_delta = frame_b.quaternion * frame_base.quaternion.conjugate();
+        auto pos_a_delta        = frame_a.position - frame_base.position;
+        auto pos_b_delta        = frame_b.position - frame_base.position;
+        auto scale_a_delta      = frame_a.scale - frame_base.scale;
+        auto scale_b_delta      = frame_b.scale - frame_base.scale;
+
+        quat *= frame_a_quat_delta.slerp(t, frame_b_quat_delta).slerp(1.0 - blend, ident);
+        trans += blend * (pos_a_delta * one_t + pos_b_delta * t);
+        scale += blend * (scale_a_delta * one_t + scale_b_delta * t);
+    }
+    return { trans, quat, scale };
+}
+
+const WPPuppetLayer::LocalPose& WPPuppetLayer::baseLocalPose(uint32_t index, double time) noexcept {
+    if (m_local_pose_time != time) {
+        updateInterpolation(time);
+        m_local_pose.resize(boneCount());
+        for (uint32_t i = 0; i < m_local_pose.size(); ++i) m_local_pose[i] = sampleLocalPose(i);
+        m_local_pose_time = time;
+    }
+    return m_local_pose[index];
+}
+
+void WPPuppetLayer::invalidateAnimationPose() noexcept {
+    m_local_pose_time.reset();
+    m_pose_time.reset();
+}
+
 std::span<const Eigen::Affine3f> WPPuppet::genFrame(WPPuppetLayer& puppet_layer,
                                                     double         time) noexcept {
-    puppet_layer.updateInterpolation(time);
+    const bool cached = puppet_layer.m_local_pose_time == time;
+    if (! cached) puppet_layer.updateInterpolation(time);
 
     // TRS skinning is required: WE puppets animate scale (e.g. blink uses
     // frame.scale.y → ~0). A pure-translation g_Bones would shift the
@@ -231,66 +331,8 @@ std::span<const Eigen::Affine3f> WPPuppet::genFrame(WPPuppetLayer& puppet_layer,
             }
         }
 
-        const WPPuppet::BoneFrame* replace_base_frame { nullptr };
-        const WPPuppetLayer::Layer* replace_layer { nullptr };
-        for (const auto& layer : puppet_layer.m_layers) {
-            if (layer.anim == nullptr || ! layer.anim_layer.visible || layer.anim_layer.additive)
-                continue;
-            if (i >= layer.anim->bone_tracks.size()) continue;
-            const auto& track = layer.anim->bone_tracks[i];
-            if (! HasAuthoredTrack(track)) continue;
-            const double blend =
-                LayerBoneBlend(*layer.anim, i, layer.interp_info, layer.anim_layer.blend);
-            if (blend <= 0.0) continue;
-            replace_base_frame = std::addressof(track.frames[(usize)0]);
-            replace_layer = std::addressof(layer);
-            break;
-        }
-
-        // Bind state. vco is a fixed render-time pivot offset for root sprite
-        // bones (matches world_bind's pretranslate in prepared()) and is added
-        // after layer deltas so the replacement anchor stays in puppet space.
-        const BindLinear bind_linear = DecomposeBindLinear(bone.local_bind.linear());
-
-        Vector3f trans { replace_base_frame != nullptr ? replace_base_frame->position
-                                                       : bone.local_bind.translation() };
-        Vector3f scale { replace_base_frame != nullptr ? replace_base_frame->scale
-                                                       : bind_linear.scale };
-        // quat absorbs the anchor rotation directly. Each layer multiplies in its
-        // frame delta from frame[0], whose delta is identity.
-        Quaterniond       quat { replace_base_frame != nullptr ? replace_base_frame->quaternion
-                                                               : bind_linear.rotation };
-        const Quaterniond ident { Quaterniond::Identity() };
-
-        for (auto& layer : puppet_layer.m_layers) {
-            auto& alayer = layer.anim_layer;
-            if (layer.anim == nullptr || ! alayer.visible) continue;
-            if (i >= layer.anim->bone_tracks.size()) continue;
-            if (! alayer.additive && replace_layer != std::addressof(layer)) continue;
-
-            auto& info  = layer.interp_info;
-            auto& track = layer.anim->bone_tracks[i];
-            if (! HasAuthoredTrack(track)) continue;
-            auto& frame_base = track.frames[(usize)0];
-            auto& frame_a    = track.frames[(usize)info.frame_a];
-            auto& frame_b    = track.frames[(usize)info.frame_b];
-
-            double t     = info.t;
-            double one_t = 1.0 - info.t;
-            double blend = LayerBoneBlend(*layer.anim, i, info, alayer.blend);
-            if (blend <= 0.0) continue;
-
-            auto frame_a_quat_delta = frame_a.quaternion * frame_base.quaternion.conjugate();
-            auto frame_b_quat_delta = frame_b.quaternion * frame_base.quaternion.conjugate();
-            auto pos_a_delta        = frame_a.position - frame_base.position;
-            auto pos_b_delta        = frame_b.position - frame_base.position;
-            auto scale_a_delta      = frame_a.scale - frame_base.scale;
-            auto scale_b_delta      = frame_b.scale - frame_base.scale;
-
-            quat *= frame_a_quat_delta.slerp(t, frame_b_quat_delta).slerp(1.0 - blend, ident);
-            trans += blend * (pos_a_delta * one_t + pos_b_delta * t);
-            scale += blend * (scale_a_delta * one_t + scale_b_delta * t);
-        }
+        auto [trans, quat, scale] =
+            cached ? puppet_layer.m_local_pose[i] : puppet_layer.sampleLocalPose(i);
         // Per-bone opacity. Deliberately independent of the pose loop above:
         // the envelope is a property of the curve, not of the track, and the
         // bones that matter most here (a lid held still while it fades) have
@@ -302,6 +344,12 @@ std::span<const Eigen::Affine3f> WPPuppet::genFrame(WPPuppetLayer& puppet_layer,
             alpha *= LayerBoneAlpha(*layer.anim, i, layer.interp_info, layer.anim_layer.blend);
         }
         m_final_alphas[i] = static_cast<float>(std::clamp(alpha, 0.0, 1.0));
+
+        if (puppet_layer.hasBoneOverrides()) {
+            const auto& ov = puppet_layer.m_bone_overrides[i];
+            if (ov.origin) trans = *ov.origin;
+            if (ov.angles) quat = ToQuaternion(*ov.angles);
+        }
 
         if (bone.noBindParent() && world_anchored_bones) {
             trans += bone.vertex_centroid_offset;
@@ -383,7 +431,10 @@ WPPuppet::Animation::getInterpolationInfo(double* cur_time) const {
 }
 
 void WPPuppetLayer::prepared(std::span<AnimationLayer> alayers) {
-    m_pose_time.reset();
+    invalidateAnimationPose();
+    clearBoneOverrides();
+    m_bone_overrides.clear();
+    m_bone_indices.clear();
     m_layers.clear();
     m_animation_order.clear();
     m_layers.reserve(alayers.size());
@@ -433,7 +484,7 @@ void WPPuppetLayer::prepared(std::span<AnimationLayer> alayers) {
 
 WPPuppetLayer::Layer* WPPuppetLayer::findAnimation(AnimationHandle handle) noexcept {
     // All animation mutation APIs resolve through this non-const overload.
-    m_pose_time.reset();
+    invalidateAnimationPose();
     auto it = std::find_if(m_layers.begin(), m_layers.end(), [handle](const auto& layer) {
         return layer.handle == handle;
     });
@@ -541,7 +592,7 @@ bool WPPuppetLayer::setAnimationVisible(AnimationHandle handle, bool visible) no
 }
 
 void WPPuppetLayer::applyUserProperty(std::string_view key, const sr::Json& property) noexcept {
-    m_pose_time.reset();
+    invalidateAnimationPose();
     const auto& value = UserPropertyPayload(property);
     for (auto& layer : m_layers) {
         auto& binding = layer.anim_layer;
@@ -624,21 +675,75 @@ std::span<const Eigen::Affine3f> WPPuppetLayer::genFrame(double time) noexcept {
 
 std::span<const float> WPPuppetLayer::boneAlphas() const noexcept { return m_pose_alphas; }
 
-uint32_t WPPuppetLayer::boneIndex(std::string_view name) const noexcept {
-    if (! m_puppet) return 0;
-    for (uint32_t i = 0; i < m_puppet->bones.size(); ++i) {
-        if (m_puppet->bones[i].name == name) return i + 1;
+std::size_t WPPuppetLayer::boneCount() const noexcept {
+    return m_puppet ? m_puppet->bones.size() : 0;
+}
+
+std::optional<uint32_t> WPPuppetLayer::boneIndex(std::string_view name) const noexcept {
+    if (! m_puppet) return std::nullopt;
+    if (m_bone_indices.empty()) {
+        m_bone_indices.reserve(boneCount());
+        for (uint32_t i = 0; i < boneCount(); ++i)
+            m_bone_indices.try_emplace(m_puppet->bones[i].name, i);
     }
-    return 0;
+    auto it = m_bone_indices.find(name);
+    if (it == m_bone_indices.end()) return std::nullopt;
+    return it->second;
+}
+
+std::optional<uint32_t> WPPuppetLayer::boneParentIndex(uint32_t index) const noexcept {
+    if (! m_puppet || index >= m_puppet->bones.size()) return std::nullopt;
+    const uint32_t parent = m_puppet->bones[index].file_parent;
+    if (parent == WPPuppet::NO_PARENT || parent >= m_puppet->bones.size()) return std::nullopt;
+    return parent;
 }
 
 std::optional<Eigen::Affine3f> WPPuppetLayer::boneTransform(uint32_t index, double time) noexcept {
-    if (! m_puppet || index == 0) return std::nullopt;
-    const uint32_t zero_based = index - 1;
-    if (zero_based >= m_puppet->bones.size()) return std::nullopt;
+    if (! m_puppet || index >= m_puppet->bones.size()) return std::nullopt;
     auto frame = genFrame(time);
-    if (zero_based >= frame.size()) return std::nullopt;
-    return frame[zero_based] * m_puppet->bones[zero_based].world_bind;
+    if (index >= frame.size()) return std::nullopt;
+    return frame[index] * m_puppet->bones[index].world_bind;
+}
+
+std::optional<Eigen::Vector3f> WPPuppetLayer::localBoneOrigin(uint32_t index,
+                                                              double   time) noexcept {
+    if (index >= boneCount()) return std::nullopt;
+    if (hasBoneOverrides() && m_bone_overrides[index].origin) return m_bone_overrides[index].origin;
+    return baseLocalPose(index, time).origin;
+}
+
+std::optional<Eigen::Vector3f> WPPuppetLayer::localBoneAngles(uint32_t index,
+                                                              double   time) noexcept {
+    if (index >= boneCount()) return std::nullopt;
+    if (hasBoneOverrides() && m_bone_overrides[index].angles) return m_bone_overrides[index].angles;
+    return FromQuaternion(baseLocalPose(index, time).rotation);
+}
+
+WPPuppetLayer::LocalBoneOverride& WPPuppetLayer::boneOverride(uint32_t index) noexcept {
+    if (m_bone_overrides.empty()) m_bone_overrides.resize(boneCount());
+    auto& entry = m_bone_overrides[index];
+    if (! entry.origin && ! entry.angles) m_overridden_bones.push_back(index);
+    m_pose_time.reset();
+    return entry;
+}
+
+bool WPPuppetLayer::setLocalBoneOrigin(uint32_t index, const Eigen::Vector3f& origin) noexcept {
+    if (index >= boneCount() || ! origin.allFinite()) return false;
+    boneOverride(index).origin = origin;
+    return true;
+}
+
+bool WPPuppetLayer::setLocalBoneAngles(uint32_t index, const Eigen::Vector3f& angles) noexcept {
+    if (index >= boneCount() || ! angles.allFinite()) return false;
+    boneOverride(index).angles = angles;
+    return true;
+}
+
+void WPPuppetLayer::clearBoneOverrides() noexcept {
+    if (! hasBoneOverrides()) return;
+    for (auto index : m_overridden_bones) m_bone_overrides[index] = {};
+    m_overridden_bones.clear();
+    m_pose_time.reset();
 }
 
 std::optional<Eigen::Affine3f> WPPuppetLayer::attachmentTransform(std::size_t index,
@@ -652,7 +757,7 @@ std::optional<Eigen::Affine3f> WPPuppetLayer::attachmentTransform(std::size_t in
 }
 
 void WPPuppetLayer::updateInterpolation(double elapsed) noexcept {
-    m_pose_time.reset();
+    invalidateAnimationPose();
     double delta   = (m_last_elapsed < 0.0) ? 0.0 : (elapsed - m_last_elapsed);
     bool   advance = (m_last_elapsed < 0.0) || (delta > 0.0);
     if (advance) m_last_elapsed = elapsed;
