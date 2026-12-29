@@ -244,13 +244,6 @@ struct WEProjectProperty: Codable, Equatable, Hashable {
         return options.first(where: { $0.value.stringValue == candidate.stringValue })?.value ?? candidate
     }
 
-    func displayText(fallbackKey key: String) -> String {
-        if let t = text, !t.isEmpty {
-            return WELocalization.resolve(t)
-        }
-        return WELocalization.resolve(key)
-    }
-
     enum CodingKeys: String, CodingKey {
         case condition, index, options, order, min, max, step, fraction, mode, text, type, value
         case isPresetOnly = "_miragePresetOnly"
@@ -286,17 +279,15 @@ struct WEProjectProperty: Codable, Equatable, Hashable {
 
 // MARK: - Localization
 
-// Resolves WE `ui_*` labels with the official table matching Mirage's selected
-// language.  Wallpaper metadata itself is intentionally never translated.
 enum WELocalization {
     private static var tables: [String: [String: String]] = [:]
     private static let lock = NSLock()
 
-    private static var resourceName: String {
-        switch MirageLocalization.shared.locale.identifier {
-        case let id where id.hasPrefix("zh-Hant"): return "ui_zh-cht"
-        case let id where id.hasPrefix("zh-Hans"): return "ui_zh-chs"
-        default: return "ui_en-us"
+    private static func languageCode(for locale: Locale) -> String {
+        switch locale.identifier {
+        case let id where id.hasPrefix("zh-Hant"): return "zh-cht"
+        case let id where id.hasPrefix("zh-Hans"): return "zh-chs"
+        default: return "en-us"
         }
     }
 
@@ -328,11 +319,16 @@ enum WELocalization {
         return out
     }
 
-    static func resolve(_ raw: String) -> String {
+    static func resolve(_ raw: String, locale: Locale, translations: [String: [String: String]]?) -> String {
         let key = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if key.isEmpty { return raw }
-        guard key.hasPrefix("ui_") else { return raw }
-        if let mapped = table(named: resourceName)[key] { return mapped }
+        let builtIn = key.hasPrefix("ui_")
+        guard builtIn || key.hasPrefix("user_") else { return raw }
+        let language = languageCode(for: locale)
+        if let translated = translations?[language]?[key] ?? translations?["en-us"]?[key] {
+            return translated
+        }
+        guard builtIn else { return raw }
+        if let mapped = table(named: "ui_" + language)[key] { return mapped }
         return humanize(key)
     }
 
@@ -364,6 +360,13 @@ enum WELocalization {
 }
 
 // MARK: - 属性容器
+private struct WEProjectKey: CodingKey {
+    var stringValue: String
+    var intValue: Int?
+    init?(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { self.intValue = intValue; self.stringValue = String(intValue) }
+}
+
 struct WEProjectProperties: Codable, Equatable, Hashable {
     var items: [String: WEProjectProperty]
 
@@ -371,15 +374,8 @@ struct WEProjectProperties: Codable, Equatable, Hashable {
         self.items = items
     }
 
-    private struct DynamicKey: CodingKey {
-        var stringValue: String
-        var intValue: Int?
-        init?(stringValue: String) { self.stringValue = stringValue }
-        init?(intValue: Int) { self.intValue = intValue; self.stringValue = String(intValue) }
-    }
-
     init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: DynamicKey.self)
+        let c = try decoder.container(keyedBy: WEProjectKey.self)
         var result: [String: WEProjectProperty] = [:]
         for key in c.allKeys {
             if let prop = try? c.decode(WEProjectProperty.self, forKey: key) {
@@ -390,9 +386,9 @@ struct WEProjectProperties: Codable, Equatable, Hashable {
     }
 
     func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: DynamicKey.self)
+        var c = encoder.container(keyedBy: WEProjectKey.self)
         for (key, prop) in items {
-            if let dynamicKey = DynamicKey(stringValue: key) {
+            if let dynamicKey = WEProjectKey(stringValue: key) {
                 try c.encode(prop, forKey: dynamicKey)
             }
         }
@@ -410,6 +406,27 @@ struct WEProjectProperties: Codable, Equatable, Hashable {
 
 struct WEProjectGeneral: Codable, Equatable, Hashable {
     var properties: WEProjectProperties?
+    var localization: [String: [String: String]]?
+}
+
+extension WEProjectGeneral {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        properties = try? c.decode(WEProjectProperties.self, forKey: .properties)
+        guard let languages = try? c.nestedContainer(keyedBy: WEProjectKey.self, forKey: .localization) else { return }
+        var tables: [String: [String: String]] = [:]
+        for language in languages.allKeys {
+            guard let entries = try? languages.nestedContainer(keyedBy: WEProjectKey.self, forKey: language) else { continue }
+            var table: [String: String] = [:]
+            for key in entries.allKeys {
+                guard let value = try? entries.decode(String.self, forKey: key),
+                      !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                table[key.stringValue] = value
+            }
+            tables[language.stringValue.lowercased()] = table
+        }
+        localization = tables
+    }
 }
 
 // MARK: - Workshop ID
@@ -609,7 +626,9 @@ struct WEProject: Codable, Equatable, Hashable {
                 )
             }
         }
-        result.general = WEProjectGeneral(properties: WEProjectProperties(items: properties))
+        var general = result.general ?? WEProjectGeneral()
+        general.properties = WEProjectProperties(items: properties)
+        result.general = general
         result.approved = presetProject.approved ?? result.approved
         result.author = presetProject.author ?? result.author
         result.contentrating = presetProject.contentrating ?? result.contentrating

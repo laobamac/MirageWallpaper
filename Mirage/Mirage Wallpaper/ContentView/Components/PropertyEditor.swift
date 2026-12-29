@@ -155,6 +155,7 @@ final class ConditionStore: ObservableObject {
 
 struct PropertyRow: View {
     @Environment(WallpaperViewModel.self) var wallpaperViewModel
+    @Environment(\.locale) private var locale
     let wallpaper: WEWallpaper
     let key: String
     let property: WEProjectProperty
@@ -172,7 +173,14 @@ struct PropertyRow: View {
         wallpaperViewModel.setProperty(key: key, value: value, for: displayKey)
     }
 
-    private var rawText: String { property.displayText(fallbackKey: key) }
+    private func localized(_ text: String) -> String {
+        WELocalization.resolve(text, locale: locale, translations: wallpaper.project.general?.localization)
+    }
+
+    private var rawText: String {
+        guard let text = property.text, !text.isEmpty else { return localized(key) }
+        return localized(text)
+    }
 
     @ViewBuilder
     private func labelView(lineLimit: Int? = nil, expand: Bool = true) -> some View {
@@ -237,7 +245,7 @@ struct PropertyRow: View {
                     get: { property.normalizedComboValue(currentValue) },
                     set: { setValue($0) })) {
                     ForEach(visibleOptions, id: \.value) { opt in
-                        Text(WEHTML.plain(WELocalization.resolve(opt.label))).tag(opt.value)
+                        Text(WEHTML.plain(localized(opt.label))).tag(opt.value)
                     }
                 }
                 .labelsHidden()

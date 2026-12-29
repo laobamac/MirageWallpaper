@@ -13,7 +13,7 @@ final class WEConditionEvaluator {
 
     private struct Request {
         let identity: String
-        let conditions: [String]
+        var conditions: [String]
         var values: [String: Any]
         var properties: [String: WEProjectProperty]?
         var overrides: [String: WEPropertyValue] = [:]
@@ -31,7 +31,18 @@ final class WEConditionEvaluator {
         self.worker = worker
         pipeline = LatestValueWorker(label: "cn.laobamac.Mirage.conditions") { input in
             var request = input
+            var direct: [String: Bool] = [:]
             if let properties = request.properties {
+                request.conditions.removeAll { expression in
+                    let key = expression.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard let property = properties[key], property.propertyType == .bool,
+                          !["true", "false", "null", "undefined"].contains(key),
+                          key.range(of: #"^[\p{ID_Start}_]\p{ID_Continue}*$"#, options: .regularExpression) != nil
+                    else { return false }
+                    direct[expression] = (input.overrides[key] ?? property.value).boolValue
+                    return true
+                }
+                if request.conditions.isEmpty { return direct }
                 for (key, property) in properties {
                     let raw = request.overrides[key] ?? property.value
                     let value: Any
@@ -49,7 +60,8 @@ final class WEConditionEvaluator {
                     request.values[key] = ["value": value]
                 }
             }
-            return worker.evaluate(request)
+            let evaluated = worker.evaluate(request)
+            return direct.merging(evaluated) { _, value in value }
         }
     }
 
