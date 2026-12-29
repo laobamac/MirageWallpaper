@@ -68,6 +68,7 @@ final class RendererProcess {
     var desiredFps: Int
     var desiredSpeed: Float
     var desiredFillMode: FillMode
+    var desiredPortraitBlur: Bool
     var desiredPosition: WallpaperPosition
     var desiredColorAdjustment: WallpaperColorAdjustment
     var positionAvailability = WallpaperPositionAvailability()
@@ -145,6 +146,7 @@ final class RendererProcess {
         self.desiredFps = options.fps
         self.desiredSpeed = options.speed
         self.desiredFillMode = options.fillMode
+        self.desiredPortraitBlur = options.blurPortraitImages
         self.desiredPosition = options.position
         self.desiredColorAdjustment = options.colorAdjustment
         self.desiredHDRVideo = options.enableHDRVideo
@@ -539,6 +541,7 @@ struct RenderOptions: Equatable {
     var muted: Bool = false
     var speed: Float = 1.0
     var fillMode: FillMode = .cover
+    var blurPortraitImages = false
     var position: WallpaperPosition = .center
     var colorAdjustment = WallpaperColorAdjustment()
     var enableSpectrum: Bool = true
@@ -1057,6 +1060,7 @@ final class RendererController {
                 }
             } else if wallpaper.kind == .image {
                 arguments += ["--image", wallpaper.resolvedEntryURL.path]
+                if options.blurPortraitImages { arguments.append("--blur-portrait") }
             } else {
                 arguments += [wallpaper.renderDirectory.path, "--volume", "0"]
             }
@@ -1547,6 +1551,7 @@ final class RendererController {
         case .image:
             args += ["--image", wallpaper.resolvedEntryURL.path, "--display-id", String(displayID),
                      "--fill", options.fillMode.rawValue, "--control-stdin", "--deferred-show"]
+            if options.blurPortraitImages { args.append("--blur-portrait") }
 
         case .video:
             args += [wallpaper.renderDirectory.path]
@@ -1772,6 +1777,7 @@ final class RendererController {
         handle.desiredFps = options.fps
         handle.desiredSpeed = options.speed
         handle.desiredFillMode = options.fillMode
+        handle.desiredPortraitBlur = options.blurPortraitImages
         handle.desiredPosition = options.position
         handle.desiredColorAdjustment = options.colorAdjustment
         handle.desiredHDRVideo = options.enableHDRVideo
@@ -2031,7 +2037,7 @@ final class RendererController {
         transition.phase = replacing ? .presentingCandidate : .activatingCandidate
         transition.candidateKnownHidden = false
         candidate.send(["cmd": "fps", "value": candidate.desiredFps])
-        candidate.send(["cmd": "fillmode", "value": candidate.desiredFillMode.rawValue])
+        candidate.send(["cmd": "fillmode", "value": candidate.desiredFillMode.rawValue, "blurPortrait": candidate.desiredPortraitBlur])
         sendPosition(candidate.desiredPosition, to: candidate)
         candidate.send(Self.colorCommand(candidate.desiredColorAdjustment))
         candidate.send(["cmd": "speed", "value": candidate.desiredSpeed])
@@ -2365,7 +2371,7 @@ final class RendererController {
 
     private func replayDesiredStateLocked(to handle: RendererProcess) {
         handle.send(["cmd": "fps", "value": handle.desiredFps])
-        handle.send(["cmd": "fillmode", "value": handle.desiredFillMode.rawValue])
+        handle.send(["cmd": "fillmode", "value": handle.desiredFillMode.rawValue, "blurPortrait": handle.desiredPortraitBlur])
         sendPosition(handle.desiredPosition, to: handle)
         handle.send(Self.colorCommand(handle.desiredColorAdjustment))
         handle.send(["cmd": "speed", "value": handle.desiredSpeed])
@@ -3209,6 +3215,7 @@ final class RendererController {
         target.muted = source.muted
         target.speed = source.speed
         target.fillMode = source.fillMode
+        target.blurPortraitImages = source.blurPortraitImages
         target.position = source.position
         target.colorAdjustment = source.colorAdjustment
         target.userProperties = source.userProperties
@@ -3221,7 +3228,7 @@ final class RendererController {
     private func sendPlaybackOptions(_ options: RenderOptions,
                                      to handle: RendererProcess) {
         handle.send(["cmd": "fps", "value": options.fps])
-        handle.send(["cmd": "fillmode", "value": options.fillMode.rawValue])
+        handle.send(["cmd": "fillmode", "value": options.fillMode.rawValue, "blurPortrait": options.blurPortraitImages])
         sendPosition(options.position, to: handle)
         handle.send(Self.colorCommand(options.colorAdjustment))
         handle.send(["cmd": "speed", "value": options.speed])
@@ -3474,22 +3481,26 @@ final class RendererController {
     }
 
     func setFillMode(_ mode: FillMode, onDisplay displayID: CGDirectDisplayID?,
-                     assignmentID: UUID? = nil) {
+                     assignmentID: UUID? = nil, blurPortraitImages: Bool = false) {
         if !isOnCommandQueue {
-            commandQueue.async { [self] in setFillMode(mode, onDisplay: displayID, assignmentID: assignmentID) }
+            commandQueue.async { [self] in
+                setFillMode(mode, onDisplay: displayID, assignmentID: assignmentID, blurPortraitImages: blurPortraitImages)
+            }
             return
         }
         let actives: [RendererProcess] = queue.sync {
             targetsLocked(displayID, includeCandidates: true,
                           assignmentID: assignmentID).forEach {
                 $0.desiredFillMode = mode
+                $0.desiredPortraitBlur = blurPortraitImages
             }
             updatePendingOptionsLocked(displayID, assignmentID: assignmentID) {
                 $0.fillMode = mode
+                $0.blurPortraitImages = blurPortraitImages
             }
             return liveRunningTargetsLocked(displayID, assignmentID: assignmentID)
         }
-        actives.forEach { $0.send(["cmd": "fillmode", "value": mode.rawValue]) }
+        actives.forEach { $0.send(["cmd": "fillmode", "value": mode.rawValue, "blurPortrait": blurPortraitImages]) }
     }
 
     func positionAvailability(onDisplay displayID: CGDirectDisplayID,

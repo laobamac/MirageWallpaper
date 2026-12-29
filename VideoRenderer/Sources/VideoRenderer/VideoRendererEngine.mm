@@ -178,6 +178,7 @@ static CIContext *VRColorContext() {
 @implementation VRPictureView {
     VRVideoEngineConfig _config;
     CALayer *_picture;
+    CALayer *_backdrop;
     CGImageRef _source;
 }
 
@@ -202,7 +203,10 @@ static CIContext *VRColorContext() {
     self.layer.masksToBounds = YES;
     self.layer.backgroundColor = NSColor.blackColor.CGColor;
     _config = config;
+    _backdrop = [CALayer layer];
+    [self.layer addSublayer:_backdrop];
     _picture = [CALayer layer];
+    _picture.backgroundColor = NSColor.blackColor.CGColor;
     [self.layer addSublayer:_picture];
     [self refreshColor];
     return self;
@@ -219,6 +223,8 @@ static CIContext *VRColorContext() {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     _picture.contents = (__bridge id)(image ?: _source);
+    _backdrop.contents = nil;
+    self.needsLayout = YES;
     [CATransaction commit];
     if (image && image != _source) CGImageRelease(image);
 }
@@ -242,6 +248,36 @@ static CIContext *VRColorContext() {
     self.needsLayout = YES;
 }
 
+- (void)setBlurPortrait:(BOOL)enabled {
+    if (_blurPortrait == enabled) return;
+    _blurPortrait = enabled;
+    self.needsLayout = YES;
+}
+
+- (void)updateBackdrop:(CGRect)foreground {
+    if (!_blurPortrait || _config.fillMode != VRVideoFillModeContain ||
+        CGImageGetWidth(_source) >= CGImageGetHeight(_source) ||
+        CGRectGetWidth(foreground) >= CGRectGetWidth(self.bounds) - 0.5) {
+        _backdrop.contents = nil;
+        return;
+    }
+    if (!_backdrop.contents) {
+        CGImageRef input = (__bridge CGImageRef)_picture.contents;
+        CGFloat scale = MIN(1.0, 640.0 / CGImageGetHeight(input));
+        CIImage *small = [[CIImage imageWithCGImage:input]
+            imageByApplyingTransform:CGAffineTransformMakeScale(scale, scale)];
+        CIImage *blur = [[small imageByClampingToExtent] imageByApplyingGaussianBlurWithSigma:
+            MAX(1.0, CGRectGetWidth(small.extent) * 0.055)];
+        CGImageRef background = [VRColorContext() createCGImage:blur fromRect:small.extent];
+        if (background) {
+            _backdrop.contents = (__bridge id)background;
+            CGImageRelease(background);
+        }
+    }
+    _backdrop.frame = VRCalculateVideoLayout(CGSizeMake(CGImageGetWidth(_source), CGImageGetHeight(_source)),
+        self.bounds, VRVideoFillModeCover, 0.5, 0.5, false).frame;
+}
+
 - (VRVideoLayout)placement:(CGRect)bounds flipped:(BOOL)flipped {
     return VRCalculateVideoLayout(CGSizeMake(CGImageGetWidth(_source), CGImageGetHeight(_source)),
                                   bounds, (int)_config.fillMode, _config.positionX, _config.positionY, flipped);
@@ -253,6 +289,7 @@ static CIContext *VRColorContext() {
     VRVideoLayout layout = [self placement:self.bounds flipped:self.layer.geometryFlipped];
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+    [self updateBackdrop:layout.frame];
     _picture.frame = layout.frame;
     [CATransaction commit];
     if (self.positionAvailabilityBlock) self.positionAvailabilityBlock(layout.canMoveX, layout.canMoveY);
@@ -261,7 +298,11 @@ static CIContext *VRColorContext() {
 - (void)takeSnapshotToPath:(NSString *)path completion:(void (^)(BOOL))completion {
     CGRect bounds = [self convertRectToBacking:self.bounds];
     CGRect frame = [self placement:bounds flipped:NO].frame;
+    [self layoutSubtreeIfNeeded];
     id contents = _picture.contents;
+    id backdrop = _backdrop.contents;
+    CGRect backgroundFrame = VRCalculateVideoLayout(CGSizeMake(CGImageGetWidth(_source), CGImageGetHeight(_source)),
+        bounds, VRVideoFillModeCover, 0.5, 0.5, false).frame;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
         CGContextRef context = CGBitmapContextCreate(NULL, bounds.size.width, bounds.size.height, 8, 0,
@@ -271,6 +312,10 @@ static CIContext *VRColorContext() {
         if (context) {
             CGContextSetRGBFillColor(context, 0, 0, 0, 1);
             CGContextFillRect(context, bounds);
+            if (backdrop) {
+                CGContextDrawImage(context, backgroundFrame, (__bridge CGImageRef)backdrop);
+                CGContextFillRect(context, frame);
+            }
             CGContextDrawImage(context, frame, (__bridge CGImageRef)contents);
             CGImageRef image = CGBitmapContextCreateImage(context);
             CGContextRelease(context);

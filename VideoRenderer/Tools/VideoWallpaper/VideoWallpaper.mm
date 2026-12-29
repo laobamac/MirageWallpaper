@@ -39,6 +39,7 @@ struct WallpaperArgs {
     BOOL hdrEnabled = NO;
     BOOL sharedHost = NO;
     BOOL image = NO;
+    BOOL blurPortrait = NO;
 };
 
 // Orphan guard: if Mirage.app crashes or is force-quit, a renderer left behind
@@ -169,6 +170,7 @@ static void PrintUsage(const char *argv0) {
         "  --volume 0..1          audio volume (default 1.0)\n"
         "  --muted                start muted\n"
         "  --fill MODE            cover | contain | stretch (default cover)\n"
+        "  --blur-portrait        blur side gaps of fitted portrait images\n"
         "  --position-x N         horizontal crop position 0..1 (default 0.5)\n"
         "  --position-y N         vertical crop position 0..1 (default 0.5)\n"
         "  --control-stdin        accept live JSON control commands on stdin\n"
@@ -234,6 +236,8 @@ static BOOL ParseArgs(int argc, char **argv, WallpaperArgs &out) {
             out.sharedHost = YES;
         } else if (strcmp(arg, "--muted") == 0) {
             out.muted = YES;
+        } else if (strcmp(arg, "--blur-portrait") == 0) {
+            out.blurPortrait = YES;
         } else if (strcmp(arg, "--fill") == 0) {
             const char *v = take(i, arg); if (!v || !ParseFillMode(v, out.fillMode)) return NO;
         } else if (strcmp(arg, "--position-x") == 0 || strcmp(arg, "--position-y") == 0) {
@@ -1020,6 +1024,7 @@ int main(int argc, char *argv[]) {
         VRPictureView *picture = args.image
             ? [[VRPictureView alloc] initWithFrame:contentFrame path:@(args.workshop) config:config] : nil;
         if (args.image && !picture) return 3;
+        picture.blurPortrait = args.blurPortrait;
         delegate.picture = picture;
         VRVideoRendererEngine *engine = args.image ? nil : [[VRVideoRendererEngine alloc] initWithFrame:contentFrame
                                                                               config:config];
@@ -1139,6 +1144,9 @@ int main(int argc, char *argv[]) {
                             VRVideoFillMode mode;
                             if (ParseFillMode([value UTF8String], mode)) {
                                 [eng setFillMode:mode];
+                                if ([cmd[@"blurPortrait"] isKindOfClass:NSNumber.class]) {
+                                    picture.blurPortrait = [cmd[@"blurPortrait"] boolValue];
+                                }
                                 [picture setFillMode:mode];
                             }
                         }

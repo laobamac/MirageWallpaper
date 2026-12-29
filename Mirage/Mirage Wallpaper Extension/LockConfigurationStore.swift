@@ -60,6 +60,7 @@ struct MirageLockDisplayConfiguration: Codable, Equatable {
     let rawProperties: [String: MirageLockAnyValue]
     let fps: Int
     let fillMode: String
+    var blurPortraitImages: Bool? = nil
     var position: WallpaperPosition? = nil
     let loadFromMemory: Bool?
     var renderedPreviewPath: String? = nil

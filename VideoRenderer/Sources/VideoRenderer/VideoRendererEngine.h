@@ -36,6 +36,7 @@ typedef struct {
 } VRVideoEngineConfig;
 
 @interface VRPictureView : NSView
+@property (nonatomic, assign) BOOL blurPortrait;
 - (nullable instancetype)initWithFrame:(NSRect)frame path:(NSString *)path config:(VRVideoEngineConfig)config;
 - (void)setColorAdjustment:(VRColorAdjustment)adjustment;
 - (void)setFillMode:(VRVideoFillMode)mode;

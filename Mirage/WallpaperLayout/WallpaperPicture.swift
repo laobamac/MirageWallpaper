@@ -16,6 +16,13 @@ enum WallpaperPicture {
         .workingFormat: CIFormat.RGBAh, .cacheIntermediates: false
     ])
 
+    static func backdrop(_ image: CGImage) -> CGImage? {
+        let scale = min(1, 640 / CGFloat(image.height))
+        let small = CIImage(cgImage: image).transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let blurred = small.clampedToExtent().applyingGaussianBlur(sigma: max(1, small.extent.width * 0.055))
+        return context.createCGImage(blurred, from: small.extent)
+    }
+
     static func dimensions(at url: URL) -> CGSize? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         return dimensions(source)
@@ -56,15 +63,26 @@ enum WallpaperPicture {
 
 final class WallpaperPictureLayer {
     let layer = CALayer()
+    private let image: CGImage
+    private let picture = CALayer()
+    private let backdrop = CALayer()
+    private let blurPortraitImages: Bool
     let mode: String
     let position: WallpaperPosition
     let size: CGSize
 
-    init(_ image: CGImage, in root: CALayer, fillMode: String, position: WallpaperPosition) {
+    init(_ image: CGImage, in root: CALayer, fillMode: String, position: WallpaperPosition,
+         blurPortraitImages: Bool = false) {
+        self.image = image
+        self.blurPortraitImages = blurPortraitImages
         self.mode = fillMode
         self.position = position
         size = CGSize(width: image.width, height: image.height)
-        layer.contents = image
+        layer.masksToBounds = true
+        layer.addSublayer(backdrop)
+        layer.addSublayer(picture)
+        picture.contents = image
+        picture.backgroundColor = CGColor(gray: 0, alpha: 1)
         layer.backgroundColor = CGColor(gray: 0, alpha: 1)
         root.addSublayer(layer)
         update(in: root)
@@ -73,8 +91,19 @@ final class WallpaperPictureLayer {
     func update(in root: CALayer) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        layer.frame = WallpaperLayout(source: size, bounds: root.bounds, fillMode: mode,
-                                      position: position, flipped: root.isGeometryFlipped).frame
+        layer.frame = root.bounds
+        picture.frame = WallpaperLayout(source: size, bounds: layer.bounds, fillMode: mode,
+                                        position: position, flipped: root.isGeometryFlipped).frame
+        if blurPortraitImages, mode == "contain", size.height > size.width,
+           picture.frame.width < layer.bounds.width - 0.5 {
+            if backdrop.contents == nil {
+                backdrop.contents = WallpaperPicture.backdrop(image)
+            }
+            backdrop.frame = WallpaperLayout(source: size, bounds: layer.bounds, fillMode: "cover",
+                                             position: .center).frame
+        } else {
+            backdrop.contents = nil
+        }
         CATransaction.commit()
     }
 }

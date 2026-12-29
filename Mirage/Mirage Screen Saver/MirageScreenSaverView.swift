@@ -21,6 +21,7 @@ private struct MirageSaverConfiguration {
     let rawProperties: [String: Any]
     let fps: Int
     let fillMode: String
+    let blurPortraitImages: Bool
     let position: WallpaperPosition
     let positionsByDisplay: [String: WallpaperPosition]
     let enableHDRVideo: Bool
@@ -70,7 +71,7 @@ private struct MirageSaverConfiguration {
         if let displayKey,
            let snapshots = decoded["runtimeByDisplay"] as? [String: [String: Any]],
            let snapshot = snapshots[displayKey] {
-            for key in ["rawProperties", "fillMode", "position", "speed", "scriptStorage", "colorAdjustment"] {
+            for key in ["rawProperties", "fillMode", "position", "speed", "scriptStorage", "colorAdjustment", "followsDefaultFillMode", "blurPortraitImages"] {
                 if let value = snapshot[key] { object[key] = value }
             }
         }
@@ -117,6 +118,7 @@ private struct MirageSaverConfiguration {
             rawProperties: object["rawProperties"] as? [String: Any] ?? [:],
             fps: max(10, min(object["fps"] as? Int ?? 30, 60)),
             fillMode: object["fillMode"] as? String ?? "cover",
+            blurPortraitImages: object["blurPortraitImages"] as? Bool ?? false,
             position: WallpaperPosition(dictionary: object["position"] as? [String: Any]),
             positionsByDisplay: (object["positionsByDisplay"] as? [String: [String: Any]] ?? [:])
                 .mapValues { WallpaperPosition(dictionary: $0) },
@@ -559,7 +561,8 @@ final class MirageScreenSaverView: ScreenSaverView {
                         return
                     }
                     self.picture = WallpaperPictureLayer(image, in: root, fillMode: value.fillMode,
-                                                         position: self.position(for: value))
+                                                         position: self.position(for: value),
+                                                         blurPortraitImages: value.blurPortraitImages)
                     self.finishConfigurationReload()
                 }
             }

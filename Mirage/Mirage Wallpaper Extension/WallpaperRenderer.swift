@@ -228,7 +228,8 @@ final class MirageLockRenderer {
                     guard let image else { self.renderFailed("Image decoding failed"); return }
                     self.rootLayer.backgroundColor = CGColor(gray: 0, alpha: 1)
                     self.picture = WallpaperPictureLayer(image, in: self.rootLayer,
-                        fillMode: self.configuration.fillMode, position: self.configuration.position ?? .center)
+                        fillMode: self.configuration.fillMode, position: self.configuration.position ?? .center,
+                        blurPortraitImages: self.configuration.blurPortraitImages ?? false)
                     self.firstFrameReady()
                 }
             }
