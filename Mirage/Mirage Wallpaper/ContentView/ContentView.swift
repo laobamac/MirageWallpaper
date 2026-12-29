@@ -161,40 +161,20 @@ private struct ContentModalsModifier: ViewModifier {
     func body(content: Content) -> some View {
         @Bindable var globalSettingsViewModel = globalSettingsViewModel
         content
-            .confirmationDialog("删除壁纸",
-                                isPresented: $viewModel.isUnsubscribeConfirming) {
-                if let wallpaper = viewModel.hoveredWallpaper {
-                    let url = wallpaper.wallpaperDirectory
-                    Button("立即删除", role: .destructive) {
-                        WEWallpaper.invalidateSizeCache()
-                        do { try WallpaperLibrary.shared.delete(wallpaper) }
-                        catch {
-                            viewModel.alertImportModal(which: .batch(error.localizedDescription))
-                            return
-                        }
-                        viewModel.forgetRemovedWallpaper(url)
-                        wallpaperViewModel.removeWallpaper(at: url)
-                        viewModel.hoveredWallpaper = nil
-                        viewModel.refresh()
-                    }
-                    Button("移到废纸篓") {
-                        WEWallpaper.invalidateSizeCache()
-                        do { try WallpaperLibrary.shared.trash(wallpaper) }
-                        catch {
-                            viewModel.alertImportModal(which: .batch(error.localizedDescription))
-                            return
-                        }
-                        viewModel.forgetRemovedWallpaper(url)
-                        wallpaperViewModel.removeWallpaper(at: url)
-                        viewModel.hoveredWallpaper = nil
-                        viewModel.refresh()
-                    }
+            .confirmationDialog("删除壁纸", isPresented: Binding(
+                get: { viewModel.pendingRemoval != nil },
+                set: { if !$0 { viewModel.pendingRemoval = nil } }
+            ), presenting: viewModel.pendingRemoval) { targets in
+                Button("移到废纸篓") {
+                    viewModel.remove(targets, permanently: false, playback: wallpaperViewModel)
                 }
-                Button("取消", role: .cancel) {
-                    viewModel.hoveredWallpaper = nil
+                Button("立即删除", role: .destructive) {
+                    viewModel.remove(targets, permanently: true, playback: wallpaperViewModel)
                 }
-            } message: {
-                Text(L("确定要删除“%@”吗？", viewModel.hoveredWallpaper?.project.title ?? L("该壁纸")))
+                Button("取消", role: .cancel) {}
+            } message: { targets in
+                Text(targets.count == 1 ? L("确定要删除“%@”吗？", targets[0].title)
+                     : L("确定要删除选中的 %d 张壁纸吗？", targets.count))
             }
             .alert(isPresented: $viewModel.importAlertPresented, error: viewModel.importAlertError) { }
             .alert(item: $viewModel.screenSaverFeedback) { feedback in

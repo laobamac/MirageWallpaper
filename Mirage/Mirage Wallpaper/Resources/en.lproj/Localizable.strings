@@ -1631,3 +1631,8 @@
 "导入到“%@”" = "Import into “%@”";
 "动态与静态壁纸" = "Live and Static Wallpapers";
 "支持场景、网页、视频和图片壁纸。使用文件夹整理作品，按显示器独立设置。" = "Organize scenes, web wallpapers, videos, and images in folders. Choose a wallpaper for each display.";
+
+"删除 %d 张壁纸" = "Delete %d Wallpapers";
+"确定要删除选中的 %d 张壁纸吗？" = "Delete the %d selected wallpapers?";
+"已删除 %d 项，%d 项失败" = "Deleted %d items. %d failed.";
+"壁纸已更改或不可用，请刷新后重试。" = "The wallpaper changed or is unavailable. Refresh the library and try again.";

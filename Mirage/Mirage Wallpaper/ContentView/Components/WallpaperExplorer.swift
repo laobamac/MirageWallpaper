@@ -114,6 +114,7 @@ struct WallpaperExplorer: SubviewOfContentView {
                                         contentViewModel: viewModel,
                                         wallpaperViewModel: wallpaperViewModel,
                                         current: wallpaper,
+                                        deletionTargets: multiSelect.isSelected(wallpaper.id) ? selectedItems : [wallpaper],
                                         showsInstalledAuthorFilter: true
                                     )
                                     ExplorerGlobalMenu(
@@ -237,6 +238,7 @@ struct WallpaperExplorer: SubviewOfContentView {
             hintText: L("拖到文件夹添加 · ⇧ 连选 · ⌘ 增减 · Esc 退出"),
             folderModel: viewModel,
             members: multiSelect.selectedIDs,
+            onDelete: { viewModel.requestRemoval(selectedItems) },
             actions: actions,
             onClose: { multiSelect.exit() },
             onToggleSelectAll: { multiSelect.toggleSelectAll(orderedIDs: orderedIDs) }

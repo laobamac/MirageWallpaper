@@ -239,9 +239,46 @@ class ContentViewModel: DropDelegate {
 
     var pendingTrustRequest: PendingTrustRequest?
 
-    var hoveredWallpaper: WEWallpaper?
-    
-    var isUnsubscribeConfirming = false
+    var pendingRemoval: [WallpaperLibrary.RemovalTarget]?
+    private(set) var isRemoving = false
+
+    func requestRemoval(_ items: [WEWallpaper]) {
+        guard !isRemoving, pendingRemoval == nil, !items.isEmpty else { return }
+        isRemoving = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var seen = Set<String>()
+            let targets = items.filter { seen.insert($0.id).inserted }.map(WallpaperLibrary.RemovalTarget.init)
+            DispatchQueue.main.async {
+                self.isRemoving = false
+                self.pendingRemoval = targets
+            }
+        }
+    }
+
+    func remove(_ targets: [WallpaperLibrary.RemovalTarget], permanently: Bool, playback: WallpaperViewModel) {
+        guard !isRemoving, !targets.isEmpty else { return }
+        isRemoving = true
+        Self.importQueue.async {
+            let result = WallpaperLibrary.shared.remove(targets, permanently: permanently)
+            DispatchQueue.main.async {
+                self.isRemoving = false
+                let ids = Set(result.removed.map { $0.path(percentEncoded: false) })
+                if !ids.isEmpty {
+                    let members = ids.map(LibraryFolder.key)
+                    self.changeFolders { state in
+                        for index in state.items.indices { state.items[index].members.subtract(members) }
+                    }
+                    playback.removeWallpapers(ids)
+                }
+                self.refreshWorkItem?.cancel()
+                self.refresh()
+                if !result.failures.isEmpty {
+                    let summary = L("已删除 %d 项，%d 项失败", ids.count, result.failures.count)
+                    self.alertImportModal(which: .batch(([summary] + result.failures.prefix(6)).joined(separator: "\n")))
+                }
+            }
+        }
+    }
 
     var screenSaverFeedback: ScreenSaverFeedback?
 

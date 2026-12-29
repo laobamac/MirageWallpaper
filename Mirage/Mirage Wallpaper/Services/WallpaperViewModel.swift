@@ -649,6 +649,8 @@ class WallpaperViewModel: PlaylistPlayback {
             if displayStates[proposal.key] != nil {
                 applyPlaybackPolicy(currentPlaybackPolicy(for: proposal.key),
                                     for: proposal.key, force: true)
+            } else if renderer.currentWallpaper(onDisplay: displayID) != nil {
+                renderer.stop(displayID: displayID)
             }
         }
         syncStatusItems()
@@ -792,10 +794,38 @@ class WallpaperViewModel: PlaylistPlayback {
         syncStatusItems()
     }
 
-    func removeWallpaper(at directory: URL) {
-        let identifier = directory.path(percentEncoded: false)
-        let targets = displayStates.filter { $0.value.wallpaper.id == identifier }.map(\.key)
-        for key in targets { clear(key) }
+    func removeWallpapers(_ ids: Set<String>) {
+        for (key, preview) in previewSelections where ids.contains(preview.wallpaper.id) {
+            cancelPendingPreview(wallpaperID: preview.wallpaper.id, for: key)
+        }
+        for (key, state) in displayStates where ids.contains(state.wallpaper.id) {
+            if let displayID = DisplayRegistry.shared.displayID(for: key),
+               let latest = pendingAssignmentProposals[displayID]?.last, !ids.contains(latest.state.wallpaper.id) {
+                cancelRuntimeSave(for: key)
+                displayStates[key] = nil
+                committedAssignmentIDs[key] = nil
+                lastAppliedPlayback[key] = nil
+                if let index = DisplayRegistry.shared.screenIndex(for: key) { currentByScreen[index] = nil }
+                persistStates()
+            } else {
+                clear(key)
+            }
+        }
+        for (displayID, proposals) in pendingAssignmentProposals {
+            guard let last = proposals.last, ids.contains(last.state.wallpaper.id) else {
+                pendingAssignmentProposals[displayID]?.removeAll { ids.contains($0.state.wallpaper.id) }
+                continue
+            }
+            discardPendingAssignment(for: last.key)
+            pendingScreenAssignments[displayID] = nil
+            previewSelections[last.key] = nil
+            if displayStates[last.key] != nil {
+                reapply(for: last.key)
+            } else {
+                renderer.stop(displayID: displayID)
+            }
+        }
+        refreshSelectedState()
     }
 
     // MARK: 渲染

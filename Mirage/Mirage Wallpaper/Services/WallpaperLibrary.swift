@@ -123,6 +123,7 @@ final class WallpaperLibrary {
     }
 
     private var directoryMonitors: [DirectoryMonitor] = []
+    private var pendingDirectoryChange: DispatchWorkItem?
     private var monitoringCallback: (() -> Void)?
 
     var defaultSteamWorkshopDirectory: URL {
@@ -600,14 +601,49 @@ final class WallpaperLibrary {
         return rep.representation(using: .jpeg, properties: [.compressionFactor: 0.85])
     }
 
-    func trash(_ wallpaper: WEWallpaper) throws {
-        try fm.trashItem(at: wallpaper.wallpaperDirectory, resultingItemURL: nil)
-        libraryDidChange(at: wallpaper.wallpaperDirectory)
+    struct RemovalTarget {
+        let directory: URL
+        let title: String
+        let identity: String?
+
+        init(_ wallpaper: WEWallpaper) {
+            directory = wallpaper.wallpaperDirectory
+            title = wallpaper.project.title
+            identity = WallpaperLibrary.projectIdentity(at: directory)
+        }
     }
 
-    func delete(_ wallpaper: WEWallpaper) throws {
-        try fm.removeItem(at: wallpaper.wallpaperDirectory)
-        libraryDidChange(at: wallpaper.wallpaperDirectory)
+    static func projectIdentity(at directory: URL) -> String? {
+        var folder = stat(), project = stat()
+        guard lstat(directory.path, &folder) == 0, folder.st_mode & S_IFMT == S_IFDIR,
+              lstat(directory.appending(path: "project.json").path, &project) == 0,
+              project.st_mode & S_IFMT == S_IFREG else { return nil }
+        return "\(folder.st_dev):\(folder.st_ino):\(project.st_ino):\(project.st_mtimespec.tv_sec):\(project.st_mtimespec.tv_nsec)"
+    }
+
+    func remove(_ targets: [RemovalTarget], permanently: Bool) -> (removed: [URL], failures: [String]) {
+        let roots = Set(sourceDirectories.map { $0.standardizedFileURL.resolvingSymlinksInPath().path })
+        var removed = [URL]()
+        var failures = [String]()
+        for target in targets {
+            let url = target.directory
+            do {
+                guard roots.contains(url.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath().path),
+                      let identity = target.identity, identity == Self.projectIdentity(at: url) else {
+                    throw WPImportError.batch(L("壁纸已更改或不可用，请刷新后重试。"))
+                }
+                if permanently {
+                    try fm.removeItem(at: url)
+                } else {
+                    try fm.trashItem(at: url, resultingItemURL: nil)
+                }
+                removed.append(url)
+            } catch {
+                failures.append("\(target.title) — \(error.localizedDescription)")
+            }
+        }
+        if !removed.isEmpty { libraryDidChange() }
+        return (removed, failures)
     }
 
     @discardableResult
@@ -652,8 +688,15 @@ final class WallpaperLibrary {
                 queue: .main
             )
             source.setEventHandler { [weak self] in
-                onChange()
-                self?.libraryDidChange(at: nil)
+                guard let self else { return }
+                self.pendingDirectoryChange?.cancel()
+                let pending = DispatchWorkItem { [weak self] in
+                    self?.pendingDirectoryChange = nil
+                    onChange()
+                    self?.libraryDidChange(at: nil)
+                }
+                self.pendingDirectoryChange = pending
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: pending)
             }
             source.setCancelHandler { close(descriptor) }
             directoryMonitors.append(DirectoryMonitor(source: source, descriptor: descriptor))
@@ -667,6 +710,8 @@ final class WallpaperLibrary {
     }
 
     private func cancelDirectoryMonitors() {
+        pendingDirectoryChange?.cancel()
+        pendingDirectoryChange = nil
         directoryMonitors.forEach { $0.source.cancel() }
         directoryMonitors.removeAll()
     }

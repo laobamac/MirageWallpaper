@@ -23,6 +23,7 @@ struct BatchActionBar: View {
     let hintText: String
     var folderModel: ContentViewModel? = nil
     var members: Set<String> = []
+    var onDelete: (() -> Void)? = nil
     let actions: [BatchActionItem]
     let onClose: () -> Void
     let onToggleSelectAll: () -> Void
@@ -71,6 +72,12 @@ struct BatchActionBar: View {
             if let folderModel {
                 HStack(spacing: 8) {
                     LibraryFolderActions(model: folderModel, members: members)
+                    if let onDelete {
+                        Button(role: .destructive, action: onDelete) {
+                            Label("删除", systemImage: "trash")
+                        }
+                        .disabled(selectedCount == 0 || folderModel.isRemoving)
+                    }
                 }
                 .buttonStyle(.bordered)
                 .fixedSize(horizontal: false, vertical: true)

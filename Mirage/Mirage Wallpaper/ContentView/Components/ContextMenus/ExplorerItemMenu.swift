@@ -16,6 +16,7 @@ struct ExplorerItemMenu: SubviewOfContentView {
     private let showsInstalledAuthorFilter: Bool
 
     var hoveredWallpaper: WEWallpaper
+    private let deletionTargets: [WEWallpaper]
 
     init(contentViewModel viewModel: ContentViewModel,
          wallpaperViewModel: WallpaperViewModel,
@@ -23,6 +24,7 @@ struct ExplorerItemMenu: SubviewOfContentView {
          mobileDevicesViewModel: MobileDevicesViewModel = AppDelegate.shared.mobileDevicesViewModel,
          peerSyncService: MirageSyncService = AppDelegate.shared.peerSyncService,
          current hoveredWallpaper: WEWallpaper,
+         deletionTargets: [WEWallpaper]? = nil,
          showsInstalledAuthorFilter: Bool = false) {
         self.wallpaperViewModel = wallpaperViewModel
         self.viewModel = viewModel
@@ -30,6 +32,7 @@ struct ExplorerItemMenu: SubviewOfContentView {
         self.mobileDevicesViewModel = mobileDevicesViewModel
         self.peerSyncService = peerSyncService
         self.hoveredWallpaper = hoveredWallpaper
+        self.deletionTargets = deletionTargets ?? [hoveredWallpaper]
         self.showsInstalledAuthorFilter = showsInstalledAuthorFilter
     }
     var body: some View {
@@ -110,11 +113,12 @@ struct ExplorerItemMenu: SubviewOfContentView {
                     .disabled(!hoveredWallpaper.presentationIsValid)
                 }
                 Button {
-                    viewModel.hoveredWallpaper = hoveredWallpaper
-                    viewModel.isUnsubscribeConfirming = true
+                    viewModel.requestRemoval(deletionTargets)
                 } label: {
-                    Label("删除壁纸", systemImage: "xmark")
+                    Label(deletionTargets.count > 1 ? L("删除 %d 张壁纸", deletionTargets.count) : L("删除壁纸"),
+                          systemImage: "trash")
                 }
+                .disabled(viewModel.isRemoving || deletionTargets.isEmpty)
                 Button {
                     toggleFavorite()
                 } label: {
