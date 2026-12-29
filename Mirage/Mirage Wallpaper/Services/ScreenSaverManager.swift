@@ -531,6 +531,8 @@ final class ScreenSaverManager {
             "runtimeByDisplay": runtimes.mapValues(\.dictionary),
             "fps": min(max(context.fps, 10), 60),
             "fillMode": sourceSnapshot?.fillMode ?? runtime.fillMode.rawValue,
+            "followsDefaultFillMode": sourceSnapshot?.followsDefaultFillMode ?? runtime.followsDefaultFillMode,
+            "blurPortraitImages": sourceSnapshot?.blurPortraitImages ?? runtime.blurPortraitImages,
             "position": context.selectedPosition.dictionary,
             "positionsByDisplay": context.positions.mapValues(\.dictionary),
             "enableHDRVideo": context.enableHDRVideo,
@@ -566,7 +568,7 @@ final class ScreenSaverManager {
             if let source = existing["sourceDisplayKey"] as? String {
                 object["sourceDisplayKey"] = source
                 if source != context.sourceDisplayKey {
-                    for key in ["rawProperties", "fillMode", "position", "speed", "scriptStorage", "colorAdjustment"] {
+                    for key in ["rawProperties", "fillMode", "position", "speed", "scriptStorage", "colorAdjustment", "followsDefaultFillMode", "blurPortraitImages"] {
                         object[key] = existing[key]
                     }
                 }
@@ -625,17 +627,31 @@ final class ScreenSaverManager {
             "loadFromMemory": (settings.wallpaperLoadSource ?? .disk) == .memory,
             "language": languageIdentifier
         ]
-        updateConfigurationValues(values, forDynamicLockScreen: false)
-        updateConfigurationValues(values, forDynamicLockScreen: true)
+        updateConfigurationValues(values, forDynamicLockScreen: false, layout: settings)
+        updateConfigurationValues(values, forDynamicLockScreen: true, layout: settings)
     }
 
-    private func updateConfigurationValues(_ values: [String: Any], forDynamicLockScreen: Bool) {
+    private func updateConfigurationValues(_ values: [String: Any], forDynamicLockScreen: Bool,
+                                           layout: GlobalSettings? = nil) {
         configurationQueue.async { [self] in
             let targetURL = forDynamicLockScreen
                 ? dynamicLockScreenConfigurationURL
                 : configurationURL
             guard var object = supportedConfigurationObject(at: targetURL) else { return }
             object.merge(values) { _, latest in latest }
+            if let layout, let kind = object["kind"] as? String, kind == "image" || kind == "video" {
+                func update(_ state: inout [String: Any]) {
+                    if state["followsDefaultFillMode"] as? Bool == true {
+                        state["fillMode"] = layout.effectiveDefaultFillMode.rawValue
+                    }
+                    if kind == "image" { state["blurPortraitImages"] = layout.shouldBlurPortraitImages }
+                }
+                update(&object)
+                if var states = object["runtimeByDisplay"] as? [String: [String: Any]] {
+                    for key in states.keys { update(&states[key, default: [:]]) }
+                    object["runtimeByDisplay"] = states
+                }
+            }
             guard JSONSerialization.isValidJSONObject(object),
                   let updated = try? JSONSerialization.data(
                     withJSONObject: object, options: [.prettyPrinted, .sortedKeys])

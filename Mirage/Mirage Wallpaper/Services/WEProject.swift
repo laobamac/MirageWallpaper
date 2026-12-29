@@ -112,6 +112,8 @@ struct WallpaperRenderSnapshot: Codable, Equatable, Sendable {
     var rawProperties: [String: AnyCodableValue]
     var colorAdjustment: WallpaperColorAdjustment?
     var fillMode: String
+    var followsDefaultFillMode: Bool?
+    var blurPortraitImages: Bool?
     var position: WallpaperPosition
     var speed: Float
     var scriptStorage: [String: String]?
@@ -121,6 +123,8 @@ struct WallpaperRenderSnapshot: Codable, Equatable, Sendable {
         rawProperties = WallpaperPropertyEncoding.values(properties).mapValues(AnyCodableValue.init)
         colorAdjustment = runtime.colorAdjustment
         fillMode = runtime.fillMode.rawValue
+        followsDefaultFillMode = runtime.followsDefaultFillMode
+        blurPortraitImages = runtime.blurPortraitImages
         position = runtime.position
         speed = runtime.speed.isFinite && runtime.speed > 0 ? runtime.speed : 1
         self.scriptStorage = scriptStorage
@@ -151,6 +155,8 @@ struct WallpaperRenderSnapshot: Codable, Equatable, Sendable {
             "rawProperties": rawProperties.mapValues(\.foundationValue),
             "fillMode": fillMode, "position": position.dictionary, "speed": speed
         ]
+        result["followsDefaultFillMode"] = followsDefaultFillMode ?? false
+        result["blurPortraitImages"] = blurPortraitImages ?? false
         result["colorAdjustment"] = (colorAdjustment ?? .init()).dictionary
         if let scriptStorage { result["scriptStorage"] = scriptStorage }
         return result

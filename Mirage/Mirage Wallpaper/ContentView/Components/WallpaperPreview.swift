@@ -250,12 +250,18 @@ struct WallpaperPreview: SubviewOfContentView {
                                 HStack {
                                     Label("填充模式", systemImage: "aspectratio.fill")
                                     Spacer()
-                                    Picker("", selection: Binding(
-                                        get: { wallpaperViewModel.controlState.fillMode },
-                                        set: { wallpaperViewModel.setFillMode($0) })) {
-                                        ForEach(FillMode.allCases) { Text($0.displayName).tag($0) }
+                                    Picker("", selection: Binding<FillMode?>(
+                                        get: {
+                                            let state = wallpaperViewModel.controlState
+                                            return state.followsDefaultFillMode ? nil : state.fillMode
+                                        },
+                                        set: { wallpaperViewModel.setFillMode($0, for: displayKey) })) {
+                                        Text(L("跟随全局（%@）", wallpaperViewModel.defaultFillMode.displayName))
+                                            .tag(nil as FillMode?)
+                                        Divider()
+                                        ForEach(FillMode.allCases) { Text($0.displayName).tag(Optional($0)) }
                                     }
-                                    .labelsHidden().frame(width: 120)
+                                    .labelsHidden().frame(maxWidth: 165)
                                 }
                             }
                         }

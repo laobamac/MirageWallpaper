@@ -219,6 +219,25 @@ struct GeneralPage: SettingsPage {
             }
 
             Section {
+                Picker("默认填充模式", selection: Binding(
+                    get: { viewModel.settings.effectiveDefaultFillMode },
+                    set: { viewModel.settings.defaultFillMode = $0 }
+                )) {
+                    ForEach(FillMode.allCases) { Text($0.displayName).tag($0) }
+                }
+                Text("适用于跟随全局设置的图片和视频壁纸。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Toggle("竖图模糊填充", isOn: Binding(
+                    get: { viewModel.settings.shouldBlurPortraitImages },
+                    set: { viewModel.settings.blurPortraitImages = $0 }
+                ))
+                Text("在适应模式下，用竖版静态图片的模糊背景填充两侧，保留完整原图。")
+                    .font(.caption).foregroundStyle(.secondary)
+            } header: {
+                Label("壁纸布局", systemImage: "aspectratio")
+            }
+
+            Section {
                 Picker("外观", selection: $viewModel.settings.appearance) {
                     Text("浅色").tag(GSAppearance.light)
                     Text("深色").tag(GSAppearance.dark)

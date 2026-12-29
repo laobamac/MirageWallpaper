@@ -157,6 +157,11 @@ struct GlobalSettings: Codable, Equatable {
     // MARK: Basic Setup
     var language = GSLocalization.followSystem
     
+    var defaultFillMode: FillMode?
+    var blurPortraitImages: Bool?
+    var effectiveDefaultFillMode: FillMode { defaultFillMode ?? .cover }
+    var shouldBlurPortraitImages: Bool { blurPortraitImages ?? false }
+
     // MARK: macOS
     // Optional solely for backwards-compatible decoding of settings written
     // before the desktop-override section existed.
@@ -1002,12 +1007,20 @@ class GlobalSettingsViewModel {
         UserDefaults.standard.set(data, forKey: "GlobalSettings")
         let loadFromMemory = (settings.wallpaperLoadSource ?? .disk) == .memory
         ScreenSaverManager.shared.updateGlobalSettings(settings, languageIdentifier: MirageLocalization.shared.locale.identifier)
+        let mode = settings.effectiveDefaultFillMode
+        let blur = settings.shouldBlurPortraitImages
         Task { @MainActor in
-            DynamicLockScreenManager.shared.updateLoadFromMemory(loadFromMemory)
+            DynamicLockScreenManager.shared.updateGlobalSettings(loadFromMemory: loadFromMemory, defaultMode: mode,
+                                                                 blurPortraitImages: blur)
             ScreenSaverDynamicLockScreenManager.shared.updateLoadFromMemory(loadFromMemory)
         }
+        let layoutChanged = savedSettings.effectiveDefaultFillMode != settings.effectiveDefaultFillMode ||
+            savedSettings.shouldBlurPortraitImages != settings.shouldBlurPortraitImages
         if savedSettings != settings {
             savedSettings = settings
+        }
+        if layoutChanged {
+            AppDelegate.shared.wallpaperViewModel.updateLayoutSettings(settings)
         }
         MainActor.assumeIsolated {
             WallpaperFollowService.shared.apply(settings: settings)

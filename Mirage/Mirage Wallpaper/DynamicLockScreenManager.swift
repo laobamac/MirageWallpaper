@@ -47,6 +47,8 @@ struct DynamicLockScreenDisplayConfiguration: Codable {
     var rawProperties: [String: AnyCodableValue]
     let fps: Int
     var fillMode: String
+    var followsDefaultFillMode: Bool? = nil
+    var blurPortraitImages: Bool? = nil
     var position: WallpaperPosition? = nil
     var loadFromMemory: Bool?
     var renderedPreviewPath: String? = nil
@@ -615,6 +617,7 @@ final class DynamicLockScreenManager: ObservableObject {
             let speed = display.runtime?.speed ?? runtime.speed
             guard active.runtime.position == display.position,
                   active.runtime.fillMode == fillMode,
+                  active.runtime.blurPortraitImages == (display.runtime?.blurPortraitImages ?? runtime.blurPortraitImages),
                   active.runtime.speed == speed else { return false }
         }
         let targetProperties = display.runtime?.rawProperties
@@ -764,6 +767,7 @@ final class DynamicLockScreenManager: ObservableObject {
                     options.fps = min(max(fps, 10), 60)
                     options.muted = true
                     options.fillMode = display.runtime.flatMap { FillMode(rawValue: $0.fillMode) } ?? runtime.fillMode
+                    options.blurPortraitImages = display.runtime?.blurPortraitImages ?? runtime.blurPortraitImages
                     options.position = display.position
                     options.speed = display.runtime?.speed ?? runtime.speed
                     options.colorAdjustment = display.runtime?.colorAdjustment ?? runtime.colorAdjustment
@@ -915,6 +919,8 @@ final class DynamicLockScreenManager: ObservableObject {
                     rawProperties: rawProperties,
                     fps: min(max(fps, 10), 60),
                     fillMode: snapshot.fillMode,
+                    followsDefaultFillMode: snapshot.followsDefaultFillMode,
+                    blurPortraitImages: snapshot.blurPortraitImages,
                     position: display.position,
                     loadFromMemory: loadFromMemory,
                     renderedPreviewPath: deployedPath(previewURL.path),
@@ -980,11 +986,15 @@ final class DynamicLockScreenManager: ObservableObject {
             : try deployedProperties(snapshot.rawProperties, in: root, publishedRoot: root)
         let storage = snapshot.scriptStorage ?? WallpaperRenderSnapshot.storedScriptStorage(for: wallpaper)
         guard properties != display.rawProperties || display.fillMode != snapshot.fillMode ||
+            display.followsDefaultFillMode != snapshot.followsDefaultFillMode ||
+            display.blurPortraitImages != snapshot.blurPortraitImages ||
             (display.position ?? .center) != snapshot.position || (display.speed ?? 1) != snapshot.speed ||
             (display.colorAdjustment ?? .init()) != (snapshot.colorAdjustment ?? .init()) ||
             display.scriptStorage != storage else { return nil }
         display.rawProperties = properties
         display.fillMode = snapshot.fillMode
+        display.followsDefaultFillMode = snapshot.followsDefaultFillMode
+        display.blurPortraitImages = snapshot.blurPortraitImages
         display.position = snapshot.position
         display.speed = snapshot.speed
         display.colorAdjustment = snapshot.colorAdjustment
@@ -1027,6 +1037,8 @@ final class DynamicLockScreenManager: ObservableObject {
                                               scriptStorage: record.scriptStorage)
         runtime.rawProperties = record.rawProperties
         runtime.fillMode = record.fillMode
+        runtime.followsDefaultFillMode = record.followsDefaultFillMode
+        runtime.blurPortraitImages = record.blurPortraitImages
         runtime.position = record.position ?? .center
         runtime.speed = record.speed ?? 1
         runtime.colorAdjustment = record.colorAdjustment
@@ -1198,21 +1210,43 @@ final class DynamicLockScreenManager: ObservableObject {
         }
     }
 
-    func updateLoadFromMemory(_ enabled: Bool) {
+    func updateGlobalSettings(loadFromMemory enabled: Bool, defaultMode: FillMode, blurPortraitImages: Bool) {
         guard let configurationURL else { return }
         let lock = configurationLock
-        configurationUpdates.submit(key: "loadFromMemory") {
+        configurationUpdates.submit(key: "loadFromMemory") { [weak self] in
             lock.lock()
             defer { lock.unlock() }
             guard let data = try? Data(contentsOf: configurationURL),
                   var configuration = try? JSONDecoder().decode(DynamicLockScreenConfiguration.self, from: data)
             else { return }
-            for key in configuration.displays.keys {
-                configuration.displays[key]?.loadFromMemory = enabled
+            var changed = [DynamicLockScreenDisplayConfiguration]()
+            for (key, var record) in configuration.displays {
+                record.loadFromMemory = enabled
+                if record.kind == "image" || record.kind == "video" {
+                    let mode = record.followsDefaultFillMode == true ? defaultMode.rawValue : record.fillMode
+                    let blur = record.kind == "image" && blurPortraitImages
+                    if record.fillMode != mode || (record.blurPortraitImages ?? false) != blur {
+                        record.fillMode = mode
+                        record.blurPortraitImages = blur
+                        record.runtimeRevision = UUID()
+                        changed.append(record)
+                    }
+                }
+                configuration.displays[key] = record
             }
             guard let updated = try? JSONEncoder().encode(configuration),
                   (try? updated.write(to: configurationURL, options: .atomic)) != nil else { return }
             Self.postConfigurationChanged()
+            guard let record = changed.first else { return }
+            Task { @MainActor [weak self, configuration] in
+                guard let self, self.canUse, self.configurationRequestID == nil else { return }
+                do {
+                    let wallpaper = try Self.deployedWallpaper(for: record)
+                    self.refreshRuntimePreviews(wallpaper: wallpaper, configuration: configuration)
+                } catch {
+                    self.reportPreviewFailure(error)
+                }
+            }
         }
     }
 

@@ -1645,3 +1645,9 @@
 "覆盖已有" = "Replace Existing";
 "对本次导入中的同类冲突应用此操作" = "Apply to conflicts of this kind in this import";
 "已导入 %d 项，跳过 %d 项，%d 项失败" = "Imported %d items. Skipped %d. Failed %d.";
+"壁纸布局" = "Wallpaper Layout";
+"默认填充模式" = "Default Fill Mode";
+"适用于跟随全局设置的图片和视频壁纸。" = "Applies to image and video wallpapers that use the default mode.";
+"竖图模糊填充" = "Blur Sides of Portrait Images";
+"在适应模式下，用竖版静态图片的模糊背景填充两侧，保留完整原图。" = "In Fit mode, fill the sides with a blurred background while keeping the entire portrait image visible.";
+"跟随全局（%@）" = "Default (%@)";

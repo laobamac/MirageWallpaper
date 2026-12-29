@@ -14,9 +14,32 @@ struct WallpaperRuntimeState: Codable, Equatable {
     var speed: Float = 1.0
     var muted: Bool = false
     var fillMode: FillMode = .cover
+    var followsDefaultFillMode = true
+    var blurPortraitImages = false
+    private var displayFillModes: [String: FillMode]?
     var position: WallpaperPosition = .center
     var colorAdjustment = WallpaperColorAdjustment()
     var propertyOverrides: [String: WEPropertyValue] = [:]
+
+    mutating func storeFillMode(for display: DisplayKey, merging previous: Self?) {
+        var preferences = previous?.displayFillModes ?? [:]
+        preferences[display.rawValue] = followsDefaultFillMode ? nil : fillMode
+        displayFillModes = preferences
+    }
+
+    mutating func restoreFillMode(for display: DisplayKey) {
+        guard let preferences = displayFillModes else { return }
+        let mode = preferences[display.rawValue]
+        followsDefaultFillMode = mode == nil
+        if let mode { fillMode = mode }
+        displayFillModes = nil
+    }
+
+    mutating func resolveLayout(for kind: WallpaperKind, defaultMode: FillMode, blur: Bool) {
+        guard kind == .image || kind == .video else { return }
+        if followsDefaultFillMode { fillMode = defaultMode }
+        blurPortraitImages = kind == .image && blur
+    }
 
     init() {}
 
@@ -25,7 +48,11 @@ struct WallpaperRuntimeState: Codable, Equatable {
         volume = try values.decodeIfPresent(Float.self, forKey: .volume) ?? 1
         speed = try values.decodeIfPresent(Float.self, forKey: .speed) ?? 1
         muted = try values.decodeIfPresent(Bool.self, forKey: .muted) ?? false
-        fillMode = try values.decodeIfPresent(FillMode.self, forKey: .fillMode) ?? .cover
+        displayFillModes = try values.decodeIfPresent([String: FillMode].self, forKey: .displayFillModes)
+        let storedMode = try values.decodeIfPresent(FillMode.self, forKey: .fillMode)
+        fillMode = storedMode ?? .cover
+        followsDefaultFillMode = try values.decodeIfPresent(Bool.self, forKey: .followsDefaultFillMode) ?? (storedMode == nil)
+        blurPortraitImages = try values.decodeIfPresent(Bool.self, forKey: .blurPortraitImages) ?? false
         position = try values.decodeIfPresent(WallpaperPosition.self, forKey: .position) ?? .center
         colorAdjustment = try values.decodeIfPresent(WallpaperColorAdjustment.self, forKey: .colorAdjustment) ?? .init()
         propertyOverrides = try values.decodeIfPresent([String: WEPropertyValue].self,
@@ -135,6 +162,8 @@ class WallpaperViewModel: PlaylistPlayback {
     @ObservationIgnored var onCommittedWallpaperChanged: ((DisplayKey) -> Void)?
     private var selectedWallpaperSnapshot = WallpaperViewModel.invalidWallpaper
     private var selectedRuntimeSnapshot = WallpaperRuntimeState()
+    private(set) var defaultFillMode: FillMode = .cover
+    private var blurPortraitImages = false
     private var positionAvailabilityGeneration: UInt64 = 0
     private var pendingPreparations: [DisplayKey: UUID] = [:]
     private var preparationWorkers: [DisplayKey: LatestValueWorker<URL, WEWallpaper>] = [:]
@@ -217,6 +246,16 @@ class WallpaperViewModel: PlaylistPlayback {
                 if repaired.runtime.volume == 0 { repaired.runtime.volume = 1 }
                 guard repaired != state else { continue }
                 loaded[key] = repaired
+            }
+        }
+        if initialStates == nil {
+            let settings = AppDelegate.shared.globalSettingsViewModel.savedSettings
+            defaultFillMode = settings.effectiveDefaultFillMode
+            blurPortraitImages = settings.shouldBlurPortraitImages
+            for (key, state) in loaded {
+                var runtime = state.runtime
+                runtime.restoreFillMode(for: key)
+                loaded[key]?.runtime = resolvedLayout(runtime, for: state.wallpaper)
             }
         }
         displayStates = loaded
@@ -498,10 +537,10 @@ class WallpaperViewModel: PlaylistPlayback {
         wallpaperChangeRequests.send(key)
         let token = UUID()
         pendingPreparations[key] = token
-        beginPreview(wallpaper,
-                     runtime: displayStates[key]?.wallpaper.id == wallpaper.id
-                        ? runtime(for: key) : savedRuntimeSnapshots[wallpaper.id] ?? WallpaperRuntimeState(),
-                     for: key, id: token)
+        var initial = displayStates[key]?.wallpaper.id == wallpaper.id
+            ? runtime(for: key) : savedRuntimeSnapshots[wallpaper.id] ?? WallpaperRuntimeState()
+        initial.restoreFillMode(for: key)
+        beginPreview(wallpaper, runtime: resolvedLayout(initial, for: wallpaper), for: key, id: token)
         let worker = preparationWorkers[key] ?? LatestValueWorker<URL, WEWallpaper>(
             label: "cn.laobamac.Mirage.wallpaper.prepare.\(key.rawValue)", process: WEWallpaper.load)
         preparationWorkers[key] = worker
@@ -559,13 +598,12 @@ class WallpaperViewModel: PlaylistPlayback {
         if let previous, previous.wallpaper.id == wallpaper.id {
             resolved = previous.runtime
         } else {
-            resolved = savedRuntimeSnapshots[wallpaper.id] ??
-                (persistsChanges ? Self.loadPersistedRuntime(for: wallpaper) : WallpaperRuntimeState())
+            resolved = storedRuntime(for: wallpaper, on: key)
             resolved.position = positionsByDisplay[key.rawValue]?[wallpaper.id] ?? .center
         }
-        let state = DisplayWallpaperState(wallpaper: wallpaper, runtime: resolved)
+        let state = DisplayWallpaperState(wallpaper: wallpaper, runtime: resolvedLayout(resolved, for: wallpaper))
         let previewID = UUID()
-        beginPreview(wallpaper, runtime: resolved, for: key, id: previewID)
+        beginPreview(wallpaper, runtime: state.runtime, for: key, id: previewID)
         cancelPendingProperties(for: key)
         let shouldRestoreFocus = restoreFocus && Thread.isMainThread && NSApp.isActive &&
             AppDelegate.shared.mainWindowController?.window?.isVisible == true
@@ -670,6 +708,7 @@ class WallpaperViewModel: PlaylistPlayback {
             // immutable snapshot captured when the request started.
             committed.runtime = current.runtime
         }
+        committed.runtime = resolvedLayout(committed.runtime, for: committed.wallpaper)
         return committed
     }
 
@@ -1064,6 +1103,7 @@ class WallpaperViewModel: PlaylistPlayback {
         opts.volume = state.volume * masterVolume
         opts.speed = state.speed
         opts.fillMode = state.fillMode
+        opts.blurPortraitImages = state.blurPortraitImages
         opts.position = state.position
         opts.colorAdjustment = state.colorAdjustment
         opts.userProperties = Self.propertyValues(for: w, runtime: state)
@@ -1130,7 +1170,13 @@ class WallpaperViewModel: PlaylistPlayback {
         var seeded = false
         for info in connected {
             if hasPendingAssignment(on: info.displayID, for: info.key) { continue }
-            if displayStates[info.key] == nil, let inherited {
+            if displayStates[info.key] == nil, var inherited {
+                if inherited.wallpaper.kind == .image || inherited.wallpaper.kind == .video {
+                    let saved = storedRuntime(for: inherited.wallpaper, on: info.key)
+                    inherited.runtime.followsDefaultFillMode = saved.followsDefaultFillMode
+                    inherited.runtime.fillMode = saved.fillMode
+                    inherited.runtime = resolvedLayout(inherited.runtime, for: inherited.wallpaper)
+                }
                 if currentPlaybackPolicy(for: info.key) == .stop {
                     displayStates[info.key] = inherited
                     committedAssignmentIDs[info.key] = UUID()
@@ -1265,14 +1311,21 @@ class WallpaperViewModel: PlaylistPlayback {
         return true
     }
 
+    private func storedRuntime(for wallpaper: WEWallpaper, on key: DisplayKey) -> WallpaperRuntimeState {
+        var state = savedRuntimeSnapshots[wallpaper.id] ??
+            (persistsChanges ? Self.loadPersistedRuntime(for: wallpaper) : WallpaperRuntimeState())
+        state.restoreFillMode(for: key)
+        return state
+    }
+
     func loadRuntime(for w: WEWallpaper) -> WallpaperRuntimeState {
         if let current = displayStates[selectedDisplayKey], current.wallpaper.id == w.id {
             return current.runtime
         }
-        var state = savedRuntimeSnapshots[w.id] ?? Self.loadPersistedRuntime(for: w)
+        var state = storedRuntime(for: w, on: selectedDisplayKey)
         state.position = positionsByDisplay[selectedDisplayKey.rawValue]?[w.id] ?? .center
         state.colorAdjustment = colorsByDisplay[selectedDisplayKey.rawValue]?[w.id] ?? state.colorAdjustment
-        return state
+        return resolvedLayout(state, for: w)
     }
 
     private static func loadPersistedRuntime(for w: WEWallpaper) -> WallpaperRuntimeState {
@@ -1326,6 +1379,10 @@ class WallpaperViewModel: PlaylistPlayback {
         }
         var shared = normalized
         shared.position = .center
+        if wallpaper.kind == .image || wallpaper.kind == .video {
+            let previous = savedRuntimeSnapshots[wallpaper.id] ?? Self.loadPersistedRuntime(for: wallpaper)
+            shared.storeFillMode(for: key, merging: previous)
+        }
         savedRuntimeSnapshots[wallpaper.id] = shared
         let properties = Self.propertyValues(for: wallpaper, runtime: normalized)
         let context = ScreenSaverManager.ConfigurationContext(
@@ -1611,14 +1668,45 @@ class WallpaperViewModel: PlaylistPlayback {
         pendingPropertyCommands[key] = nil
     }
 
-    func setFillMode(_ mode: FillMode) {
+    private func resolvedLayout(_ runtime: WallpaperRuntimeState, for wallpaper: WEWallpaper) -> WallpaperRuntimeState {
+        var result = runtime
+        result.resolveLayout(for: wallpaper.kind, defaultMode: defaultFillMode, blur: blurPortraitImages)
+        return result
+    }
+
+    func updateLayoutSettings(_ settings: GlobalSettings) {
+        defaultFillMode = settings.effectiveDefaultFillMode
+        blurPortraitImages = settings.shouldBlurPortraitImages
+        for (key, state) in displayStates {
+            let updated = resolvedLayout(state.runtime, for: state.wallpaper)
+            guard updated != state.runtime else { continue }
+            mutateRuntime(for: key) { $0 = updated }
+            sendLayout(updated, for: key, wallpaperID: state.wallpaper.id)
+        }
+        for (displayID, proposals) in pendingAssignmentProposals {
+            for proposal in proposals where proposal.state.wallpaper.id != displayStates[proposal.key]?.wallpaper.id {
+                let runtime = resolvedLayout(proposal.state.runtime, for: proposal.state.wallpaper)
+                guard proposal.state.wallpaper.kind == .image || proposal.state.wallpaper.kind == .video else { continue }
+                renderer.setFillMode(runtime.fillMode, onDisplay: displayID, assignmentID: proposal.id,
+                                     blurPortraitImages: runtime.blurPortraitImages)
+            }
+        }
+    }
+
+    func setFillMode(_ mode: FillMode?) {
         setFillMode(mode, for: selectedDisplayKey)
     }
 
-    func setFillMode(_ mode: FillMode, for key: DisplayKey) {
+    func setFillMode(_ mode: FillMode?, for key: DisplayKey) {
         guard let state = displayStates[key] else { return }
-        let wallpaperID = state.wallpaper.id
-        mutateRuntime(for: key) { $0.fillMode = mode }
+        var runtime = state.runtime
+        runtime.followsDefaultFillMode = mode == nil
+        runtime.fillMode = mode ?? defaultFillMode
+        mutateRuntime(for: key) { $0 = runtime }
+        sendLayout(runtime, for: key, wallpaperID: state.wallpaper.id)
+    }
+
+    private func sendLayout(_ runtime: WallpaperRuntimeState, for key: DisplayKey, wallpaperID: String) {
         guard let displayID = DisplayRegistry.shared.displayID(for: key) else { return }
         var assignmentIDs: Set<UUID> = [ensureCommittedAssignmentID(for: key)]
         for proposal in pendingAssignmentProposals[displayID] ?? []
@@ -1626,8 +1714,8 @@ class WallpaperViewModel: PlaylistPlayback {
             assignmentIDs.insert(proposal.id)
         }
         for assignmentID in assignmentIDs {
-            renderer.setFillMode(
-                mode, onDisplay: displayID, assignmentID: assignmentID)
+            renderer.setFillMode(runtime.fillMode, onDisplay: displayID, assignmentID: assignmentID,
+                                 blurPortraitImages: runtime.blurPortraitImages)
         }
         schedulePositionCapture(for: key, wallpaperID: wallpaperID)
     }
@@ -1705,7 +1793,7 @@ class WallpaperViewModel: PlaylistPlayback {
     func resetProperties() {
         let key = selectedDisplayKey
         guard var state = displayStates[key] else { return }
-        state.runtime = WallpaperRuntimeState()
+        state.runtime = resolvedLayout(WallpaperRuntimeState(), for: state.wallpaper)
         scriptStorageSnapshots[key] = (state.wallpaper.id, [:])
         resetStorageAssignments[key] = committedAssignmentIDs[key]
         displayStates[key] = state
