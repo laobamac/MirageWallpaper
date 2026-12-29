@@ -622,6 +622,8 @@
 "请注意潜在的恶意代码风险。" = "Please be aware of the potential risk of malicious code.";
 "请等待 %lld 秒。" = "Please wait %lld seconds.";
 "请设置您自己的 Steam Web API Key" = "Configure Your Own Steam Web API Key";
+"使用验证器登录" = "Use an authenticator code";
+"Steam 本次仅支持手机确认" = "Steam only offers mobile confirmation for this sign-in.";
 "请输入手机验证码" = "Please enter the mobile phone verification code";
 "请输入用户名和密码" = "Please enter username and password";
 "请输入邮箱验证码" = "Please enter the email verification code";

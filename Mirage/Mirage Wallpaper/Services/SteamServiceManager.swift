@@ -219,6 +219,10 @@ final class SteamServiceManager: ObservableObject, @unchecked Sendable {
         }
     }
 
+    func useGuardCode() {
+        sendCommand("useGuardCode")
+    }
+
     @discardableResult
     func submitGuardCode(_ code: String) -> Bool {
         guard !code.isEmpty else { return false }
@@ -1043,7 +1047,8 @@ final class SteamServiceManager: ObservableObject, @unchecked Sendable {
                 updateOnMain { self.loginState = .waitingForQR(challenge) }
             }
         case "waitingMobile":
-            updateOnMain { self.loginState = .waitingForGuard(.mobileConfirm) }
+            let canUseCode = errorCode != "GUARD_CODE_UNAVAILABLE"
+            updateOnMain { self.loginState = .waitingForGuard(.mobileConfirm(canUseCode: canUseCode)) }
         case "mobileCode":
             updateOnMain { self.loginState = .waitingForGuard(.mobile) }
         case "emailCode":

@@ -87,6 +87,11 @@ class SteamSetupViewModel: ObservableObject {
         SteamServiceManager.shared.login(username: username, password: password)
     }
 
+    func useGuardCode() {
+        guard case .waitingForGuard(.mobileConfirm(canUseCode: true)) = loginState else { return }
+        SteamServiceManager.shared.useGuardCode()
+    }
+
     func submitGuardCode() {
         let code = guardCode.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !code.isEmpty else {
@@ -164,6 +169,7 @@ class SteamSetupViewModel: ObservableObject {
             startQRRefreshWatchdog(challenge: challenge)
             errorMessage = nil
         case .waitingForGuard:
+            stopGuardWaitUpdates()
             stopQRRefreshWatchdog()
             errorMessage = nil
         case .idle, .loggingIn:
