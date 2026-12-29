@@ -515,15 +515,20 @@ final class WallpaperLibrary {
 
     static let pictureTypes: [UTType] = [.png, .jpeg, .heic, .heif, .gif, .tiff, .bmp, .webP]
 
+    static func isAnimatedPicture(_ source: CGImageSource, type: UTType) -> Bool {
+        CGImageSourceGetCount(source) > 1 && (type == .gif || type == .png || type == .webP)
+    }
+
     @discardableResult
-    func importPicture(at url: URL) throws -> URL {
-        let directory = importedDirectory
+    func importPicture(at url: URL, batch: PictureImportBatch) throws -> URL? {
+        let directory = canonicalImportDirectory()
         let stage = directory.appending(path: ".mirage-picture-\(UUID().uuidString)", directoryHint: .isDirectory)
         let title = url.deletingPathExtension().lastPathComponent
         let name = title.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
         let original = "original." + url.pathExtension.lowercased()
         let copy = stage.appending(path: original)
-        let destination = uniqueDestination(for: name.isEmpty ? "Image" : name)
+        let destination: URL
+        let replacement: PictureImportBatch.Entry?
         do {
             try fm.createDirectory(at: stage, withIntermediateDirectories: false)
             defer { try? fm.removeItem(at: stage) }
@@ -540,8 +545,19 @@ final class WallpaperLibrary {
                   let preview = WallpaperPicture.decode(source, maxPixel: 640) else {
                 throw WPImportError.invalidImage
             }
-            let animated = CGImageSourceGetCount(source) > 1 && (actual == .gif || actual == .png || actual == .webP)
-            let previewName = "preview.jpg"
+            let animated = Self.isAnimatedPicture(source, type: actual)
+            let base = name.isEmpty ? "Image" : name
+            switch try batch.destination(for: url, copy: copy, preview: preview, animated: animated,
+                                         directory: directory, name: base) {
+            case .skip: return nil
+            case .create:
+                destination = uniqueDestination(for: base, in: directory)
+                replacement = nil
+            case .replace(let entry):
+                destination = entry.directory
+                replacement = entry
+            }
+            let previewName = "preview-\(UUID().uuidString).jpg"
             guard let output = CGImageDestinationCreateWithURL(stage.appending(path: previewName) as CFURL,
                                                                 UTType.jpeg.identifier as CFString, 1, nil) else {
                 throw WPImportError.invalidImage
@@ -552,10 +568,23 @@ final class WallpaperLibrary {
                 try PictureMovie.write(source: copy, to: stage.appending(path: "animation.mp4"),
                                        size: PictureMovie.frameSize(size), animated: true, fill: "stretch")
             }
-            let project = WEProject(file: animated ? "animation.mp4" : original,
-                                    preview: previewName, title: title, type: animated ? "video" : "image")
-            try JSONEncoder().encode(project).write(to: stage.appending(path: "project.json"), options: .atomic)
-            try fm.moveItem(at: stage, to: destination)
+            let projectURL = stage.appending(path: "project.json")
+            let file = animated ? "animation.mp4" : original
+            guard directory == canonicalImportDirectory() else {
+                throw WPImportError.batch(L("壁纸已更改或不可用，请刷新后重试。"))
+            }
+            if let replacement {
+                var manifest = replacement.manifest
+                manifest["file"] = file
+                manifest["preview"] = previewName
+                try JSONSerialization.data(withJSONObject: manifest).write(to: projectURL, options: .atomic)
+                try replacement.validate()
+                _ = try fm.replaceItemAt(destination, withItemAt: stage)
+            } else {
+                let project = WEProject(file: file, preview: previewName, title: title, type: animated ? "video" : "image")
+                try JSONEncoder().encode(project).write(to: projectURL, options: .atomic)
+                try fm.moveItem(at: stage, to: destination)
+            }
         } catch let error as WPImportError {
             throw error
         } catch let error as WallpaperBakeError {
@@ -563,29 +592,37 @@ final class WallpaperLibrary {
         } catch {
             throw WPImportError.copyFailed(error.localizedDescription)
         }
-        recordAdded(at: destination)
+        batch.committed(destination, replacing: replacement != nil)
+        if replacement == nil { recordAdded(at: destination) }
         libraryDidChange(at: destination)
         return destination
     }
 
     @discardableResult
-    func importAny(at url: URL) throws -> URL {
+    func importAny(at url: URL, batch: PictureImportBatch) throws -> URL? {
         let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
         if isDir {
             return try importWallpaperFolder(at: url)
         } else if let type = UTType(filenameExtension: url.pathExtension),
                   Self.pictureTypes.contains(where: { type.conforms(to: $0) }) || url.pathExtension.lowercased() == "apng" {
-            return try importPicture(at: url)
+            return try importPicture(at: url, batch: batch)
         } else {
             return try importVideoFile(at: url)
         }
     }
 
-    private func uniqueDestination(for name: String) -> URL {
-        var dest = importedDirectory.appending(path: name)
+    private func canonicalImportDirectory() -> URL {
+        let root = importedDirectory
+        guard let path = try? root.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath else { return root }
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }
+
+    private func uniqueDestination(for name: String, in root: URL? = nil) -> URL {
+        let base = root ?? importedDirectory
+        var dest = base.appending(path: name, directoryHint: .isDirectory)
         var counter = 1
         while fm.fileExists(atPath: dest.path) {
-            dest = importedDirectory.appending(path: "\(name)_\(counter)")
+            dest = base.appending(path: "\(name)_\(counter)", directoryHint: .isDirectory)
             counter += 1
         }
         return dest

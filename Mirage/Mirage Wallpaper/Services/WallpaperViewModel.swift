@@ -794,6 +794,32 @@ class WallpaperViewModel: PlaylistPlayback {
         syncStatusItems()
     }
 
+    func reloadReplacedWallpapers(_ replacements: [String: WEWallpaper]) {
+        persistenceQueue.submit(key: "replacement:" + UUID().uuidString) {
+            ScreenSaverManager.shared.refreshReplacedPictures(replacements)
+        }
+        var changed = false
+        for (key, state) in displayStates {
+            guard let updated = replacements[state.wallpaper.id], updated.presentationIsValid else { continue }
+            changed = true
+            displayStates[key]?.wallpaper = updated
+            if let index = DisplayRegistry.shared.screenIndex(for: key) { currentByScreen[index] = updated }
+            if let displayID = DisplayRegistry.shared.displayID(for: key), currentPlaybackPolicy(for: key) != .stop {
+                if !hasPendingAssignment(on: displayID, for: key) { reapply(for: key) }
+            } else {
+                onCommittedWallpaperChanged?(key)
+            }
+        }
+        for (displayID, proposals) in pendingAssignmentProposals {
+            guard let last = proposals.last, let updated = replacements[last.state.wallpaper.id],
+                  last.state.wallpaper.project.preview != updated.project.preview else { continue }
+            var state = last.state
+            state.wallpaper = updated
+            submitAssignment(state, to: displayID, key: last.key, reuseActive: false, restoreFocus: false)
+        }
+        if changed { persistStates() }
+    }
+
     func removeWallpapers(_ ids: Set<String>) {
         for (key, preview) in previewSelections where ids.contains(preview.wallpaper.id) {
             cancelPendingPreview(wallpaperID: preview.wallpaper.id, for: key)

@@ -1383,6 +1383,7 @@ final class RendererController {
                transition.candidate === candidate {
                 if candidate.isRunning,
                    candidate.wallpaper.id == wallpaper.id,
+                   candidate.wallpaper.project.preview == wallpaper.project.preview,
                    canReuseCandidateLocked(candidate, with: options),
                    transition.phase == .preparing ||
                     transition.phase == .waitingForVisibilityBlockers ||
@@ -1421,6 +1422,7 @@ final class RendererController {
 
             if reuseActive, let active = running[displayID], active.isRunning,
                active.wallpaper.id == wallpaper.id,
+               active.wallpaper.project.preview == wallpaper.project.preview,
                active.launchOptions.shareVideoPlayback == options.shareVideoPlayback {
                 updateDesiredStateLocked(active, from: options)
                 reusedActive = true

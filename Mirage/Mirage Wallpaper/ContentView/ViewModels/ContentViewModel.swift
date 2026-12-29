@@ -603,13 +603,22 @@ class ContentViewModel: DropDelegate {
     func importWallpapers(urls: [URL], into folderID: UUID? = nil, unreadable: Int = 0) {
         isStaging = true
         Self.importQueue.async {
+            let batch = PictureImportBatch(multiple: urls.count > 1) { prompt in
+                DispatchQueue.main.sync { prompt.present() }
+            }
             var added = Set<String>()
+            var importedCount = 0
+            var skipped = 0
             var failures = [String]()
             if unreadable > 0 { failures.append(L("无法读取 %d 个拖入的文件", unreadable)) }
             for url in urls {
                 autoreleasepool {
                     do {
-                        let imported = try WallpaperLibrary.shared.importAny(at: url)
+                        guard let imported = try WallpaperLibrary.shared.importAny(at: url, batch: batch) else {
+                            skipped += 1
+                            return
+                        }
+                        importedCount += 1
                         added.insert(imported.path(percentEncoded: false))
                     } catch {
                         let details = [error.localizedDescription, (error as? WPImportError)?.recoverySuggestion]
@@ -618,10 +627,13 @@ class ContentViewModel: DropDelegate {
                     }
                 }
             }
-            DispatchQueue.main.async { [added, failures] in
+            batch.saveIndex()
+            DispatchQueue.main.async { [added, failures, skipped, importedCount, replaced = batch.replaced] in
+                if !replaced.isEmpty { AppDelegate.shared.wallpaperViewModel.reloadReplacedWallpapers(replaced) }
                 if let folderID { self.addToFolder(folderID, members: added) }
                 if !failures.isEmpty {
-                    let summary = L("已导入 %d 项，%d 项失败", added.count, urls.count + unreadable - added.count)
+                    let failed = urls.count + unreadable - importedCount - skipped
+                    let summary = L("已导入 %d 项，跳过 %d 项，%d 项失败", importedCount, skipped, failed)
                     self.alertImportModal(which: .batch(([summary] + failures.prefix(6)).joined(separator: "\n")))
                 }
                 self.refresh()

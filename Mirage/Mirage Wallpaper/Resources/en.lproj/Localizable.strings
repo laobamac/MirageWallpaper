@@ -1636,3 +1636,12 @@
 "确定要删除选中的 %d 张壁纸吗？" = "Delete the %d selected wallpapers?";
 "已删除 %d 项，%d 项失败" = "Deleted %d items. %d failed.";
 "壁纸已更改或不可用，请刷新后重试。" = "The wallpaper changed or is unavailable. Refresh the library and try again.";
+"检测到重复图片" = "Duplicate Image";
+"已有同名图片" = "An Image Has the Same Name";
+"检测到相似图片" = "Similar Image Found";
+"已有项目：%@\n导入文件：%@\n覆盖会替换已有项目的图片并保留其设置。" = "Existing item: %@\nImporting: %@\nReplacing the image keeps the existing item’s settings.";
+"跳过导入" = "Skip";
+"保留两份" = "Keep Both";
+"覆盖已有" = "Replace Existing";
+"对本次导入中的同类冲突应用此操作" = "Apply to conflicts of this kind in this import";
+"已导入 %d 项，跳过 %d 项，%d 项失败" = "Imported %d items. Skipped %d. Failed %d.";

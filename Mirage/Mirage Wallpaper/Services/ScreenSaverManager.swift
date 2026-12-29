@@ -432,6 +432,28 @@ final class ScreenSaverManager {
         }
     }
 
+    func refreshReplacedPictures(_ replacements: [String: WEWallpaper]) {
+        configurationQueue.sync {
+            for dynamic in [false, true] {
+                let url = dynamic ? dynamicLockScreenConfigurationURL : configurationURL
+                guard var object = supportedConfigurationObject(at: url),
+                      let id = object["wallpaperID"] as? String, let wallpaper = replacements[id],
+                      wallpaper.presentationIsValid, wallpaper.kind == .image || wallpaper.kind == .video,
+                      object["kind"] as? String == wallpaper.kind.rawValue else { continue }
+                let entry = wallpaper.resolvedEntryURL
+                object["entryPath"] = entry.path
+                object["playableEntryPath"] = Self.playableVideoCacheURL(for: entry).path
+                object["pictureRevision"] = wallpaper.project.preview
+                do {
+                    let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
+                    try commitConfiguration(data, forDynamicLockScreen: dynamic)
+                } catch {
+                    NSLog("[Mirage] Screen saver image update failed: %@", error.localizedDescription)
+                }
+            }
+        }
+    }
+
     func updateRuntimeIfConfigured(wallpaper: WEWallpaper, runtime: WallpaperRuntimeState,
                                    properties: [String: WEProjectProperty], context: ConfigurationContext) {
         configurationQueue.sync {
@@ -516,6 +538,9 @@ final class ScreenSaverManager {
             "language": context.language,
             "hostApplicationPath": Bundle.main.bundleURL.standardizedFileURL.path
         ]
+        if wallpaper.kind == .image || wallpaper.project.file == "animation.mp4" {
+            object["pictureRevision"] = wallpaper.project.preview
+        }
         if let source = context.sourceDisplayKey { object["sourceDisplayKey"] = source }
         if wallpaper.kind == .web {
             guard let entry = PathContainment.containedURLPreservingShape(wallpaper.project.file,
