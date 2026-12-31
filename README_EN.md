@@ -58,7 +58,7 @@ Mirage is not a wrapper or web-shell player—it is a **ground-up native macOS l
   <tr>
     <td width="50%" valign="top">
       <h3>🎬 Three Isolated Native Renderers</h3>
-      <p><b>SceneRenderer</b> (Vulkan + MoltenVK + MetalFX + QuickJS), <b>VideoRenderer</b> (AVFoundation + VideoToolbox + custom FFmpeg 8.1.2 + dav1d), and <b>WebRenderer</b> (zero-dependency native WKWebView) run in isolated processes for low overhead and rock-solid stability.</p>
+      <p><b>SceneRenderer</b> (Vulkan / Metal + MetalFX + QuickJS), <b>VideoRenderer</b> (AVFoundation + VideoToolbox + custom FFmpeg 8.1.2 + dav1d), and <b>WebRenderer</b> (zero-dependency native WKWebView) run in isolated processes for low overhead and rock-solid stability.</p>
     </td>
     <td width="50%" valign="top">
       <h3>🔒 Screen Saver & Dual Dynamic Lock Screen</h3>
@@ -95,9 +95,13 @@ Each wallpaper format runs inside a dedicated native process with fault isolatio
 
 | Engine | Core Stack | Hardware Acceleration & Visuals | Interactive & Audio Features | Companion Tools |
 | :--- | :--- | :--- | :--- | :--- |
-| **SceneRenderer** | C++20 Modules · Vulkan · MoltenVK · QuickJS · glslang · SPIRV-Reflect · Eigen · VMA | **MetalFX** upscaling · MSAA (×2/×4/×8) · 50% / 75% / Native resolution scale · 10–120 FPS | Scene script runtime · live property editing · Core Audio (`wavsen`) audio reactivity | `SceneWallpaper` · `SceneScreenSaver` · `SceneBaker` · `SceneViewer` |
+| **SceneRenderer** | C++20 Modules · Vulkan · MoltenVK · VMA · Metal · MSL · QuickJS · glslang · SPIRV-Reflect · SPIRV-Cross · Eigen | **MetalFX** upscaling · MSAA (×2/×4/×8) · 50% / 75% / Native resolution scale · 10–120 FPS | Scene script runtime · live property editing · Core Audio (`wavsen`) audio reactivity | `SceneWallpaper` · `SceneWallpaperMetal` · `SceneBaker` · `SceneBakerMetal` · `SceneViewer` |
 | **VideoRenderer** | C++20 / ObjC++ · AVFoundation · Custom decoder-only FFmpeg 8.1.2 · `dav1d` | **VideoToolbox** decode (H.264 / HEVC / VP9 / AV1 / MPEG-2 / MPEG-4 / ProRes) + automatic transcode fallback | Disk or memory loading · fill/position/color controls · seamless looping | `VideoWallpaper` · `VideoBaker` · `VideoViewer` |
 | **WebRenderer** | C++20 / ObjC++ · Native **WKWebView** (no heavy CEF, zero third-party deps) | Native WebKit GPU compositing · crisp HiDPI output · persistent web trust guard | Desktop pointer forwarding · Live2D compatibility layer · Core Audio + vDSP 64-band FFT spectrum · NowPlaying media bridge | `WebWallpaper` · `WebScreenSaver` · `WebBaker` · `WebViewer` |
+
+Scene wallpapers default to **Vulkan** through the bundled MoltenVK library for compatibility with existing scenes. To try **native Metal**, open **Settings → Performance → Rendering quality → Scene wallpaper renderer**, choose Metal and click **OK** to reload active scenes. Metal can reduce CPU and memory usage in some scenes. If Mirage suggests switching after installation or an update, choosing **Keep Vulkan** dismisses future prompts. You can still switch in Settings.
+
+The selection applies to the desktop, previews, screen savers, the dynamic lock screen and new baking jobs. Web and regular video wallpapers are unaffected. Vulkan uses `libMirageSceneSaver.dylib` and native Metal uses `libMirageSceneMetal.dylib`. Both use scene runtime ABI 2. The web runtime remains at ABI 1.
 
 ---
 
@@ -150,7 +154,7 @@ flowchart LR
     end
 
     subgraph Renderers["Isolated Renderers & Offline Bakers"]
-        Scene["SceneWallpaper & SceneBaker (Vulkan + MoltenVK + MetalFX)"]
+        Scene["SceneWallpaper & SceneBaker (Vulkan / Metal + MetalFX)"]
         Video["VideoWallpaper & VideoBaker (AVFoundation + FFmpeg 8.1.2)"]
         Web["WebWallpaper & WebBaker (Native WKWebView + Core Audio FFT)"]
     end
@@ -224,8 +228,7 @@ Official releases ship native **Apple Silicon (`arm64`)** and **Intel (`x86_64`)
 - **Homebrew dependencies**:
 
 ```bash
-brew install cmake ninja pkg-config llvm@22 vulkan-loader vulkan-headers \
-  glslang glfw freetype fontconfig lz4 ffmpeg dav1d nasm
+brew install cmake ninja pkg-config llvm@22 freetype fontconfig ffmpeg dav1d nasm vulkan-headers
 ```
 
 ### Build Steps
@@ -256,6 +259,7 @@ The assembled app bundle is output to `Mirage/dist/Mirage.app`.
 | `JOBS=N` | Override parallel build jobs (defaults to logical CPU count) |
 | `MIRAGE_ARCH=arm64\|x86_64` | Target architecture (defaults to current host architecture) |
 | `MIRAGE_STEAM_WEB_API_KEY=<32-hex>` | Optional built-in Steam Web API Key (can also be configured in-app) |
+| `SCENERENDERER_BINARY_ARCHIVE=1` | Optionally enable Metal binary pipeline archives in the scene process. Off by default. Performance depends on the device and driver. |
 
 </details>
 
@@ -266,7 +270,7 @@ The assembled app bundle is output to `Mirage/dist/Mirage.app`.
 | Directory | Description |
 | :--- | :--- |
 | [`Mirage/`](Mirage) | Main macOS SwiftUI app, `MirageScreenSaver`, `MirageWallpaperExtension`, Login Item, and native C++20 `SceneMobileConverter` |
-| [`SceneRenderer/`](SceneRenderer) | C++20 Scene wallpaper engine (Vulkan / MoltenVK / QuickJS / Core Audio) with Baker, ScreenSaver, and Viewer tools |
+| [`SceneRenderer/`](SceneRenderer) | C++20 Scene wallpaper engine (Vulkan / MoltenVK / Metal / QuickJS / Core Audio) with Baker, ScreenSaver, and Viewer tools |
 | [`VideoRenderer/`](VideoRenderer) | C++20 / ObjC++ Video wallpaper engine (AVFoundation / VideoToolbox / FFmpeg) with Baker and Viewer tools |
 | [`WebRenderer/`](WebRenderer) | Zero-dependency native `WKWebView` Web wallpaper engine, Core Audio FFT spectrum capture, and Live2D compatibility layer |
 | [`StandaloneEditor/`](StandaloneEditor) | Companion `Mirage Editor.app` adaptation sources, `D3D11MetalInterop`, native bridge, and runtime packaging tools |
@@ -291,7 +295,7 @@ The assembled app bundle is output to `Mirage/dist/Mirage.app`.
 ### Open-Source Acknowledgments
 
 Mirage stands on the shoulders of remarkable open-source projects:
-[MoltenVK](https://github.com/KhronosGroup/MoltenVK) · [FFmpeg](https://ffmpeg.org/) · [dav1d](https://code.videolan.org/videolan/dav1d) · [QuickJS](https://bellard.org/quickjs/) · [glslang](https://github.com/KhronosGroup/glslang) · [SPIRV-Reflect](https://github.com/KhronosGroup/SPIRV-Reflect) · [VulkanMemoryAllocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) · [Eigen](https://eigen.tuxfamily.org/) · [SteamKit2](https://github.com/SteamRE/SteamKit) · [DepotDownloader](https://github.com/SteamRE/DepotDownloader) · [Sparkle](https://sparkle-project.org/) · [Wine](https://www.winehq.org/) · [FEX](https://github.com/FEX-Emu/FEX) · [DXVK](https://github.com/doitsujin/dxvk)
+[MoltenVK](https://github.com/KhronosGroup/MoltenVK) · [FFmpeg](https://ffmpeg.org/) · [dav1d](https://code.videolan.org/videolan/dav1d) · [QuickJS](https://bellard.org/quickjs/) · [glslang](https://github.com/KhronosGroup/glslang) · [SPIRV-Reflect](https://github.com/KhronosGroup/SPIRV-Reflect) · [VulkanMemoryAllocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) · [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) · [bcdec](https://github.com/iOrange/bcdec) · [Eigen](https://eigen.tuxfamily.org/) · [SteamKit2](https://github.com/SteamRE/SteamKit) · [DepotDownloader](https://github.com/SteamRE/DepotDownloader) · [Sparkle](https://sparkle-project.org/) · [Wine](https://www.winehq.org/) · [FEX](https://github.com/FEX-Emu/FEX) · [DXVK](https://github.com/doitsujin/dxvk)
 
 ### 💬 Community & Feedback
 

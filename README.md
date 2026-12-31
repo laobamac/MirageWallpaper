@@ -58,7 +58,7 @@ Mirage 不是套壳播放器，而是从渲染底层到桌面体验**全链路�
   <tr>
     <td width="50%" valign="top">
       <h3>🎬 三大独立原生渲染引擎</h3>
-      <p><b>SceneRenderer</b>（Vulkan + MoltenVK + MetalFX + QuickJS）、<b>VideoRenderer</b>（AVFoundation + VideoToolbox + 定制 FFmpeg 8.1.2 + dav1d）与 <b>WebRenderer</b>（零外部依赖原生 WKWebView）彼此独立运行，低占用、高稳定、不拖累主界面。</p>
+      <p><b>SceneRenderer</b>（Vulkan / Metal + MetalFX + QuickJS）、<b>VideoRenderer</b>（AVFoundation + VideoToolbox + 定制 FFmpeg 8.1.2 + dav1d）与 <b>WebRenderer</b>（零外部依赖原生 WKWebView）彼此独立运行，低占用、高稳定、不拖累主界面。</p>
     </td>
     <td width="50%" valign="top">
       <h3>🔒 系统屏保与双方案动态锁屏</h3>
@@ -95,9 +95,13 @@ Mirage 不是套壳播放器，而是从渲染底层到桌面体验**全链路�
 
 | 渲染引擎 | 核心技术栈 | 硬件加速与画质 | 交互与音频能力 | 独立产物工具 |
 | :--- | :--- | :--- | :--- | :--- |
-| **SceneRenderer** | C++20 Modules · Vulkan · MoltenVK · QuickJS · glslang · SPIRV-Reflect · Eigen · VMA | **MetalFX** 超分 · MSAA (×2/×4/×8) · 50%/75%/原生分辨率缩放 · 10–120 FPS | 场景脚本引擎 · 实时属性调节 · Core Audio (`wavsen`) 音频响应 | `SceneWallpaper` · `SceneScreenSaver` · `SceneBaker` · `SceneViewer` |
+| **SceneRenderer** | C++20 Modules · Vulkan · MoltenVK · VMA · Metal · MSL · QuickJS · glslang · SPIRV-Reflect · SPIRV-Cross · Eigen | **MetalFX** 超分 · MSAA (×2/×4/×8) · 50%/75%/原生分辨率缩放 · 10–120 FPS | 场景脚本引擎 · 实时属性调节 · Core Audio (`wavsen`) 音频响应 | `SceneWallpaper` · `SceneWallpaperMetal` · `SceneBaker` · `SceneBakerMetal` · `SceneViewer` |
 | **VideoRenderer** | C++20 / ObjC++ · AVFoundation · 定制纯解码器 FFmpeg 8.1.2 · `dav1d` | **VideoToolbox** 全系硬解（H.264 / HEVC / VP9 / AV1 / MPEG-2 / MPEG-4 / ProRes）+ 自动转码回退 | 磁盘/内存双加载模式 · 填充/位置/色彩调节 · 无缝循环播放 | `VideoWallpaper` · `VideoBaker` · `VideoViewer` |
 | **WebRenderer** | C++20 / ObjC++ · 原生 **WKWebView**（无重型 CEF 负担，零第三方依赖） | 原生 WebKit GPU 合成 · 高 DPI 清晰渲染 · 网页信任安全机制 | 桌面鼠标输入透传 · Live2D 兼容层 · Core Audio + vDSP 64 频段实时频谱 · NowPlaying 媒体信息桥接 | `WebWallpaper` · `WebScreenSaver` · `WebBaker` · `WebViewer` |
+
+场景壁纸默认使用 **Vulkan**，通过应用自带的 MoltenVK 兼容已有场景。要试用 **原生 Metal**，请在 **设置 → 性能 → 渲染质量 → 场景壁纸渲染后端** 中选择 Metal，点按“好”后当前场景会重新加载。Metal 可降低部分场景的 CPU 和内存占用。首次安装或更新后若选择“继续使用 Vulkan”，以后不会再收到切换提示，仍可在设置中手动切换。
+
+桌面、预览、屏保、动态锁屏和新建的烘焙任务共用此选择。网页和普通视频壁纸不受影响。Vulkan 使用 `libMirageSceneSaver.dylib`，原生 Metal 使用 `libMirageSceneMetal.dylib`。两者采用场景运行时 ABI 2，网页运行时保持 ABI 1。
 
 ---
 
@@ -150,7 +154,7 @@ flowchart LR
     end
 
     subgraph Renderers["独立渲染与烘焙进程"]
-        Scene["SceneWallpaper & SceneBaker (Vulkan + MoltenVK + MetalFX)"]
+        Scene["SceneWallpaper & SceneBaker (Vulkan / Metal + MetalFX)"]
         Video["VideoWallpaper & VideoBaker (AVFoundation + FFmpeg 8.1.2)"]
         Web["WebWallpaper & WebBaker (Native WKWebView + Core Audio FFT)"]
     end
@@ -224,8 +228,7 @@ Mirage 官方发行版提供 **Apple Silicon (`arm64`)** 与 **Intel (`x86_64`)*
 - **Homebrew 构建工具链与库**：
 
 ```bash
-brew install cmake ninja pkg-config llvm@22 vulkan-loader vulkan-headers \
-  glslang glfw freetype fontconfig lz4 ffmpeg dav1d nasm
+brew install cmake ninja pkg-config llvm@22 freetype fontconfig ffmpeg dav1d nasm vulkan-headers
 ```
 
 ### 一键构建
@@ -256,6 +259,7 @@ LLVM_FORMULA=llvm@22 ./scripts/build_all.sh
 | `JOBS=N` | 指定并行编译线程数（默认使用全部逻辑核心） |
 | `MIRAGE_ARCH=arm64\|x86_64` | 指定目标架构（默认为当前宿主机架构） |
 | `MIRAGE_STEAM_WEB_API_KEY=<32位HEX>` | 可选，内置 Steam Web API Key（不提供亦可正常构建，可在应用设置中填写） |
+| `SCENERENDERER_BINARY_ARCHIVE=1` | 可选，在场景进程中启用 Metal 二进制管线归档，默认关闭。性能取决于设备和驱动。 |
 
 </details>
 
@@ -266,7 +270,7 @@ LLVM_FORMULA=llvm@22 ./scripts/build_all.sh
 | 目录 | 说明 |
 | :--- | :--- |
 | [`Mirage/`](Mirage) | macOS 主程序（SwiftUI）、屏保组件（`MirageScreenSaver`）、动态锁屏扩展（`MirageWallpaperExtension`）、开机登录项与原生移动场景转换器 |
-| [`SceneRenderer/`](SceneRenderer) | C++20 场景壁纸渲染引擎（Vulkan / MoltenVK / QuickJS / Core Audio）及烘焙、屏保与预览工具 |
+| [`SceneRenderer/`](SceneRenderer) | C++20 场景壁纸渲染引擎（Vulkan / MoltenVK / Metal / QuickJS / Core Audio）及烘焙、屏保与预览工具 |
 | [`VideoRenderer/`](VideoRenderer) | C++20 / ObjC++ 视频壁纸渲染引擎（AVFoundation / VideoToolbox / FFmpeg）及烘焙与预览工具 |
 | [`WebRenderer/`](WebRenderer) | 零外部依赖原生 `WKWebView` 网页壁纸渲染引擎、音频频谱捕获与 Live2D 兼容层 |
 | [`StandaloneEditor/`](StandaloneEditor) | 配套壁纸编辑器（`Mirage Editor.app`）适配源码、Metal 纹理互操作层、原生桥接与运行时打包工具 |
@@ -291,7 +295,7 @@ LLVM_FORMULA=llvm@22 ./scripts/build_all.sh
 ### 开源致谢
 
 Mirage 的实现离不开众多优秀开源项目的支持，在此一并致谢：
-[MoltenVK](https://github.com/KhronosGroup/MoltenVK) · [FFmpeg](https://ffmpeg.org/) · [dav1d](https://code.videolan.org/videolan/dav1d) · [QuickJS](https://bellard.org/quickjs/) · [glslang](https://github.com/KhronosGroup/glslang) · [SPIRV-Reflect](https://github.com/KhronosGroup/SPIRV-Reflect) · [VulkanMemoryAllocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) · [Eigen](https://eigen.tuxfamily.org/) · [SteamKit2](https://github.com/SteamRE/SteamKit) · [DepotDownloader](https://github.com/SteamRE/DepotDownloader) · [Sparkle](https://sparkle-project.org/) · [Wine](https://www.winehq.org/) · [FEX](https://github.com/FEX-Emu/FEX) · [DXVK](https://github.com/doitsujin/dxvk)
+[MoltenVK](https://github.com/KhronosGroup/MoltenVK) · [FFmpeg](https://ffmpeg.org/) · [dav1d](https://code.videolan.org/videolan/dav1d) · [QuickJS](https://bellard.org/quickjs/) · [glslang](https://github.com/KhronosGroup/glslang) · [SPIRV-Reflect](https://github.com/KhronosGroup/SPIRV-Reflect) · [VulkanMemoryAllocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) · [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) · [bcdec](https://github.com/iOrange/bcdec) · [Eigen](https://eigen.tuxfamily.org/) · [SteamKit2](https://github.com/SteamRE/SteamKit) · [DepotDownloader](https://github.com/SteamRE/DepotDownloader) · [Sparkle](https://sparkle-project.org/) · [Wine](https://www.winehq.org/) · [FEX](https://github.com/FEX-Emu/FEX) · [DXVK](https://github.com/doitsujin/dxvk)
 
 ### 💬 社区与反馈
 
