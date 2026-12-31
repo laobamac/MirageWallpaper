@@ -1198,7 +1198,7 @@ void WireFieldScripts(ParseContext& context, const rstd::sync::Arc<SceneNode>& n
         if (! fs) continue;
         RegisterFieldScriptMetadata(context, node, fs);
         if (is_visible && ! is_container && node != nullptr && node->ID() >= 0 &&
-            fs->HasUpdate()) {
+            (fs->HasUpdate() || fs->HasAnimationEvent())) {
             context.scene->EnableRuntimeLayerVisibility(
                 WallpaperLayerId { .value = node->ID() });
         }
@@ -1412,7 +1412,6 @@ struct ImageParseGeometry {
 };
 
 bool PlatformSupportsGeometryShaders() {
-    // Metal has no geometry-shader stage; MoltenVK can't lower them.
     return false;
 }
 
@@ -1591,7 +1590,7 @@ bool IsLayerCompositeShader(std::string_view shader) {
            shader == "genericimage4" || shader == "passthrough";
 }
 
-// Render targets must be at least 1 pixel on Vulkan. Zero-height audio-buffer
+// Render targets must be at least 1 pixel. Zero-height audio-buffer
 // layers are clamped to the smallest valid target so the layer stays renderable.
 i32 NonZeroRenderTargetDimension(float value) {
     if (! std::isfinite(value) || value < 1.0f) return 1;
@@ -1682,8 +1681,6 @@ ParticleRenderDesc DescribeParticleRender(const wpscene::ParticleRender& render)
     desc.rope            = render.name == "rope";
     desc.rope_trail      = render.name == "ropetrail";
     desc.trail           = send_with(render.name, "trail");
-    // Metal has no geometry-shader stage and MoltenVK can't lower it, so
-    // rope/sprite/trail particles fall back to CPU quad expansion on macOS.
     desc.geometry_shader =
         PlatformSupportsGeometryShaders() &&
         (desc.rope || desc.rope_trail || render.name == "sprite" || desc.trail);
@@ -2362,8 +2359,8 @@ bool LoadMaterial(fs::VFS& vfs, const wpscene::Material& wpmat, Scene* pScene, S
     }
     shader->default_uniforms      = pWPShaderInfo->svs;
     variant_desc.default_uniforms = pWPShaderInfo->svs;
-    WPShaderParser::UpdateSceneShaderVariantDescFromCompiledUnits(
-        variant_desc, sd_units, shader->codes);
+    if (!WPShaderParser::UpdateSceneShaderVariantDescFromCompiledUnits(
+            variant_desc, sd_units, *shader)) return false;
 
     material.blenmode    = blendMode;
     material.depth_test  = ParseEnabled(wpmat.depthtest);
@@ -2374,7 +2371,8 @@ bool LoadMaterial(fs::VFS& vfs, const wpscene::Material& wpmat, Scene* pScene, S
     const auto& fs_active     = sd_units.back().preprocess_info.active_tex_slots;
     const auto& fs_referenced = sd_units.back().preprocess_info.referenced_tex_slots;
     for (unsigned i = 0; i < material.textures.size(); i++) {
-        if (! exists(fs_active, i)) material.textures[i].clear();
+        if (!exists(fs_active, i) && !exists(sd_units.front().preprocess_info.active_tex_slots, i))
+            material.textures[i].clear();
     }
     for (unsigned i = 0; i < material.textures.size(); i++) {
         if (material.textures[i] != WE_REFLECTION_PREFIX) continue;
@@ -5119,7 +5117,9 @@ auto UserPropertyValue(rstd::Option<rstd::ref<rstd::json::Map>> user_props, std:
     return rstd::Some(rstd::ref<Json>::from_raw_parts(rstd::addressof(payload)));
 }
 
-void ParseTextObj(ParseContext& context, wpscene::TextObject& obj) {
+using ResolvedFonts = std::unordered_map<std::string, text::FontCache::ResolvedBlob>;
+
+void ParseTextObj(ParseContext& context, wpscene::TextObject& obj, ResolvedFonts* fonts = nullptr) {
     if (! obj.visible) {
         context.scene->MarkLayerVisibilityElidable(
             WallpaperLayerId { .value = static_cast<i32>(obj.id) });
@@ -5225,7 +5225,9 @@ void ParseTextObj(ParseContext& context, wpscene::TextObject& obj) {
         }
     }
 
-    auto resolved = text::FontCache::ResolveFont(*context.vfs, font_name);
+    text::FontCache::ResolvedBlob local_font;
+    auto& resolved = fonts ? (*fonts)[font_name] : local_font;
+    if (!resolved.bytes) resolved = text::FontCache::ResolveFont(*context.vfs, font_name);
     if (! resolved.bytes) {
         rstd_error("text '{}': could not resolve font '{}'", obj.name, font_name);
         return;
@@ -6682,9 +6684,7 @@ public:
     std::optional<rstd::sync::Arc<SceneNode>> InstantiateAsset(SceneNode* owner,
                                                                 script::LayerAssetReference asset) {
         if (! CanAllocate(1, asset.path)) return std::nullopt;
-        WPShaderParser::InitGlslang();
         auto node = InstantiateRegisteredAsset(m_context, owner, asset);
-        WPShaderParser::FinalGlslang();
         if (! node) return std::nullopt;
         ++m_allocated;
         m_scene->MarkDynamicTopologyDirty();
@@ -6696,9 +6696,7 @@ public:
         auto key = DynamicImageConfigurationKey(config);
         if (! key) {
             if (! CanAllocate(1, "configuration")) return std::nullopt;
-            WPShaderParser::InitGlslang();
             auto node = InstantiateLayerConfiguration(m_context, owner, config);
-            WPShaderParser::FinalGlslang();
             if (! node) return std::nullopt;
             ++m_allocated;
             m_scene->MarkDynamicTopologyDirty();
@@ -6745,9 +6743,7 @@ private:
         }
         image.id     = m_context.next_dynamic_layer_id--;
         image.parent = 0;
-        WPShaderParser::InitGlslang();
         ParseImageObj(m_context, image);
-        WPShaderParser::FinalGlslang();
 
         auto parsed = m_context.node_id_map.find(image.id);
         if (parsed == m_context.node_id_map.end() || parsed->second.node.is_none()) return {};
@@ -6873,9 +6869,9 @@ private:
 
 void ProcessObjects(ParseContext& context, std::span<SceneObjectVar> scene_objs,
                     wavsen::audio::SoundManager* sm, ProcessOpts opts) {
-    WPShaderParser::InitGlslang();
     context.sound_manager = sm;
     IndexSystemMediaImageFallbacks(context, scene_objs);
+    ResolvedFonts fonts;
 
     for (SceneObjectVar& obj : scene_objs) {
         std::visit(visitor::overload {
@@ -6900,8 +6896,8 @@ void ProcessObjects(ParseContext& context, std::span<SceneObjectVar> scene_objs,
                        // the resolved layout. Scene-graph emission is still
                        // pending Stage B (custom shader + atlas texture
                        // through the existing imageParser path).
-                       [&context, opts](wpscene::TextObject& obj) {
-                           if (opts.kinds & ProcessOpts::Text) ParseTextObj(context, obj);
+                       [&context, &fonts, opts](wpscene::TextObject& obj) {
+                           if (opts.kinds & ProcessOpts::Text) ParseTextObj(context, obj, &fonts);
                        },
                        [&context, opts](wpscene::ModelObject& obj) {
                            if (opts.kinds & ProcessOpts::Model) ParseModelObj(context, obj);
@@ -6914,7 +6910,6 @@ void ProcessObjects(ParseContext& context, std::span<SceneObjectVar> scene_objs,
     }
 
     ResolveCreateLayerAssetRequests(context);
-    WPShaderParser::FinalGlslang();
 }
 
 std::shared_ptr<Scene> FinalizeScene(ParseContext& context) {

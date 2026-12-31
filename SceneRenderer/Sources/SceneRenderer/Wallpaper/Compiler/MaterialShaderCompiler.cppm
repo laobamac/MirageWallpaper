@@ -112,16 +112,14 @@ public:
 
     static std::string PreShaderHeader(const std::string& src, const Combos& combos, ShaderType);
 
-    static void InitGlslang();
-    static void FinalGlslang();
 
     static bool CompileToSpv(std::string_view         scene_id, std::span<WPShaderUnit>,
                              std::vector<ShaderCode>& spvs, fs::VFS&, WPShaderInfo*,
                              std::span<const WPShaderTexInfo>);
 
-    static void UpdateSceneShaderVariantDescFromCompiledUnits(SceneShaderVariantDesc&,
+    static bool UpdateSceneShaderVariantDescFromCompiledUnits(SceneShaderVariantDesc&,
                                                               std::span<const WPShaderUnit>,
-                                                              std::span<const ShaderCode>);
+                                                              SceneShader&);
 
     // Lightweight entry point: compile the vert+frag shader pair for one
     // material directly, without instantiating a Scene or running the

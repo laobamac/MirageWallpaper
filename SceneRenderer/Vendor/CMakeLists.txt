@@ -5,9 +5,9 @@ set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 # Locally vendored headers + libraries living under Vendor/.
 # Every dependency is built in-tree via add_subdirectory(); this project
 # never fetches from the network.
-#   headers : stb_image.h, vk_mem_alloc.h, effolkronium/, vog/
+#   headers : bcdec.h, stb_image.h, vk_mem_alloc.h, effolkronium/, vog/
 #   built   : rstd, wavsen, eigen, spirv_reflect,
-#             glslang, argparse, quickjs
+#             glslang, spirv_cross, argparse, quickjs
 # ------------------------------------------------------------------
 
 # Cache vars consumed by the nested add_subdirectory() calls below.
@@ -43,6 +43,17 @@ add_subdirectory(rstd)
 add_subdirectory(wavsen)
 add_subdirectory(spirv_reflect)
 add_subdirectory(glslang)
+
+# https://github.com/KhronosGroup/SPIRV-Cross/archive/6c09849fe88c48eaed08413aa022aaa136a3a057.tar.gz
+# SHA-256 b81b9956289950570953738e666a031ca32ff64e4fc925eba89f227c42109518
+add_library(spirv-cross-msl STATIC
+    spirv_cross/spirv_cross.cpp
+    spirv_cross/spirv_cross_parsed_ir.cpp
+    spirv_cross/spirv_parser.cpp
+    spirv_cross/spirv_cfg.cpp
+    spirv_cross/spirv_glsl.cpp
+    spirv_cross/spirv_msl.cpp)
+set_target_properties(spirv-cross-msl PROPERTIES CXX_STANDARD 17 CXX_SCAN_FOR_MODULES OFF POSITION_INDEPENDENT_CODE ON)
 add_subdirectory(argparse)
 add_subdirectory(quickjs)
 

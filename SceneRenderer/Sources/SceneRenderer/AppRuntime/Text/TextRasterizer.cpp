@@ -1,6 +1,11 @@
 module;
+#if SR_VULKAN
+#include "Gpu/Vulkan/BuiltinShaders.hpp"
+#endif
 
 #include <rstd/macro.hpp>
+#include <cstdlib>
+#include <new>
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -259,7 +264,7 @@ struct FontFace::Impl {
 
     std::uint32_t             atlas_w { kMinAtlasDim };
     std::uint32_t             atlas_h { kMinAtlasDim };
-    std::vector<std::uint8_t> atlas;
+    std::unique_ptr<std::uint8_t[], decltype(&std::free)> atlas { nullptr, &std::free };
 
     // Shelf packer state: pen advances along the current shelf, falls to a
     // new shelf when the next glyph won't fit horizontally.
@@ -274,11 +279,11 @@ struct FontFace::Impl {
     std::unordered_set<std::uint32_t>                              fallback_misses;
 
     // Pixel-coord rects pushed by Populate() — drained once per frame by
-    // the renderer to vkCmdCopyBufferToImage just the changed regions.
+    // the renderer to upload only the changed regions.
     std::vector<AtlasDirtyRect> dirty_rects;
 
     // Set by FontCache::GetFace; consumed by the renderer's per-frame
-    // atlas-commit hook to look the face's VkImage up by URL.
+    // atlas-commit hook to look the face's texture up by URL.
     std::string atlas_url;
     std::shared_ptr<std::size_t> layout_users { std::make_shared<std::size_t>(0) };
 
@@ -286,15 +291,13 @@ struct FontFace::Impl {
         if (face != nullptr) FT_Done_Face(face);
     }
 
-    Impl() {
-        atlas.assign(static_cast<std::size_t>(atlas_w) * atlas_h, 0);
-        SeedWhiteCell();
-    }
+    Impl() { ResetAtlas(kMinAtlasDim); }
 
     void ResetAtlas(std::uint32_t dim) {
         atlas_w = dim;
         atlas_h = dim;
-        atlas.assign(static_cast<std::size_t>(atlas_w) * atlas_h, 0);
+        atlas.reset(static_cast<std::uint8_t*>(std::calloc(atlas_w, atlas_h)));
+        if (!atlas) throw std::bad_alloc();
         dirty_rects.clear();
         glyphs.clear();
         pen_x   = 0;
@@ -316,6 +319,7 @@ struct FontFace::Impl {
     }
 
     bool ReserveSlot(std::uint32_t w, std::uint32_t h, std::uint32_t& out_x, std::uint32_t& out_y) {
+        if (w > atlas_w || h > atlas_h) return false;
         if (pen_x + w > atlas_w) {
             pen_y += shelf_h + 1;
             pen_x   = 0;
@@ -421,7 +425,11 @@ FontMetrics FontFace::Metrics() const {
 }
 
 std::span<const std::uint8_t> FontFace::AtlasPixels() const {
-    return std::span<const std::uint8_t>(m_impl->atlas);
+    return { m_impl->atlas.get(), static_cast<std::size_t>(m_impl->atlas_w) * m_impl->atlas_h };
+}
+
+std::uint32_t FontFace::AtlasUsedRows() const noexcept {
+    return std::min(m_impl->atlas_h, m_impl->pen_y + m_impl->shelf_h);
 }
 
 std::span<const AtlasDirtyRect> FontFace::DirtyRects() const noexcept {
@@ -537,7 +545,11 @@ FontFace* FontCache::GetFace(std::shared_ptr<std::vector<std::byte>> blob, std::
     if (! blob || blob->empty() || pixel_size == 0 || face_index < 0) return nullptr;
 
     auto      blob_span = std::span<const std::byte>(blob->data(), blob->size());
-    auto      blob_hash = HashBlob(blob_span);
+    const auto blob_hash = [&] {
+        for (const auto& [key, face] : m_impl->faces)
+            if (face->m_impl->blob == blob) return key.blob_hash;
+        return HashBlob(blob_span);
+    }();
     Impl::Key key { blob_hash, pixel_size, face_index };
     if (auto it = m_impl->faces.find(key); it != m_impl->faces.end()) {
         return it->second.get();
@@ -566,7 +578,8 @@ FontFace* FontCache::GetFace(std::shared_ptr<std::vector<std::byte>> blob, std::
     face->m_impl->blob              = std::move(blob);
     face->m_impl->pixel_size        = pixel_size;
     face->m_impl->raster_pixel_size = raster_pixel_size;
-    face->m_impl->ResetAtlas(AtlasDimForPixelSize(raster_pixel_size));
+    const auto dim = AtlasDimForPixelSize(raster_pixel_size);
+    if (dim != face->m_impl->atlas_w) face->m_impl->ResetAtlas(dim);
     face->m_impl->atlas_url = "_text_atlas_" + std::to_string(blob_hash) + "_" +
                               std::to_string(pixel_size) + "_" + std::to_string(face_index);
 
@@ -826,102 +839,24 @@ std::shared_ptr<sr::Image> BuildAtlasImage(const FontFace& face, const std::stri
 namespace
 {
 
-constexpr const char* kTextShaderHlsl = R"hlsl(
-[[vk::binding(0, 0)]] cbuffer ww_Uniforms {
-    column_major float4x4 g_ModelViewProjectionMatrix;
-    float g_Alpha;
-};
-
-struct VSInput {
-    float3 a_Position : a_Position;
-    float2 a_TexCoord : a_TexCoord;
-    float4 a_Color    : a_Color;
-};
-struct PSInput {
-    float4 sv_pos : SV_Position;
-    float2 v_uv   : TEXCOORD0;
-    float4 v_col  : COLOR0;
-};
-
-PSInput main_vs(VSInput i) {
-    PSInput o;
-    o.sv_pos = mul(g_ModelViewProjectionMatrix, float4(i.a_Position, 1.0));
-    o.v_uv   = i.a_TexCoord;
-    o.v_col  = i.a_Color;
-    return o;
-}
-
-[[vk::combinedImageSampler]][[vk::binding(1, 0)]]
-Texture2D<float4> g_Texture0;
-[[vk::combinedImageSampler]][[vk::binding(1, 0)]]
-SamplerState g_Texture0_sampler;
-
-float4 main_ps(PSInput i) : SV_Target {
-    float a = g_Texture0.Sample(g_Texture0_sampler, i.v_uv).r;
-    return float4(i.v_col.rgb, i.v_col.a * a * g_Alpha);
-}
-)hlsl";
-
-constexpr const char* kTextCopyBackgroundShaderHlsl = R"hlsl(
-[[vk::binding(0, 0)]] cbuffer ww_Uniforms {
-    column_major float4x4 g_ModelViewProjectionMatrix;
-    column_major float4x4 g_EffectModelViewProjectionMatrix;
-};
-
-struct VSInput {
-    float3 a_Position : a_Position;
-    float2 a_TexCoord : a_TexCoord;
-};
-struct PSInput {
-    float4 sv_pos : SV_Position;
-    float4 v_proj : TEXCOORD0;
-};
-
-PSInput main_vs(VSInput i) {
-    float4 pos = float4(i.a_Position, 1.0);
-    PSInput o;
-    o.sv_pos = mul(g_ModelViewProjectionMatrix, pos);
-    o.v_proj = mul(g_EffectModelViewProjectionMatrix, pos);
-    return o;
-}
-
-[[vk::combinedImageSampler]][[vk::binding(1, 0)]]
-Texture2D<float4> g_Texture0;
-[[vk::combinedImageSampler]][[vk::binding(1, 0)]]
-SamplerState g_Texture0_sampler;
-
-float4 main_ps(PSInput i) : SV_Target {
-    float2 uv = (i.v_proj.xy / i.v_proj.w) * 0.5 + 0.5;
-    return float4(g_Texture0.Sample(g_Texture0_sampler, uv).rgb, 0.0);
-}
-)hlsl";
-
-std::shared_ptr<sr::SceneShader> CompileInlineShader(std::string_view name,
-                                                      std::string_view source) {
-    using namespace sr::vulkan;
-    std::string src(source);
-
-    std::array<ShaderCompUnit, 2> units {
-        ShaderCompUnit { sr::ShaderType::VERTEX, src, "main_vs", SourceLang::Hlsl },
-        ShaderCompUnit { sr::ShaderType::FRAGMENT, src, "main_ps", SourceLang::Hlsl },
-    };
-    ShaderCompOpt opt {};
-    opt.target   = VulkanTarget::Vulkan_1_1;
-    opt.optimize = false;
-
-    std::vector<Uni_ShaderSpv> spvs;
-    if (! CompileAndLinkShaderUnits(units, opt, spvs)) {
-        rstd_error("{} shader compile failed", name);
-        return nullptr;
-    }
-
-    auto shader  = std::make_shared<sr::SceneShader>();
-    shader->id   = 0;
+std::shared_ptr<sr::SceneShader> TextShader(std::string_view name, sr::shader::Builtin kind) {
+    auto shader = std::make_shared<sr::SceneShader>();
+    shader->id = 0x54580000 + static_cast<unsigned>(kind);
     shader->name = std::string(name);
-    shader->codes.reserve(spvs.size());
-    for (auto& spv : spvs) {
-        shader->codes.emplace_back(std::move(spv->spirv));
-    }
+#if SR_VULKAN
+    using namespace sr::shader;
+    const auto* source = kind == Builtin::Text ? mirage::vulkan::kTextShaderHlsl :
+                                               mirage::vulkan::kTextCopyBackgroundShaderHlsl;
+    const std::array units {
+        ShaderCompUnit { sr::ShaderType::VERTEX, source, "main_vs", SourceLang::Hlsl },
+        ShaderCompUnit { sr::ShaderType::FRAGMENT, source, "main_ps", SourceLang::Hlsl }
+    };
+    std::vector<Uni_ShaderSpv> spvs;
+    if (!CompileAndLinkShaderUnits(units, {}, spvs)) return nullptr;
+    for (auto& spv : spvs) shader->codes.emplace_back(std::move(spv->spirv));
+#else
+    shader->program = sr::shader::BuiltinProgram(kind);
+#endif
     return shader;
 }
 
@@ -931,7 +866,7 @@ std::shared_ptr<sr::SceneShader> GetTextSceneShader() {
     static std::once_flag                    once;
     static std::shared_ptr<sr::SceneShader> shader;
     std::call_once(once, [] {
-        shader = CompileInlineShader("text", kTextShaderHlsl);
+        shader = TextShader("text", sr::shader::Builtin::Text);
     });
     return shader;
 }
@@ -940,7 +875,7 @@ std::shared_ptr<sr::SceneShader> GetTextCopyBackgroundSceneShader() {
     static std::once_flag                    once;
     static std::shared_ptr<sr::SceneShader> shader;
     std::call_once(once, [] {
-        shader = CompileInlineShader("text_copybackground", kTextCopyBackgroundShaderHlsl);
+        shader = TextShader("text_copybackground", sr::shader::Builtin::TextBackground);
     });
     return shader;
 }

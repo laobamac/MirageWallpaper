@@ -1,7 +1,5 @@
 module;
 
-#include <GLFW/glfw3.h>
-
 #include <mach-o/dyld.h>
 #include <vector>
 

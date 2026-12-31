@@ -1,7 +1,9 @@
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cstdint>
 #include <memory>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -17,8 +19,10 @@ extern "C" void* MirageSceneSaverHostCreate(void* ns_view, std::uint32_t drawabl
 extern "C" void* MirageSceneDesktopHostCreate(void* ca_layer, std::uint32_t drawable_width,
                                                 std::uint32_t drawable_height);
 extern "C" void MirageSceneSaverHostDestroy(void* host);
-extern "C" void MirageSceneSaverHostPresent(void* host, void* texture, std::uint32_t width,
-                                               std::uint32_t height);
+std::shared_ptr<void> MirageSceneSaverHostLayer(void* handle);
+uint64_t MirageSceneSaverDevice(void* handle);
+void MirageSceneSaverOnMain(std::function<void()>);
+void MirageSceneSaverOnResize(void*, std::function<void()>);
 
 namespace {
 
@@ -31,10 +35,12 @@ struct SaverEngine {
 };
 
 struct FrameNotification {
-    std::mutex mutex;
+    std::recursive_mutex mutex;
     FirstFrameCallback callback { nullptr };
     void* userdata { nullptr };
-    bool presented { false };
+    std::atomic<uint64_t> generation { 1 };
+    std::atomic<bool> completed { false };
+    std::atomic<bool> presented { false };
     bool active { true };
 };
 
@@ -42,7 +48,7 @@ struct SaverInstance {
     SaverEngine* engine { nullptr };
     void* host { nullptr };
     bool paused { false };
-    bool frame_scheduled { false };
+    std::shared_ptr<void> layer { MirageSceneSaverHostLayer(host) };
     std::shared_ptr<FrameNotification> frame { std::make_shared<FrameNotification>() };
 };
 
@@ -61,27 +67,28 @@ void UpdatePlayback(SaverEngine* engine) {
     else engine->wallpaper.play();
 }
 
-void Present(void* texture, std::uint32_t width, std::uint32_t height, void* userdata) {
-    auto* engine = static_cast<SaverEngine*>(userdata);
-    std::vector<std::shared_ptr<FrameNotification>> notifications;
-    {
-        std::scoped_lock lock(g_engine_mutex);
-        if (engine == nullptr) return;
-        for (auto* instance : g_instances) {
-            if (instance->engine == engine && !instance->paused) {
-                MirageSceneSaverHostPresent(instance->host, texture, width, height);
-                if (!instance->frame_scheduled) {
-                    instance->frame_scheduled = true;
-                    notifications.push_back(instance->frame);
-                }
-            }
+void CollectOutputs(SaverEngine* engine, std::vector<sr::RenderOutput>& out) {
+    std::scoped_lock lock(g_engine_mutex);
+    for (auto* instance : g_instances) {
+        if (instance->engine != engine || instance->paused) continue;
+        auto frame = instance->frame;
+        auto generation = frame->generation.load();
+        sr::RenderOutput output { .layer = instance->layer };
+        if (!frame->completed.load()) {
+            output.prepared = [frame, generation] {
+                MirageSceneSaverOnMain([frame, generation] {
+                    std::scoped_lock lock(frame->mutex);
+                    if (!frame->active || frame->generation != generation || frame->completed.exchange(true)) return;
+                    if (frame->callback) frame->callback(frame->userdata);
+                });
+            };
         }
-    }
-    for (const auto& frame : notifications) {
-        std::scoped_lock lock(frame->mutex);
-        if (!frame->active || frame->presented) continue;
-        frame->presented = true;
-        if (frame->callback) frame->callback(frame->userdata);
+        if (!frame->presented.load()) {
+            output.presented = [frame, generation] {
+                if (frame->generation == generation) frame->presented.store(true);
+            };
+        }
+        out.push_back(std::move(output));
     }
 }
 
@@ -116,8 +123,8 @@ void* CreateInstance(void* host, const char* assets_dir, const char* scene_pkg,
     if (host == nullptr || assets_dir == nullptr || scene_pkg == nullptr || width == 0 || height == 0) return nullptr;
     std::scoped_lock creation_lock(g_creation_mutex);
     position = position.Normalized();
-    width = std::clamp<std::uint32_t>(width, 500u, 8192u);
-    height = std::clamp<std::uint32_t>(height, 500u, 8192u);
+    width = std::clamp<std::uint32_t>(width, 1u, 8192u);
+    height = std::clamp<std::uint32_t>(height, 1u, 8192u);
     static rstd::log::EnvLogger logger;
     static std::once_flag logger_once;
     std::call_once(logger_once, [] {
@@ -125,13 +132,20 @@ void* CreateInstance(void* host, const char* assets_dir, const char* scene_pkg,
         rstd::log::set_max_level(logger.filter());
     });
     const std::string configuration_key =
-        std::string(assets_dir) + "\n" + scene_pkg + "\n" +
+        std::to_string(MirageSceneSaverDevice(host)) + "\n" + std::string(assets_dir) + "\n" + scene_pkg + "\n" +
         (properties_json == nullptr ? "" : properties_json) + "\n" + std::to_string(fps) + "\n" +
         std::to_string(width) + "x" + std::to_string(height) + "\n" +
         std::to_string(static_cast<int>(fill_mode)) + "\n" +
         std::to_string(std::bit_cast<std::uint64_t>(position.x)) + "\n" +
         std::to_string(std::bit_cast<std::uint64_t>(position.y)) + "\n" +
         (runtime_json == nullptr ? "" : runtime_json);
+    MirageSceneSaverOnResize(host, [host] {
+        std::scoped_lock lock(g_engine_mutex);
+        for (auto* instance : g_instances) {
+            if (instance->host == host && !instance->paused)
+                instance->engine->wallpaper.requestFrame();
+        }
+    });
     std::unique_lock lock(g_engine_mutex);
     auto existing = std::find_if(g_engines.begin(), g_engines.end(), [&](auto* candidate) {
         return candidate->configuration_key == configuration_key;
@@ -139,6 +153,7 @@ void* CreateInstance(void* host, const char* assets_dir, const char* scene_pkg,
     if (existing != g_engines.end()) {
         auto* instance = new SaverInstance { *existing, host, paused };
         g_instances.push_back(instance);
+        if (!paused && !(*existing)->paused) (*existing)->wallpaper.requestFrame();
         UpdatePlayback(*existing);
         owned_host.release();
         return instance;
@@ -179,17 +194,18 @@ void* CreateInstance(void* host, const char* assets_dir, const char* scene_pkg,
     if (!engine->wallpaper.init()) return nullptr;
     engine->wallpaper.pause();
     sr::RenderInitInfo info;
-    info.offscreen = true;
+    info.scene_key = std::hash<std::string> {}(config.source_pkg_path);
+    info.cache_dir = config.cache_dir;
+    info.allow_on_demand = true;
     info.width = width;
     info.height = height;
     info.msaa_samples = 1;
-    info.metal_frame_callback = [engine = engine.get()](void* texture, void*, std::uint32_t frame_width,
-                                                        std::uint32_t frame_height) {
-        Present(texture, frame_width, frame_height, engine);
+    info.outputs = [engine = engine.get()](std::vector<sr::RenderOutput>& outputs) {
+        CollectOutputs(engine, outputs);
     };
     engine->wallpaper.configure(std::move(config));
-    engine->wallpaper.initVulkan(std::move(info));
-    if (!engine->wallpaper.waitVulkanInited(30000)) return nullptr;
+    engine->wallpaper.initRenderer(std::move(info));
+    if (!engine->wallpaper.waitRendererReady(30000)) return nullptr;
     lock.lock();
     auto* created = engine.release();
     g_engines.push_back(created);
@@ -266,7 +282,10 @@ extern "C" MIRAGE_EXPORT void MirageSceneSaverSetPaused(void* handle, int paused
     std::scoped_lock lock(g_engine_mutex);
     if (std::find(g_instances.begin(), g_instances.end(), instance) == g_instances.end()) return;
     auto* engine = instance->engine;
+    if (instance->paused == (paused != 0)) return;
+    ++instance->frame->generation;
     instance->paused = paused != 0;
+    if (!instance->paused && !engine->paused) engine->wallpaper.requestFrame();
     UpdatePlayback(engine);
 }
 
@@ -288,7 +307,7 @@ extern "C" MIRAGE_EXPORT void MirageSceneDesktopSetFirstFrameCallback(void* hand
     if (!frame->active) return;
     frame->callback = callback;
     frame->userdata = userdata;
-    if (callback != nullptr && frame->presented) callback(userdata);
+    if (callback != nullptr && frame->completed.load()) callback(userdata);
 }
 
 extern "C" MIRAGE_EXPORT void MirageSceneSaverDestroy(void* handle) {
@@ -299,6 +318,7 @@ extern "C" MIRAGE_EXPORT void MirageSceneSaverDestroy(void* handle) {
     void* host = instance->host;
     auto* engine = instance->engine;
     auto frame = instance->frame;
+    ++frame->generation;
     std::erase(g_instances, instance);
     delete instance;
     const bool last = engine != nullptr && std::none_of(g_instances.begin(), g_instances.end(), [engine](auto* item) {

@@ -1,6 +1,5 @@
 module;
 #include <cmath>
-#include <vulkan/vulkan.h>
 
 export module sr.scene_wallpaper;
 import sr.core;
@@ -8,8 +7,7 @@ import sr.json;
 import rstd.cppstd;
 
 export import sr.scene;
-export import sr.vulkan_render;
-export import sr.vulkan;
+export import sr.render;
 export import sr.types;
 export import sr.pkg.parse;
 
@@ -20,7 +18,7 @@ using FirstFrameCallback = std::function<void()>;
 using UserPropertyDiagnosticCallback =
     std::function<void(std::vector<SceneUserPropertyDiagnostic>)>;
 using RenderPassDiagnosticCallback =
-    std::function<void(std::vector<vulkan::PreparedPassDiagnostic>)>;
+    std::function<void(std::vector<render::PreparedPassDiagnostic>)>;
 
 // Fired once per loaded scene with the parsed `general.clearcolor` so the
 // host can keep letterbox bars aligned with the scene's intended background.
@@ -87,18 +85,19 @@ public:
     bool init();
     bool inited() const;
 
-    void initVulkan(RenderInitInfo);
+    void initRenderer(RenderInitInfo);
 
     void play();
     void play(uint32_t fade_ms);
     void pause();
     void pause(std::function<void()> on_paused);
     void pause(uint32_t fade_ms);
-    void requestFrame();
+    void requestFrame(FramePixels readback = {});
     void renderOfflineFrame(double time, double step, uint32_t audio_frames,
-                            std::function<void(int, std::vector<float>)> callback);
+                            std::function<void(int, std::vector<float>)> callback,
+                            std::shared_ptr<void> target = {});
     void mouseInput(double x, double y);
-    // button: 0=left, 1=right, 2=middle (GLFW numbering). down=true on
+    // button: 0=left, 1=right, 2=middle. down=true on
     // press, false on release.
     void mouseButton(int button, bool down);
     void mouseEnter(bool in_window);
@@ -125,28 +124,16 @@ public:
 
     // Install (or clear, with `nullptr`) a callback invoked on the
     // main thread after each scene is parsed, carrying the scene's
-    // `general.clearcolor`. Set once before initVulkan.
+    // `general.clearcolor`. Set once before initRenderer.
     void setOnClearColor(ClearColorCallback);
     void setOnAudioDemand(AudioDemandCallback);
     void setOnPositionAvailability(PositionAvailabilityCallback);
     void setOnUserShortcut(UserShortcutCallback);
 
-    ExSwapchain* exSwapchain() const;
-
-    bool waitVulkanInited(uint32_t timeout_ms);
-
-    // Returns true once the render controller has received and stored a scene
-    // (i.e. loadScene → RenderSetScene round-trip is complete).
+    void resizeOutput(uint32_t width, uint32_t height);
+    bool waitRendererReady(uint32_t timeout_ms);
+    bool waitSceneReady(uint32_t timeout_ms);
     bool sceneReady() const;
-
-    VkInstance       vkInstance() const;
-    VkPhysicalDevice vkPhysicalDevice() const;
-    VkDevice         vkDevice() const;
-    VkQueue          vkGraphicsQueue() const;
-    uint32_t         vkGraphicsQueueFamily() const;
-
-    void deviceUuid(uint8_t out[16]) const;
-    void driverUuid(uint8_t out[16]) const;
 
 private:
     bool m_inited { false };
@@ -154,7 +141,6 @@ private:
 private:
     friend class SceneRuntimeController;
 
-    bool                                    m_offscreen { false };
     std::unique_ptr<SceneRuntimeController> m_runtime;
 };
 

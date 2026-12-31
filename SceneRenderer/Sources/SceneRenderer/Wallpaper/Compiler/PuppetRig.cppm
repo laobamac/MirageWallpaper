@@ -49,6 +49,8 @@ public:
         // prepared
         Eigen::Affine3f world_bind { Eigen::Affine3f::Identity() };
         Eigen::Affine3f inv_bind { Eigen::Affine3f::Identity() };
+        Eigen::Quaterniond bind_rotation { Eigen::Quaterniond::Identity() };
+        Eigen::Vector3f    bind_scale { Eigen::Vector3f::Ones() };
 
         // Mean position of vertices weighted to this bone, expressed as an
         // offset from local_bind.translation(). Used to bake frame.scale into
@@ -105,6 +107,7 @@ public:
         uint32_t               bone_index { 0 };
         int32_t                unk { 0 }; // hexpat BoneTrack.unk
         std::vector<BoneFrame> frames;
+        bool                   authored {};
     };
 
     // mdla>=3 per-anim translation/root-motion payload. trans_flag==1 uses

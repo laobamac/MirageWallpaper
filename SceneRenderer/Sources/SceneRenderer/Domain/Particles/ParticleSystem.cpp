@@ -101,17 +101,21 @@ void ParticleSubSystem::RebindOrKillChildParticles(ParticleInstance& parent, isi
     }
 }
 
-void ParticleSubSystem::CompactInstance(ParticleInstance& instance) {
+void ParticleSubSystem::IntegrateAndCompact(ParticleInstance& instance, double simulation_time) {
     auto& particles = instance.ParticlesVec();
     auto& trails    = instance.TrailsVec();
     usize write     = 0;
 
     for (usize read = 0; read < particles.size(); ++read) {
-        if (! ParticleModify::LifetimeOk(particles[read])) {
+        auto& p = particles[read];
+        ParticleModify::MarkOld(p);
+        if (! ParticleModify::LifetimeOk(p)) {
             RebindOrKillChildParticles(instance, static_cast<isize>(read), -1);
-            ReleaseParticleSlotId(particles[read]);
+            ReleaseParticleSlotId(p);
             continue;
         }
+        ParticleModify::MoveByTime(p, simulation_time);
+        ParticleModify::RotateByTime(p, simulation_time);
 
         if (write != read) {
             particles[write] = std::move(particles[read]);
@@ -470,18 +474,13 @@ void ParticleSubSystem::SimulateInstance(
         .time_pass              = simulation_time,
     };
     for (auto& operation : m_operators) operation(info);
-    for (auto& p : info.particles) {
-        ParticleModify::MarkOld(p);
-        if (! ParticleModify::LifetimeOk(p)) continue;
-        ParticleModify::MoveByTime(p, simulation_time);
-        ParticleModify::RotateByTime(p, simulation_time);
-    }
+    IntegrateAndCompact(inst, simulation_time);
 
     if (m_trail_length > 0) {
         auto& trails = inst.TrailsVec();
-        for (usize index = 0; index < info.particles.size(); ++index) {
-            auto& p = info.particles[index];
-            if (! ParticleModify::LifetimeOk(p)) continue;
+        const auto particles = inst.Particles();
+        for (usize index = 0; index < particles.size(); ++index) {
+            const auto& p = particles[index];
             auto& trail = trails[index];
             const Eigen::Vector3f current = p.position;
             if (! trail.has_previous_position) {
@@ -506,7 +505,6 @@ void ParticleSubSystem::SimulateInstance(
         }
     }
 
-    CompactInstance(inst);
     inst.SetNoLiveParticle(inst.Particles().empty());
 }
 
@@ -522,7 +520,6 @@ void ParticleSubSystem::Advance(double frame_time, bool update_mesh) {
     if (m_owner_node != nullptr) {
         m_owner_node->UpdateTrans();
         world_from_spawn_space = m_owner_node->ModelTrans();
-        local_from_world       = world_from_spawn_space.inverse();
         if (! m_world_space) {
             world_from_local_dir = world_from_spawn_space.block<3, 3>(0, 0);
             if (std::abs(world_from_local_dir.determinant()) > 1e-9)
@@ -537,6 +534,11 @@ void ParticleSubSystem::Advance(double frame_time, bool update_mesh) {
         cp.rotation         = Eigen::Matrix3d::Identity();
     }
     if (m_controlpoint_override_op) m_controlpoint_override_op(m_controlpoints);
+    if (m_owner_node && (m_uses_mouse_controlpoint ||
+        std::any_of(m_controlpoints.begin(), m_controlpoints.end(), [](const auto& cp) {
+            return cp.worldspace && cp.runtime_position.has_value();
+        })))
+        local_from_world = world_from_spawn_space.inverse();
     for (auto& cp : m_controlpoints) {
         if (cp.runtime_position.has_value()) {
             if (cp.worldspace) {
@@ -550,6 +552,10 @@ void ParticleSubSystem::Advance(double frame_time, bool update_mesh) {
             }
         }
         const auto& angles = cp.runtime_angles;
+        if (angles == Eigen::Vector3d::Zero()) {
+            cp.rotation.setIdentity();
+            continue;
+        }
         cp.rotation = (Eigen::AngleAxisd(angles.z(), Eigen::Vector3d::UnitZ()) *
                        Eigen::AngleAxisd(angles.y(), Eigen::Vector3d::UnitY()) *
                        Eigen::AngleAxisd(angles.x(), Eigen::Vector3d::UnitX()))

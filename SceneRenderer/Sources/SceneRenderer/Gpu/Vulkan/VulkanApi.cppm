@@ -1,6 +1,7 @@
 module;
 
 #include <unistd.h>
+#include "Gpu/Metal/MetalDevice.hpp"
 
 // Vk types/enumerators/PFN typedefs flow in via `import vulkan;` (purview
 // below). vk_mem_alloc.h still needs the raw vulkan.h declarations, so we
@@ -27,7 +28,7 @@ export import vulkan;
 // Re-export the host-only shader compile API. This keeps the render
 // pipeline on a single Vulkan import surface while shader compilation
 // remains a separate target.
-export import sr.shader_compile;
+export import sr.vulkan_shader;
 
 // =================================================================
 // Layer 1: vvk:: low-level Vulkan C++ wrapper
@@ -199,7 +200,7 @@ public:
 
     static bool Create(Instance&, std::span<const Extension>, std::span<const InstanceLayer>,
                        std::uint32_t api_version = SCENERENDERER_VULKAN_VERSION);
-    bool ChoosePhysicalDevice(const CheckGpuOp& checkgpu, std::span<const std::uint8_t> uuid = {});
+    bool ChoosePhysicalDevice(const CheckGpuOp&, uint64_t registry_id);
 
     const vvk::Instance&         inst() const;
     const vvk::PhysicalDevice&   gpu() const;
@@ -213,7 +214,6 @@ public:
     bool supportLayer(std::string_view) const;
 
 private:
-    utils::DynamicLibrary m_vklib;
     vvk::InstanceDispatch m_dld;
     vvk::Instance         m_vinst;
 
@@ -283,6 +283,8 @@ inline ImageParameters ToImageParameters(const VmaImageParameters& o) noexcept {
     out.generation   = o.generation;
     return out;
 }
+
+void* ExportMetalTexture(const Device&, const ImageParameters&);
 
 struct ImageSlots : NoCopy {
     std::vector<VmaImageParameters> slots;
@@ -370,10 +372,6 @@ struct TextureKey {
 
 class TextureCache : NoCopy, NoMove {
 public:
-    struct VideoDecodeOptions {
-        std::string hwdec { "auto" };
-    };
-
     TextureCache(const Device&);
     ~TextureCache();
 
@@ -386,7 +384,7 @@ public:
     // pass. This is intentionally checked before decoding the .tex payload.
     std::optional<ImageSlotsRef> FindImported(std::string_view key) const;
 
-    void SetVideoDecodeOptions(VideoDecodeOptions);
+    void SetVideoOutput(mirage::metal::Device&, bool hardware, bool manual);
 
     // Render-graph compilation brackets the imported textures it actually
     // samples. Hidden scene video layers remain cached but are not decoded.
@@ -412,11 +410,9 @@ public:
     void RecordPendingUploads(vvk::CommandBuffer& cmd);
     void ReleaseRecordedUploads();
 
-    /* Per-frame hook: advance every registered video-tex by `dt_seconds`,
-     * pull as many decoded frames as needed to catch up to wall PTS,
-     * convert NV12→RGBA on the CPU, and upload to the slot's stable
-     * VkImage. No-op if no video textures are registered. */
-    void PumpVideoTextures(double dt_seconds);
+    bool PumpVideoTextures(double dt_seconds);
+    bool HasVideoInitializations() const;
+    void RecordVideoInitializations(vvk::CommandBuffer&);
 
     /* vkCmdCopyBufferToImage a sub-rect of `atlas` into the VkImage stored
      * under `key`. Returns false if `key` has no entry yet (the VkImage
@@ -438,13 +434,9 @@ private:
     ImageSlotsRef       CreateVideoTex(Image&, std::shared_ptr<VideoPlaybackState>);
     const Device&                m_device;
     Map<std::string, ImageSlots> m_tex_map;
-    VideoDecodeOptions           m_video_decode_options;
     uint64_t                     m_next_image_generation { 1 };
     uint64_t                     m_video_activity_epoch { 0 };
 
-    /* Opaque pImpl for the active video-tex set. Defined inside
-     * TextureCache.cpp to keep wavsen.video out of the public
-     * sr.vulkan module interface. */
     struct VideoRegistry;
     std::unique_ptr<VideoRegistry> m_video_registry;
 
@@ -492,7 +484,8 @@ public:
     Device();
     ~Device();
 
-    static bool Create(Instance&, std::span<const Extension> exts, VkExtent2D extent, Device&);
+    static bool Create(Instance&, std::span<const Extension>, VkExtent2D, Device&,
+                       const std::string& cache_dir, size_t scene_key);
     static bool CheckGPU(vvk::PhysicalDevice gpu, std::span<const Extension> exts,
                          VkSurfaceKHR surface);
 
@@ -537,7 +530,7 @@ public:
 
 private:
     std::vector<VkDeviceQueueCreateInfo> ChooseDeviceQueue(VkSurfaceKHR = {});
-    bool                                  initPipelineCache();
+    bool                                  initPipelineCache(const std::string& cache_dir, size_t scene_key);
     void                                  savePipelineCache();
     void                                  destroyPipelineCache();
 

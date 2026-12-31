@@ -3,13 +3,12 @@ module;
 #include <rstd/macro.hpp>
 #include "FrameGraph/Pass.hpp"
 
-module sr.vulkan_render;
+module sr.render;
 import sr.spec_texs;
 import sr.core;
 import rstd.log;
 import rstd.cppstd;
 import eigen;
-import sr.vulkan;
 import sr.scene;
 
 import sr.rgraph;
@@ -18,7 +17,7 @@ using namespace sr;
 namespace sr::rg
 {
 
-void doCopy(RenderGraphBuilder& builder, vulkan::CopyPass::Desc& desc, TextureNodeRef in,
+void doCopy(RenderGraphBuilder& builder, render::CopyPass::Desc& desc, TextureNodeRef in,
             TextureNodeRef out) {
     builder.read(in);
     builder.write(out);
@@ -33,7 +32,7 @@ void doCopy(RenderGraphBuilder& builder, vulkan::CopyPass::Desc& desc, TextureNo
 } // namespace sr::rg
 
 static void CheckAndSetSprite(const RenderSceneSnapshot&      render_scene,
-                              vulkan::CustomShaderPass::Desc& desc,
+                              render::CustomShaderPass::Desc& desc,
                               std::span<const std::string>    texs) {
     for (usize i = 0; i < texs.size(); i++) {
         auto& tex = texs[i];
@@ -71,7 +70,7 @@ static rg::TextureDesc MakeTextureDesc(std::string_view key) {
 
 struct GraphTextureOutput {
     rg::TextureNodeRef            ref;
-    vulkan::TextureBindingRequest binding;
+    render::TextureBindingRequest binding;
     rg::TextureDesc               desc;
 };
 
@@ -109,19 +108,19 @@ struct ExtraInfo {
     SceneCamera* group_camera { nullptr };
 };
 
-static std::optional<vulkan::TextureRequest> BuildGraphTextureRequest(ExtraInfo&       extra,
+static std::optional<render::TextureRequest> BuildGraphTextureRequest(ExtraInfo&       extra,
                                                                       std::string_view key) {
     if (key.empty()) return std::nullopt;
     if (! IsSpecTex(key)) {
         std::optional<RenderTextureDescId> texture;
         if (extra.render_scene != nullptr) texture = extra.render_scene->textureDescId(key);
-        return vulkan::MakeImportedTextureRequest(key, texture);
+        return render::MakeImportedTextureRequest(key, texture);
     }
 
     if (extra.render_scene != nullptr) {
         if (auto desc_id = extra.render_scene->renderTargetDescId(key)) {
             if (auto* desc = extra.render_scene->renderTargetDesc(*desc_id)) {
-                return vulkan::MakeRenderTargetTextureRequest(key, desc->desc);
+                return render::MakeRenderTargetTextureRequest(key, desc->desc);
             }
         }
     }
@@ -129,14 +128,14 @@ static std::optional<vulkan::TextureRequest> BuildGraphTextureRequest(ExtraInfo&
     if (extra.scene != nullptr) {
         auto it = extra.scene->renderTargets.find(std::string(key));
         if (it != extra.scene->renderTargets.end()) {
-            return vulkan::MakeRenderTargetTextureRequest(key, it->second);
+            return render::MakeRenderTargetTextureRequest(key, it->second);
         }
     }
 
     return std::nullopt;
 }
 
-static void FillCopyTextureRequests(ExtraInfo& extra, vulkan::CopyPass::Desc& desc) {
+static void FillCopyTextureRequests(ExtraInfo& extra, render::CopyPass::Desc& desc) {
     desc.src_request = BuildGraphTextureRequest(extra, desc.src);
     desc.dst_request = BuildGraphTextureRequest(extra, desc.dst);
 }
@@ -148,7 +147,7 @@ static GraphTextureOutput CaptureTextureOutput(ExtraInfo& extra, rg::TextureNode
     return GraphTextureOutput {
         .ref = ref,
         .binding =
-            vulkan::TextureBindingRequest {
+            render::TextureBindingRequest {
                 .name    = state->desc.key,
                 .request = BuildGraphTextureRequest(extra, state->desc.key),
             },
@@ -157,11 +156,11 @@ static GraphTextureOutput CaptureTextureOutput(ExtraInfo& extra, rg::TextureNode
 }
 
 static void AddCopyPass(ExtraInfo& extra, rg::TextureDesc in, rg::TextureDesc out) {
-    extra.rgraph->addPass<vulkan::CopyPass>(
+    extra.rgraph->addPass<render::CopyPass>(
         "copy",
         rg::PassNode::Type::Copy,
         [in = std::move(in), out = std::move(out), &extra](rg::RenderGraphBuilder& builder,
-                                                           vulkan::CopyPass::Desc& desc) {
+                                                           render::CopyPass::Desc& desc) {
             auto in_node  = builder.createTexture(in);
             auto out_node = builder.createTexture(out, true);
             rg::doCopy(builder, desc, in_node, out_node);
@@ -172,11 +171,11 @@ static void AddCopyPass(ExtraInfo& extra, rg::TextureDesc in, rg::TextureDesc ou
 static rg::TextureNodeRef AddCopyPass(ExtraInfo& extra, rg::TextureNodeRef in,
                                       std::optional<rg::TextureDesc> out_desc = std::nullopt) {
     rg::TextureNodeRef copy {};
-    extra.rgraph->addPass<vulkan::CopyPass>(
+    extra.rgraph->addPass<render::CopyPass>(
         "copy",
         rg::PassNode::Type::Copy,
         [&copy, in, out_desc = std::move(out_desc), &extra](rg::RenderGraphBuilder& builder,
-                                                            vulkan::CopyPass::Desc& pdesc) {
+                                                            render::CopyPass::Desc& pdesc) {
             auto state = builder.textureState(in);
             rstd_assert(state.has_value());
             if (! state.has_value()) return;
@@ -211,7 +210,7 @@ void GraphLinkFinalizer::apply(ExtraInfo& extra) {
             rstd_error("link tex {} pass not found", consumer.source_layer.value);
             continue;
         }
-        auto& pass = static_cast<vulkan::VulkanPass&>(*rgpass);
+        auto& pass = static_cast<render::RenderPass&>(*rgpass);
 
         GraphTextureOutput input = output_it->second;
         auto link_key = GenLinkTex(static_cast<std::ptrdiff_t>(consumer.source_layer.value));
@@ -337,12 +336,12 @@ static void ToGraphPass(SceneNode* node, std::string_view output, i32 imgId, Ext
         std::string_view pass_output =
             submesh.output_override.empty() ? output : std::string_view(submesh.output_override);
 
-        rgraph.addPass<vulkan::CustomShaderPass>(
+        rgraph.addPass<render::CustomShaderPass>(
             passName,
             rg::PassNode::Type::CustomShader,
             [material, node, smi, pass_output, preserve_output = submesh.preserve_output,
              render_view, alpha_mode, clear_only, &output, &imgId, &rgraph, &scene, &extra](
-                rg::RenderGraphBuilder& builder, vulkan::CustomShaderPass::Desc& pdesc) {
+                rg::RenderGraphBuilder& builder, render::CustomShaderPass::Desc& pdesc) {
                 const auto& pass    = builder.workPassNode();
                 pdesc.node          = node;
                 pdesc.clear_only    = clear_only;
@@ -406,7 +405,7 @@ static void ToGraphPass(SceneNode* node, std::string_view output, i32 imgId, Ext
                         continue;
                     }
                     auto sampled_key = sampled_state->desc.key;
-                    pdesc.texture_bindings.emplace_back(vulkan::TextureBindingRequest {
+                    pdesc.texture_bindings.emplace_back(render::TextureBindingRequest {
                         .name    = sampled_key,
                         .request = BuildGraphTextureRequest(extra, sampled_key),
                     });
@@ -420,11 +419,11 @@ static void ToGraphPass(SceneNode* node, std::string_view output, i32 imgId, Ext
                 const auto& output_rt          = scene.renderTargets.at(pass_output_s);
                 const bool  first_output_write = output_state->version == 0;
                 pdesc.output_request           = BuildGraphTextureRequest(extra, pass_output_s);
-                pdesc.samples                  = vulkan::TextureSampleCount(output_rt.sample_count);
-                if (pdesc.samples != VK_SAMPLE_COUNT_1_BIT) {
-                    auto twin_name = vulkan::MsaaTwinName(pass_output_s, pdesc.samples);
+                pdesc.samples                  = render::TextureSampleCount(output_rt.sample_count);
+                if (pdesc.samples != 1u) {
+                    auto twin_name = render::MsaaTwinName(pass_output_s, pdesc.samples);
                     pdesc.output_msaa_request =
-                        vulkan::MakeMsaaTextureRequest(twin_name, output_rt, pdesc.samples);
+                        render::MakeMsaaTextureRequest(twin_name, output_rt, pdesc.samples);
                 }
                 pdesc.transparent_clear = first_output_write && output_rt.clear_on_first_write;
                 pdesc.clear_output =
@@ -438,11 +437,11 @@ static void ToGraphPass(SceneNode* node, std::string_view output, i32 imgId, Ext
                     pdesc.preserve_output = false;
                 }
                 const bool uses_depth =
-                    output_rt.withDepth && vulkan::UsesDepthAttachment(*material);
+                    output_rt.withDepth && render::UsesDepthAttachment(*material);
                 pdesc.has_depth_attachment = uses_depth;
                 if (uses_depth) {
                     pdesc.depth_request =
-                        vulkan::MakeDepthTextureRequest(pass_output_s + "::depth", output_rt);
+                        render::MakeDepthTextureRequest(pass_output_s + "::depth", output_rt);
                 }
                 pdesc.clear_depth =
                     uses_depth && (pdesc.clear_output || output_rt.force_clear ||

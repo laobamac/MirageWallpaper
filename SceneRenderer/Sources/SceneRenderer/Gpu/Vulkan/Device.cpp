@@ -30,7 +30,8 @@ void EnumateDeviceExts(const vvk::PhysicalDevice& gpu, sr::Set<std::string>& set
 
 } // namespace
 
-bool Device::initPipelineCache() {
+bool Device::initPipelineCache(const std::string& directory, size_t scene_key) {
+    if (directory.empty()) return false;
     const auto props = m_gpu.GetProperties();
     std::ostringstream identity;
     identity << std::hex << std::setfill('0') << std::setw(8) << props.vendorID << '_'
@@ -38,12 +39,8 @@ bool Device::initPipelineCache() {
     for (std::uint8_t byte : props.pipelineCacheUUID) identity << std::setw(2) << (unsigned)byte;
 
     std::error_code ec;
-    const char* home = std::getenv("HOME");
-    auto cache_dir = home != nullptr && home[0] != '\0'
-                         ? std::filesystem::path(home) / "Library/Caches/SceneRenderer/vulkan"
-                         : std::filesystem::temp_directory_path() / "SceneRenderer/vulkan";
-    const char* diagnostic_cache = std::getenv("SCENERENDERER_DIAGNOSTIC_CACHE");
-    if (diagnostic_cache != nullptr && diagnostic_cache[0] != '\0') cache_dir = diagnostic_cache;
+    auto cache_dir = std::filesystem::path(directory) / "vulkan";
+    identity << '_' << scene_key;
     std::filesystem::create_directories(cache_dir, ec);
     if (ec) {
         rstd_warn("pipeline cache directory unavailable: {}", ec.message());
@@ -223,7 +220,7 @@ std::vector<VkDeviceQueueCreateInfo> Device::ChooseDeviceQueue(VkSurfaceKHR surf
 }
 
 bool Device::Create(Instance& inst, std::span<const Extension> exts, VkExtent2D extent,
-                    Device& device) {
+                    Device& device, const std::string& cache_dir, size_t scene_key) {
     device.dld                    = vvk::DeviceDispatch { inst.inst().Dispatch() };
     device.m_instance             = *inst.inst();
     device.m_instance_api_version = inst.api_version();
@@ -312,7 +309,7 @@ bool Device::Create(Instance& inst, std::span<const Extension> exts, VkExtent2D 
 
     device.m_graphics_queue.handle = device.m_device.GetQueue(device.m_graphics_queue.family_index);
     device.m_present_queue.handle  = device.m_device.GetQueue(device.m_present_queue.family_index);
-    (void)device.initPipelineCache();
+    (void)device.initPipelineCache(cache_dir, scene_key);
 
     if (rq_surface) {
         if (! Swapchain::Create(device, *inst.surface(), extent, device.m_swapchain)) {

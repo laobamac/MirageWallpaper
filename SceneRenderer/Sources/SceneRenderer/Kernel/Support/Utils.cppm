@@ -2,8 +2,7 @@ module;
 
 #include <rstd/macro.hpp>
 
-// Sha.hpp stays classic — utils::genSha1 is consumed by impl units that
-// need to spill blobs to /tmp for post-mortem inspection (Vulkan/Shader.cpp).
+
 #include "Utils/Sha.hpp"
 
 export module sr.utils;
@@ -132,7 +131,7 @@ inline std::filesystem::path GetCachePath(std::string_view name) {
 
 } // namespace sr
 
-// ---------- Migrated from former Utils/{Hash,DynamicLibrary,Identity} -------
+// ---------- Migrated from former Utils/{Hash,Identity} -------
 
 export namespace utils
 {
@@ -154,7 +153,6 @@ struct is_std_array<std::array<T, N>> {
     using type = std::array<T, N>;
 };
 
-// DynamicLibrary lives in sr.types now (re-exported above).
 
 } // namespace utils
 

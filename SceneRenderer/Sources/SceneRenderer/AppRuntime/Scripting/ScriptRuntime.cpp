@@ -733,6 +733,7 @@ struct FieldScript::Impl {
     // cursorEnter / cursorLeave between frames.
     bool cursor_inside { false };
     bool has_cursor_exports { false };
+    bool has_animation_event { false };
     // Buttons whose press landed on this node. While a button is captured the
     // node keeps receiving cursorMove / cursorUp even after the cursor leaves
     // its bbox, so a drag survives fast pointer motion and release-outside —
@@ -760,6 +761,7 @@ bool               FieldScript::alive() const noexcept { return m_impl->alive; }
 bool               FieldScript::HasUpdate() const noexcept {
     return m_impl->ctx != nullptr && JS_IsFunction(m_impl->ctx, m_impl->update_fn);
 }
+bool FieldScript::HasAnimationEvent() const noexcept { return m_impl->has_animation_event; }
 std::string_view   FieldScript::script_sha() const noexcept { return m_impl->sha; }
 std::span<const std::string> FieldScript::RegisteredAssets() const noexcept {
     return m_impl->registered_assets;
@@ -5278,6 +5280,9 @@ FieldScript* JsRuntime::MakeFieldScript(
         I->has_cursor_exports |= JS_HasProperty(ctx, ns, atom) > 0;
         JS_FreeAtom(ctx, atom);
     }
+    const JSAtom animation_event = JS_NewAtom(ctx, "animationEvent");
+    I->has_animation_event = JS_HasProperty(ctx, ns, animation_event) > 0;
+    JS_FreeAtom(ctx, animation_event);
     I->node          = node;
     I->wrapped_layer = wrapped; // takes ownership; freed in JsRuntime dtor
     I->clone_queue   = std::move(clones);

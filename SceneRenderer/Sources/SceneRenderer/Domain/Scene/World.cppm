@@ -12,6 +12,7 @@ import rstd;
 import sr.core;
 import rstd.cppstd;
 import sr.types;
+import sr.shader_compile;
 import sr.spec_texs;
 
 // SceneLight + SceneLightType live in this partition. Re-exported here so
@@ -50,6 +51,13 @@ public:
         return ShaderValue(std::span { mat.data(), (size_t)mat.size() });
     }
     static ShaderValue fromMatrix(const Eigen::Ref<const Eigen::MatrixXd>& mat) {
+        if (mat.size() <= 16) {
+            ShaderValue result;
+            result.m_size = static_cast<size_t>(mat.size());
+            Eigen::Map<Eigen::MatrixXf> out(result.m_value.data(), mat.rows(), mat.cols());
+            out = mat.cast<float>();
+            return result;
+        }
         const Eigen::Ref<const Eigen::MatrixXf>& matf = mat.cast<float>();
         return fromMatrix(matf);
     };
@@ -90,6 +98,7 @@ public:
     std::string name;
 
     std::vector<ShaderCode> codes;
+    std::shared_ptr<const shader::Program> program;
 
     std::vector<ShaderAttribute> attrs;
     ShaderValues                 default_uniforms;
@@ -110,6 +119,7 @@ inline std::size_t SceneShaderCodeHash(std::span<const ShaderCode> codes) {
 }
 
 inline std::size_t SceneShaderCodeHash(const SceneShader& shader) {
+    if (shader.program && shader.program->builtin != shader::Builtin::None) return shader.id;
     return SceneShaderCodeHash(shader.codes);
 }
 
@@ -232,14 +242,14 @@ struct SceneRenderTarget {
     i32      width;
     i32      height;
     // Authored layout extent stays intact when the backend must cap the
-    // actual Vulkan allocation to device limits.
+    // actual texture allocation to device limits.
     i32      physical_width { 0 };
     i32      physical_height { 0 };
     bool     allowReuse { false };
     bool     withDepth { false };
     bool     has_mipmap { false };
     unsigned mipmap_level { 1 };
-    // 1 disables MSAA; only screen RT is opted-in by VulkanRender at init.
+    // 1 disables MSAA; only screen RT is opted-in by FrameEngine at init.
     unsigned      sample_count { 1 };
     TextureSample sample { TextureWrap::CLAMP_TO_EDGE,
                            TextureWrap::CLAMP_TO_EDGE,
@@ -247,12 +257,6 @@ struct SceneRenderTarget {
                            TextureFilter::LINEAR };
     Bind          bind {};
 
-    // Force VK_ATTACHMENT_LOAD_OP_CLEAR with transparent clear color on
-    // every pass that writes to this RT. Needed for per-layer compose RTs
-    // where the only writer is a Translucent draw and so the default
-    // load-op (LOAD) would leak the previous frame's pixels through —
-    // visible as ghosting when the rendered string changes (e.g. clock
-    // text "12:00" → "12:01" leaves "12:00"'s glyphs underneath).
     bool force_clear { false };
     bool clear_on_first_write { false };
     // Later graph versions of this RT keep earlier color content. Use this
@@ -2462,7 +2466,7 @@ private:
     u32  AcquireParticleSlotId();
     void ReleaseParticleSlotId(Particle&);
     void RebindOrKillChildParticles(ParticleInstance&, isize old_index, isize new_index);
-    void CompactInstance(ParticleInstance&);
+    void IntegrateAndCompact(ParticleInstance&, double simulation_time);
     void ClearInstanceParticles(ParticleInstance&);
     std::unique_ptr<ParticleInstance> MakeInstance();
     Eigen::Vector3f OwnerLocalToWorld(const Eigen::Vector3f&) const;
@@ -2563,7 +2567,7 @@ public:
 // ============================================================================
 
 using sprite_map_t    = Map<usize, SpriteAnimation>;
-using UpdateUniformOp = std::function<void(std::string_view, ShaderValue)>;
+using UpdateUniformOp = std::function<void(std::string_view, std::span<const float>)>;
 using ExistsUniformOp = std::function<bool(std::string_view)>;
 
 class IShaderValueUpdater : NoCopy, NoMove {

@@ -158,6 +158,9 @@ void WPPuppet::prepared() {
             b.world_bind = bones[b.bind_parent].world_bind * b.local_bind;
         }
         b.inv_bind = b.world_bind.inverse();
+        const auto linear = DecomposeBindLinear(b.local_bind.linear());
+        b.bind_rotation = linear.rotation;
+        b.bind_scale    = linear.scale;
     }
     for (auto& attachment : attachments) {
         attachment.bind_xform = attachment.local_xform;
@@ -180,6 +183,7 @@ void WPPuppet::prepared() {
         anim.frame_time = 1.0f / anim.fps;
         anim.max_time   = anim.length / anim.fps;
         for (auto& t : anim.bone_tracks) {
+            t.authored = HasAuthoredTrack(t);
             for (auto& f : t.frames) {
                 f.quaternion = ToQuaternion(f.angle);
             }
@@ -230,7 +234,7 @@ WPPuppetLayer::LocalPose WPPuppetLayer::sampleLocalPose(uint32_t i) const noexce
             continue;
         if (i >= layer.anim->bone_tracks.size()) continue;
         const auto& track = layer.anim->bone_tracks[i];
-        if (! HasAuthoredTrack(track)) continue;
+        if (! track.authored) continue;
         const double blend =
             LayerBoneBlend(*layer.anim, i, layer.interp_info, layer.anim_layer.blend);
         if (blend <= 0.0) continue;
@@ -242,16 +246,14 @@ WPPuppetLayer::LocalPose WPPuppetLayer::sampleLocalPose(uint32_t i) const noexce
     // Bind state. vco is a fixed render-time pivot offset for root sprite
     // bones (matches world_bind's pretranslate in prepared()) and is added
     // after layer deltas so the replacement anchor stays in puppet space.
-    const BindLinear bind_linear = DecomposeBindLinear(bone.local_bind.linear());
-
     Vector3f trans { replace_base_frame != nullptr ? replace_base_frame->position
                                                    : bone.local_bind.translation() };
     Vector3f scale { replace_base_frame != nullptr ? replace_base_frame->scale
-                                                   : bind_linear.scale };
+                                                   : bone.bind_scale };
     // quat absorbs the anchor rotation directly. Each layer multiplies in its
     // frame delta from frame[0], whose delta is identity.
     Quaterniond       quat { replace_base_frame != nullptr ? replace_base_frame->quaternion
-                                                           : bind_linear.rotation };
+                                                           : bone.bind_rotation };
     const Quaterniond ident { Quaterniond::Identity() };
 
     for (const auto& layer : m_layers) {
@@ -262,7 +264,7 @@ WPPuppetLayer::LocalPose WPPuppetLayer::sampleLocalPose(uint32_t i) const noexce
 
         auto& info  = layer.interp_info;
         auto& track = layer.anim->bone_tracks[i];
-        if (! HasAuthoredTrack(track)) continue;
+        if (! track.authored) continue;
         auto& frame_base = track.frames[(usize)0];
         auto& frame_a    = track.frames[(usize)info.frame_a];
         auto& frame_b    = track.frames[(usize)info.frame_b];

@@ -11,22 +11,10 @@ set(SCENERENDERER_VERSION 0.1.8)
 
 project(SceneRenderer VERSION ${SCENERENDERER_VERSION})
 
-# SceneRenderer engine build for macOS.
-# MoltenVK is used as the Vulkan ICD and wavsen is forced onto Core Audio
-# when building on Darwin. The repository is intentionally laid out as an
-# embeddable engine plus a small standalone tool, not as the final app shell.
-if(APPLE)
-    set(WAVSEN_AUDIO_BACKEND "coreaudio" CACHE STRING "Core Audio backend on macOS" FORCE)
-    # MoltenVK as the Vulkan ICD. Hint Vulkan::Vulkan to the brew loader.
-    if(NOT DEFINED ENV{VULKAN_SDK} AND NOT DEFINED CMAKE_PREFIX_PATH)
-        # Prefer the Homebrew prefix matching the host architecture.
-        if(CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
-            list(APPEND CMAKE_PREFIX_PATH /opt/homebrew /usr/local)
-        else()
-            list(APPEND CMAKE_PREFIX_PATH /usr/local /opt/homebrew)
-        endif()
-    endif()
-endif()
+enable_language(OBJCXX)
+set(CMAKE_OBJCXX_STANDARD 20)
+set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+set(WAVSEN_AUDIO_BACKEND "coreaudio" CACHE STRING "Core Audio backend on macOS" FORCE)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -62,6 +50,18 @@ if(APPLE AND CMAKE_BUILD_TYPE STREQUAL "Release")
     add_link_options(-Wl,-dead_strip)
 endif()
 
+find_path(MIRAGE_VULKAN_INCLUDE_DIR vulkan/vulkan.h REQUIRED)
+add_library(MirageVulkanHeaders INTERFACE)
+target_include_directories(MirageVulkanHeaders SYSTEM INTERFACE "${MIRAGE_VULKAN_INCLUDE_DIR}")
+set(MIRAGE_MOLTENVK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../Mirage/build/MoltenVK-1.4.2-color-transfer-v1"
+    CACHE PATH "Verified MoltenVK runtime")
+if(NOT EXISTS "${MIRAGE_MOLTENVK_DIR}/libMoltenVK.dylib")
+    message(FATAL_ERROR "Run SceneRenderer/scripts/build.sh configure to prepare MoltenVK")
+endif()
+add_library(MirageMoltenVK SHARED IMPORTED)
+set_target_properties(MirageMoltenVK PROPERTIES
+    IMPORTED_LOCATION "${MIRAGE_MOLTENVK_DIR}/libMoltenVK.dylib")
+
 include_directories(SYSTEM Vendor)
 add_subdirectory(Vendor)
 
@@ -69,14 +69,8 @@ option(SCENERENDERER_BUILD_ENGINE "Build the SceneRenderer engine libraries" ON)
 
 add_subdirectory(Sources/SceneRenderer)
 
-pkg_check_modules(GLFW IMPORTED_TARGET glfw3)
-option(SCENERENDERER_BUILD_VIEWER "Build the standalone SceneViewer tool" ${GLFW_FOUND})
+option(SCENERENDERER_BUILD_VIEWER "Build the standalone SceneViewer tool" ON)
 if(SCENERENDERER_BUILD_ENGINE AND SCENERENDERER_BUILD_VIEWER)
-    if(NOT GLFW_FOUND)
-        message(FATAL_ERROR
-            "Need glfw3 for the standalone viewer. Install glfw3 "
-            "development headers or set SCENERENDERER_BUILD_VIEWER=OFF.")
-    endif()
     add_subdirectory(Tools/SceneViewer)
 endif()
 

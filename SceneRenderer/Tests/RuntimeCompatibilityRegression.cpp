@@ -21,8 +21,8 @@ import sr.scene_uniform_updater;
 import sr.spec_texs;
 import sr.text;
 import sr.types;
-import sr.vulkan;
-import sr.vulkan_render;
+import sr.shader_compile;
+import sr.render;
 import sr.rgraph;
 import eigen;
 import rstd;
@@ -106,7 +106,7 @@ void TestPerspectiveFillModePreservesFov() {
     scene.cameras["global_perspective"] = perspective;
     scene.activeCamera = perspective.get();
 
-    sr::vulkan::UpdateCameraFillModeForExtent(
+    sr::render::UpdateCameraFillModeForExtent(
         scene, sr::FillMode::ASPECTCROP, 1920, 1080);
 
     Check(Near(perspective->Fov(), 50.0f),
@@ -128,7 +128,7 @@ void TestOrthographicFillModeDerivesPerspectiveFov() {
     perspective->AttatchNode(&camera_node);
     scene.cameras["global_perspective"] = perspective;
 
-    sr::vulkan::UpdateCameraFillModeForExtent(
+    sr::render::UpdateCameraFillModeForExtent(
         scene, sr::FillMode::ASPECTCROP, 1920, 1080);
 
     const float expected = static_cast<float>(
@@ -155,11 +155,11 @@ void TestWallpaperCropPosition() {
         sr::SceneCamera::MakeOrthographic(2, 2, -1, 1));
     scene.linkedCameras["global"].push_back("linked");
     scene.activeCamera = camera.get();
-    sr::vulkan::UpdateCameraFillModeForExtent(scene, sr::FillMode::ASPECTCROP, 1080, 1920);
+    sr::render::UpdateCameraFillModeForExtent(scene, sr::FillMode::ASPECTCROP, 1080, 1920);
     const Eigen::Matrix4d centered = camera->GetViewProjectionMatrix();
     const Eigen::Matrix4d view = camera->GetViewMatrix();
     for (double x : { 0.0, 0.25, 0.5, 0.75, 1.0 }) {
-        auto axes = sr::vulkan::UpdateCameraPositionForExtent(
+        auto axes = sr::render::UpdateCameraPositionForExtent(
             scene, sr::FillMode::ASPECTCROP, { x, 1.0 }, 1080, 1920);
         Check(axes[0] && !axes[1], "portrait cover only exposes horizontal overflow");
         const double left = x * (1920.0 - 607.5);
@@ -172,9 +172,9 @@ void TestWallpaperCropPosition() {
         Check(scene.cameras["effect"]->ProjectionOffset() == std::array<double, 2> {},
               "private effect cameras remain in layer coordinates");
     }
-    sr::vulkan::UpdateCameraPositionForExtent(scene, sr::FillMode::ASPECTCROP, {}, 1080, 1920);
+    sr::render::UpdateCameraPositionForExtent(scene, sr::FillMode::ASPECTCROP, {}, 1080, 1920);
     Check(centered.isApprox(camera->GetViewProjectionMatrix()), "center restores the original projection");
-    sr::vulkan::UpdateCameraPositionForExtent(scene, sr::FillMode::ASPECTCROP, { 1, 0 }, 1080, 1920);
+    sr::render::UpdateCameraPositionForExtent(scene, sr::FillMode::ASPECTCROP, { 1, 0 }, 1080, 1920);
     const auto cursor = scene.CursorPositionOnCanvas(0, 0.5);
     Check(cursor && std::abs((*cursor)[0] - 1312.5) < 1e-9 && std::abs((*cursor)[1] - 540) < 1e-9,
           "script canvas cursor coordinates include the crop offset");
@@ -202,7 +202,7 @@ void TestWallpaperCropPosition() {
     scene.TickCameraPaths();
     Check(camera->ProjectionOffset() == offset, "camera path ticks retain the user crop without accumulation");
     for (auto mode : { sr::FillMode::ASPECTFIT, sr::FillMode::STRETCH }) {
-        auto axes = sr::vulkan::UpdateCameraPositionForExtent(scene, mode, { 1, 1 }, 1080, 1920);
+        auto axes = sr::render::UpdateCameraPositionForExtent(scene, mode, { 1, 1 }, 1080, 1920);
         Check(!axes[0] && !axes[1] && camera->ProjectionOffset() == std::array<double, 2> {},
               "non-cover modes clear the effective crop offset");
     }
@@ -210,12 +210,12 @@ void TestWallpaperCropPosition() {
     scene.ortho[0] = 1080;
     scene.ortho[1] = 1920;
     camera_node.SetTranslate({ 540, 960, 0 });
-    sr::vulkan::UpdateCameraFillModeForExtent(scene, sr::FillMode::ASPECTCROP, 1920, 1080);
-    auto axes = sr::vulkan::UpdateCameraPositionForExtent(scene, sr::FillMode::ASPECTCROP, { 0, 0 }, 1920, 1080);
+    sr::render::UpdateCameraFillModeForExtent(scene, sr::FillMode::ASPECTCROP, 1920, 1080);
+    auto axes = sr::render::UpdateCameraPositionForExtent(scene, sr::FillMode::ASPECTCROP, { 0, 0 }, 1920, 1080);
     Eigen::Vector4d top = camera->GetViewProjectionMatrix() * Eigen::Vector4d(540, 1920, 0, 1);
     Check(!axes[0] && axes[1] && std::abs(top.y() / top.w() - 1) < 1e-9,
           "zero vertical position reveals the source top edge");
-    sr::vulkan::UpdateCameraPositionForExtent(scene, sr::FillMode::ASPECTCROP, { 1, 1 }, 1920, 1080);
+    sr::render::UpdateCameraPositionForExtent(scene, sr::FillMode::ASPECTCROP, { 1, 1 }, 1920, 1080);
     Eigen::Vector4d bottom = camera->GetViewProjectionMatrix() * Eigen::Vector4d(540, 0, 0, 1);
     Check(std::abs(bottom.y() / bottom.w() + 1) < 1e-9,
           "full vertical position reveals the source bottom edge");
@@ -234,10 +234,10 @@ void TestPerspectiveWallpaperPosition() {
     camera->SetLookAt({ 0, 0, 3 }, { 0, 0, 0 }, { 0, 1, 0 });
     scene.cameras["global_perspective"] = camera;
     scene.activeCamera = camera.get();
-    sr::vulkan::UpdateCameraFillModeForExtent(scene, sr::FillMode::ASPECTCROP, 1080, 1920);
+    sr::render::UpdateCameraFillModeForExtent(scene, sr::FillMode::ASPECTCROP, 1080, 1920);
     const Eigen::Matrix4d original = camera->GetViewProjectionMatrix();
     const auto eye = camera->GetPosition();
-    sr::vulkan::UpdateCameraPositionForExtent(scene, sr::FillMode::ASPECTCROP, { 1, 0.5 }, 1080, 1920);
+    sr::render::UpdateCameraPositionForExtent(scene, sr::FillMode::ASPECTCROP, { 1, 0.5 }, 1080, 1920);
     for (double depth : { 0.0, -5.0, -50.0 }) {
         const Eigen::Vector4d point(0, 0, depth, 1);
         const Eigen::Vector4d a = original * point;
@@ -247,7 +247,7 @@ void TestPerspectiveWallpaperPosition() {
     }
     Check(camera->Fov() == 50 && camera->GetPosition().isApprox(eye),
           "perspective crop preserves authored field of view and eye position");
-    auto axes = sr::vulkan::UpdateCameraPositionForExtent(scene, sr::FillMode::ASPECTCROP, { 1, 1 }, 2560, 1080);
+    auto axes = sr::render::UpdateCameraPositionForExtent(scene, sr::FillMode::ASPECTCROP, { 1, 1 }, 2560, 1080);
     Check(!axes[0] && !axes[1], "native perspective preserves its existing wider-screen field of view");
 }
 
@@ -315,7 +315,7 @@ void TestAnimatedSceneZoom() {
 
     scene.cameras["global_perspective"] = std::make_shared<sr::SceneCamera>(
         sr::SceneCamera::MakePerspective(16.0 / 9.0, 0.1, 100.0, 50.0));
-    sr::vulkan::UpdateCameraFillModeForExtent(
+    sr::render::UpdateCameraFillModeForExtent(
         scene, sr::FillMode::ASPECTCROP, 1920, 1080);
     Check(Near(global->Width(), 1920.0f) && Near(global->Height(), 1080.0f),
           "fill mode refresh preserves the current animated scene zoom");
@@ -447,8 +447,8 @@ void TestEffectTextureProjectionMatrix() {
             sr::SceneCamera::MakeOrthographic(2.0, 2.0, -1.0, 1.0));
         scene.activeCamera = camera.get();
 
-        sr::vulkan::UpdateCameraFillModeForExtent(scene, sr::FillMode::ASPECTCROP, 1080, 2400);
-        sr::vulkan::UpdateCameraPositionForExtent(
+        sr::render::UpdateCameraFillModeForExtent(scene, sr::FillMode::ASPECTCROP, 1080, 2400);
+        sr::render::UpdateCameraPositionForExtent(
             scene, sr::FillMode::ASPECTCROP, { 0.5, 0.5 }, 1080, 2400);
 
         sr::SceneNode layer_node;
@@ -518,7 +518,7 @@ void TestEffectTextureProjectionMatrix() {
               "centered portrait crop keeps screen center at texture center");
 
         // Panned left (position.x = 0.0): screen [0, 1] maps to texture [0, 0.253125].
-        sr::vulkan::UpdateCameraPositionForExtent(
+        sr::render::UpdateCameraPositionForExtent(
             scene, sr::FillMode::ASPECTCROP, { 0.0, 0.5 }, 1080, 2400);
         updater.UpdateUniforms(&effect_node,
                                sprites,
@@ -534,7 +534,7 @@ void TestEffectTextureProjectionMatrix() {
               "left-panned portrait crop unprojects screen edges to [0, visible_u_span]");
 
         // Arbitrarily panned (position = {0.25, 0.5}): verify forward round-trip.
-        sr::vulkan::UpdateCameraPositionForExtent(
+        sr::render::UpdateCameraPositionForExtent(
             scene, sr::FillMode::ASPECTCROP, { 0.25, 0.5 }, 1080, 2400);
         updater.UpdateUniforms(&effect_node,
                                sprites,
@@ -555,8 +555,8 @@ void TestEffectTextureProjectionMatrix() {
         }
 
         // Portrait ASPECTFIT (1080x2400, position = {0.5, 0.5}): verify forward round-trip.
-        sr::vulkan::UpdateCameraFillModeForExtent(scene, sr::FillMode::ASPECTFIT, 1080, 2400);
-        sr::vulkan::UpdateCameraPositionForExtent(
+        sr::render::UpdateCameraFillModeForExtent(scene, sr::FillMode::ASPECTFIT, 1080, 2400);
+        sr::render::UpdateCameraPositionForExtent(
             scene, sr::FillMode::ASPECTFIT, { 0.5, 0.5 }, 1080, 2400);
         updater.UpdateUniforms(&effect_node,
                                sprites,
@@ -1621,20 +1621,13 @@ void TestShortShaderVectorShaping() {
 }
 
 void TestAlphaToCoveragePipelineState() {
-    VkPipelineColorBlendAttachmentState blend {};
-    sr::vulkan::SetBlend(sr::BlendMode::AlphaToCoverage, blend);
-    Check(blend.blendEnable == VK_FALSE, "alpha-to-coverage disables conventional blending");
-
-    VkPipelineMultisampleStateCreateInfo multisample {};
-    sr::vulkan::SetAlphaToCoverage(sr::BlendMode::AlphaToCoverage, multisample);
-    Check(multisample.alphaToCoverageEnable == VK_TRUE,
+    Check(!sr::render::UsesBlending(sr::BlendMode::AlphaToCoverage),
+          "alpha-to-coverage disables conventional blending");
+    Check(sr::render::UsesCoverage(sr::BlendMode::AlphaToCoverage),
           "alpha-to-coverage enables multisample coverage conversion");
-
-    VkAttachmentLoadOp load_op = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    sr::vulkan::SetAttachmentLoadOp(sr::BlendMode::AlphaToCoverage, load_op);
-    Check(load_op == VK_ATTACHMENT_LOAD_OP_LOAD,
+    Check(sr::render::PreservesColor(sr::BlendMode::AlphaToCoverage),
           "alpha-to-coverage preserves the existing color attachment");
-    Check(sr::vulkan::IsDepthWritingBlendMode(sr::BlendMode::AlphaToCoverage),
+    Check(sr::render::IsDepthWritingBlendMode(sr::BlendMode::AlphaToCoverage),
           "alpha-to-coverage retains material depth writes");
 }
 
@@ -1859,7 +1852,7 @@ bool GraphEmitsLayer(sr::rg::RenderGraph& graph, const sr::RenderSceneSnapshot& 
                      std::int32_t id) {
     const auto render_items = snapshot.renderItemsFor(sr::WallpaperLayerId { .value = id });
     for (auto node_id : graph.topologicalOrder()) {
-        auto* pass = static_cast<sr::vulkan::VulkanPass*>(graph.getPass(node_id));
+        auto* pass = static_cast<sr::render::RenderPass*>(graph.getPass(node_id));
         if (pass == nullptr) continue;
         auto pass_item = pass->renderItemId();
         if (! pass_item) continue;
@@ -2002,14 +1995,14 @@ void TestCompositeLayerElisionAndPhysicalExtent() {
               "a linked composite source target does not preserve previous contents");
     }
 
-    sr::vulkan::UpdateCameraFillModeForExtent(
+    sr::render::UpdateCameraFillModeForExtent(
         *linked, sr::FillMode::ASPECTCROP, 3840, 2160);
     const auto retina_extent =
-        sr::vulkan::ProjectedLayerPhysicalExtent(*linked, *linked_node, 3840, 2160);
+        sr::render::ProjectedLayerPhysicalExtent(*linked, *linked_node, 3840, 2160);
     Check(retina_extent == std::array<std::int32_t, 2> { 400, 600 },
           "linked composite target follows Retina output pixel density");
     const auto scaled_extent =
-        sr::vulkan::ProjectedLayerPhysicalExtent(*linked, *linked_node, 1920, 1080);
+        sr::render::ProjectedLayerPhysicalExtent(*linked, *linked_node, 1920, 1080);
     Check(scaled_extent == std::array<std::int32_t, 2> { 200, 300 },
           "linked composite target follows renderer output scaling");
 
@@ -2035,7 +2028,7 @@ void TestDynamicCopySnapshotMatchesSourceRequest() {
         .height = 1080,
     };
 
-    sr::vulkan::CopyPass pass(sr::vulkan::CopyPass::Desc {
+    sr::render::CopyPass pass(sr::render::CopyPass::Desc {
         .src             = "_rt_snapshot_source",
         .dst             = "_rt_snapshot_copy",
         .dst_matches_src = true,
@@ -2048,7 +2041,7 @@ void TestDynamicCopySnapshotMatchesSourceRequest() {
 
     const auto& src = *diagnostics[0].request;
     const auto& dst = *diagnostics[1].request;
-    Check(src.cache_key && dst.cache_key && sr::vulkan::SameTextureKey(*src.cache_key, *dst.cache_key),
+    Check(src.cache_key && dst.cache_key && sr::render::SameTextureKey(*src.cache_key, *dst.cache_key),
           "dynamic snapshot destination inherits the exact source allocation description");
     Check(dst.name == "_rt_snapshot_copy",
           "dynamic snapshot destination keeps its generated resource identity");
@@ -2138,7 +2131,7 @@ void TestFinalResolvePrecedesLinkPublication() {
         }
         if (state->name != "final_publish_consumer") continue;
         consumer_order = i;
-        auto* pass = static_cast<sr::vulkan::VulkanPass*>(graph->getPass(order[i]));
+        auto* pass = static_cast<sr::render::RenderPass*>(graph->getPass(order[i]));
         if (pass == nullptr) continue;
         for (const auto& diagnostic : pass->textureRequestDiagnostics()) {
             if (diagnostic.role == "sampled" && diagnostic.slot == 0 &&
@@ -2522,9 +2515,8 @@ void main() {
           "leading integer scalar mul compiles through the HLSL path");
     if (! result.ok || ! result.shader) return;
 
-    std::vector<sr::vulkan::Uni_ShaderSpv> reflected_spvs;
-    sr::vulkan::ShaderReflected            reflection;
-    Check(sr::vulkan::GenReflect(result.shader->codes, reflected_spvs, reflection),
+    sr::shader::ShaderReflected reflection;
+    Check(result.shader->program && sr::shader::Reflect(result.shader->codes, reflection),
           "private shader globals reflect successfully");
     Check(std::none_of(reflection.blocks.begin(), reflection.blocks.end(), [](const auto& block) {
               return block.name == "$Global";
@@ -2533,7 +2525,7 @@ void main() {
 }
 
 void TestMissingTexturePlaceholderSemantics() {
-    auto image = sr::vulkan::MakeMissingTexturePlaceholder("missing/test");
+    auto image = sr::render::MakeMissingTexturePlaceholder("missing/test");
     Check(image && image->key == "missing/test" && image->header.width == 2 &&
               image->header.height == 2 && image->header.format == sr::TextureFormat::RGBA8 &&
               image->slots.size() == 1 && image->slots.front().mipmaps.size() == 1,
@@ -2551,9 +2543,9 @@ void TestMissingTexturePlaceholderSemantics() {
 
     sr::RenderSceneSnapshot snapshot;
     ProbeImageParser        parser;
-    sr::vulkan::SnapshotImportedTextureProvider provider(snapshot, &parser);
-    sr::vulkan::TextureRequest request {
-        .kind = sr::vulkan::TextureRequestKind::Imported,
+    sr::render::SnapshotImportedTextureProvider provider(snapshot, &parser);
+    sr::render::TextureRequest request {
+        .kind = sr::render::TextureRequestKind::Imported,
         .name = "missing/test",
     };
     Check(provider.ParseImportedTexture(request) != nullptr,
@@ -2691,9 +2683,8 @@ void main() {
           "swizzled varying declarators compile in both stages");
     if (! result.ok || ! result.shader) return;
 
-    std::vector<sr::vulkan::Uni_ShaderSpv> reflected_spvs;
-    sr::vulkan::ShaderReflected            reflection;
-    Check(sr::vulkan::GenReflect(result.shader->codes, reflected_spvs, reflection),
+    sr::shader::ShaderReflected reflection;
+    Check(result.shader->program && sr::shader::Reflect(result.shader->codes, reflection),
           "a swizzle-declared varying still reflects across stages");
 }
 
@@ -2845,7 +2836,7 @@ void TestScriptedInvisibleCompositeElision() {
     for (auto node_id : graph->topologicalOrder()) {
         auto state = graph->passState(node_id);
         if (! state || state->type != sr::rg::PassNode::Type::CustomShader) continue;
-        auto* pass = static_cast<sr::vulkan::CustomShaderPass*>(graph->getPass(node_id));
+        auto* pass = static_cast<sr::render::CustomShaderPass*>(graph->getPass(node_id));
         if (pass == nullptr) continue;
         const auto& pdesc    = pass->desc();
         const bool  expected = pdesc.alpha_mode == sr::SceneRenderAlphaMode::Composite &&

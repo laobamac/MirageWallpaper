@@ -3,7 +3,6 @@
 # and shared utilities used by import and rendering.
 # ---------------------------------------------------------------------------
 add_library(SceneRendererBase STATIC
-  ../Kernel/Support/Sha.cpp
   ../Kernel/Support/FpsCounter.cpp
   ../Kernel/Support/Algorism.cpp
   ../Wallpaper/Container/PackageStore.cpp
@@ -35,9 +34,8 @@ target_sources(SceneRendererBase
          ../Domain/Scene/Visibility.cppm
          ../Domain/Scene/World.cppm)
 target_link_libraries(SceneRendererBase
-  PUBLIC rstd::rstd rstd.cppstd Eigen3::Eigen wavsen::audio SceneRendererTypes
-  PRIVATE PkgConfig::LZ4
-          $<$<BOOL:${APPLE}>:compression>
+  PUBLIC rstd::rstd rstd.cppstd Eigen3::Eigen wavsen::audio SceneRendererTypes SceneRendererShaderCompiler
+  PRIVATE compression
           ${CMAKE_THREAD_LIBS_INIT} ${CMAKE_DL_LIBS})
 target_include_directories(SceneRendererBase
   PUBLIC
@@ -79,7 +77,8 @@ set_property(TARGET SceneRendererScript PROPERTY CXX_SCAN_FOR_MODULES ON)
 # SceneRendererImporter — Wallpaper scene import, material/effect parsing,
 # text layout, and runtime uniform binding.
 # ---------------------------------------------------------------------------
-add_library(SceneRendererImporter STATIC
+function(add_scene_importer target)
+add_library(${target} STATIC
   ../AppRuntime/Controller/SceneUniformBinder.cpp
   ../Wallpaper/Schema/FieldBindingSpec.cpp
   ../Wallpaper/Schema/ImageLayerSpec.cpp
@@ -96,7 +95,7 @@ add_library(SceneRendererImporter STATIC
   ../Wallpaper/Compiler/SoundCompiler.cpp
   ../Wallpaper/Compiler/TextureDecoder.cpp
   ../AppRuntime/Text/TextRasterizer.cpp)
-target_sources(SceneRendererImporter
+target_sources(${target}
   PUBLIC FILE_SET cxx_modules TYPE CXX_MODULES BASE_DIRS .. FILES
          ../AppRuntime/Controller/SceneUniformBinder.cppm
          ../Wallpaper/Compiler/CompilerModule.cppm
@@ -124,10 +123,10 @@ target_sources(SceneRendererImporter
          ../Wallpaper/Compiler/TextureDecoder.cppm
          ../Wallpaper/Compiler/UniformSpec.cppm
          ../AppRuntime/Text/TextRasterizer.cppm)
-target_link_libraries(SceneRendererImporter
+target_link_libraries(${target}
   PUBLIC SceneRendererBase SceneRendererShaderCompiler SceneRendererScript
-  PRIVATE PkgConfig::LZ4 Freetype::Freetype PkgConfig::FONTCONFIG)
-target_include_directories(SceneRendererImporter
+  PRIVATE compression Freetype::Freetype PkgConfig::FONTCONFIG)
+target_include_directories(${target}
   PUBLIC
     ..
     ../Kernel/Support/include
@@ -136,30 +135,28 @@ target_include_directories(SceneRendererImporter
     ../Kernel/Support/include/Utils
     ../Domain/Scene
     ../Domain/Particles)
-target_compile_options(SceneRendererImporter PRIVATE -Wno-missing-field-initializers)
-set_property(TARGET SceneRendererImporter PROPERTY POSITION_INDEPENDENT_CODE ON)
-set_property(TARGET SceneRendererImporter PROPERTY CXX_SCAN_FOR_MODULES ON)
+target_compile_options(${target} PRIVATE -Wno-missing-field-initializers)
+set_property(TARGET ${target} PROPERTY POSITION_INDEPENDENT_CODE ON)
+set_property(TARGET ${target} PROPERTY CXX_SCAN_FOR_MODULES ON)
+endfunction()
 
+add_scene_importer(SceneRendererImporter)
+add_scene_importer(SceneRendererVulkanImporter)
+target_compile_definitions(SceneRendererVulkanImporter PRIVATE SR_VULKAN=1)
+target_link_libraries(SceneRendererVulkanImporter PRIVATE SceneRendererVulkanReflection)
 
-# ---------------------------------------------------------------------------
-# SceneRendererRenderer — render graph compilation, Vulkan pass pipeline, and
-# the engine runtime façade consumed by the tool/app host.
-# ---------------------------------------------------------------------------
-add_library(SceneRendererRenderer STATIC
+function(add_scene_renderer target pipeline importer)
+add_library(${target} STATIC
   ../AppRuntime/Controller/WallpaperEngineRuntime.cpp
   ../Frame/Graph/FlowGraph.cpp
   ../Frame/Graph/PassVertex.cpp
   ../Frame/Graph/TextureVertex.cpp
   ../Frame/Graph/FrameGraph.cpp
-  ../Gpu/Pipeline/VulkanFrameEngine.cpp
   ../Gpu/Pipeline/SceneRenderPlanner.cpp
-  ../Gpu/Pipeline/BlitPass.cpp
-  ../Gpu/Pipeline/MaterialPass.cpp
-  ../Gpu/Pipeline/PresentPass.cpp
-  ../Gpu/Pipeline/PreparePass.cpp
-  ../Gpu/Pipeline/BufferResolver.cpp
-  ../Gpu/Pipeline/ShaderReflectionCache.cpp)
-target_sources(SceneRendererRenderer
+  ../Gpu/Pipeline/SceneProjection.cpp
+  ${pipeline}/BlitPass.cpp
+  ${pipeline}/MaterialPass.cpp)
+target_sources(${target}
   PUBLIC FILE_SET cxx_modules TYPE CXX_MODULES BASE_DIRS .. FILES
          ../AppRuntime/Controller/WallpaperEngineRuntime.cppm
          ../Frame/Graph/FrameGraphModule.cppm
@@ -167,31 +164,43 @@ target_sources(SceneRendererRenderer
          ../Frame/Graph/PassVertex.cppm
          ../Frame/Graph/TextureVertex.cppm
          ../Frame/Graph/FrameGraph.cppm
+         ../Gpu/Pipeline/FrameOutput.cppm
+         ${pipeline}/RenderPassBase.cppm
+         ${pipeline}/RenderResources.cppm
+         ${pipeline}/PipelineShared.cppm
+         ${pipeline}/BlitPass.cppm
+         ${pipeline}/MaterialPass.cppm)
+target_link_libraries(${target} PUBLIC ${importer} SceneRendererScript wavsen::audio)
+target_include_directories(${target}
+  PUBLIC .. ../Kernel/Support/include ../Frame/Graph/include
+  PRIVATE ${pipeline} ../Kernel/Support ../Kernel/Support/include/Utils ../Domain/Scene)
+target_compile_options(${target} PRIVATE -Wno-missing-field-initializers)
+set_target_properties(${target} PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_SCAN_FOR_MODULES ON)
+endfunction()
+
+add_scene_renderer(SceneRendererRenderer ../Gpu/Pipeline SceneRendererImporter)
+target_sources(SceneRendererRenderer
+  PRIVATE ../Gpu/Pipeline/FrameEngine.cpp
+  PUBLIC FILE_SET cxx_modules TYPE CXX_MODULES BASE_DIRS .. FILES
+         ../Gpu/Pipeline/FrameEngine.cppm)
+target_include_directories(SceneRendererRenderer PRIVATE ../Gpu/Metal)
+target_link_libraries(SceneRendererRenderer PUBLIC SceneRendererMetal SceneRendererVideo)
+
+add_scene_renderer(SceneRendererVulkanRenderer ../Gpu/Vulkan/Pipeline SceneRendererVulkanImporter)
+target_sources(SceneRendererVulkanRenderer
+  PRIVATE
+    ../Gpu/Pipeline/VulkanFrameEngine.cpp
+    ../Gpu/Pipeline/PresentPass.cpp
+    ../Gpu/Pipeline/PreparePass.cpp
+    ../Gpu/Pipeline/BufferResolver.cpp
+    ../Gpu/Pipeline/ShaderReflectionCache.cpp
+  PUBLIC FILE_SET cxx_modules TYPE CXX_MODULES BASE_DIRS .. FILES
          ../Gpu/Pipeline/VulkanFrameEngine.cppm
-         ../Gpu/Pipeline/RenderPassBase.cppm
-         ../Gpu/Pipeline/RenderResources.cppm
          ../Gpu/Pipeline/ResourceKey.cppm
-         ../Gpu/Pipeline/PipelineShared.cppm
-         ../Gpu/Pipeline/BlitPass.cppm
-         ../Gpu/Pipeline/MaterialPass.cppm
          ../Gpu/Pipeline/PresentPass.cppm
          ../Gpu/Pipeline/PreparePass.cppm
          ../Gpu/Pipeline/BufferResolver.cppm
          ../Gpu/Pipeline/ShaderReflectionCache.cppm)
-target_link_libraries(SceneRendererRenderer
-  PUBLIC SceneRendererVulkan SceneRendererImporter SceneRendererScript wavsen::audio)
-target_include_directories(SceneRendererRenderer
-  PUBLIC
-    ..
-    ../Kernel/Support/include
-    ../Frame/Graph/include
-    ../Gpu/Vulkan/include
-  PRIVATE
-    ../Gpu/Pipeline
-    ../Kernel/Support
-    ../Kernel/Support/include/Utils
-    ../Domain/Scene
-    ../Gpu/Vulkan)
-target_compile_options(SceneRendererRenderer PRIVATE -Wno-missing-field-initializers)
-set_property(TARGET SceneRendererRenderer PROPERTY POSITION_INDEPENDENT_CODE ON)
-set_property(TARGET SceneRendererRenderer PROPERTY CXX_SCAN_FOR_MODULES ON)
+target_compile_definitions(SceneRendererVulkanRenderer PUBLIC SR_VULKAN=1)
+target_include_directories(SceneRendererVulkanRenderer PRIVATE ../Gpu/Vulkan ../Gpu/Pipeline ../Gpu/Metal)
+target_link_libraries(SceneRendererVulkanRenderer PUBLIC SceneRendererVulkan SceneRendererMetal)

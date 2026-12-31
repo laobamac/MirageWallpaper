@@ -13,16 +13,9 @@ using namespace sr::vulkan;
 
 constexpr std::array<InstanceLayer, 0> base_inst_layers {};
 
-// MoltenVK is reported as a "portability" driver. The loader will hide
-// it from vkEnumeratePhysicalDevices unless we both:
-//   1) enable VK_KHR_portability_enumeration at instance create time, AND
-//   2) pass VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR (handled in
-//      vvk::Instance::Create in vulkan_wrapper.cpp).
-// The extension-name macros from vulkan_core.h aren't re-exported by the
-// `sr.vulkan` module, so use the bare strings here.
 constexpr std::array base_inst_exts {
     Extension { true,  VK_EXT_DEBUG_UTILS_EXTENSION_NAME },
-    Extension { true,  "VK_KHR_portability_enumeration" },
+    Extension { true,  "VK_EXT_layer_settings" },
     Extension { false, "VK_KHR_get_physical_device_properties2" },
     Extension { false, VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME },
     Extension { false, VK_KHR_EXTERNAL_SEMAPHORE_CAPABILITIES_EXTENSION_NAME },
@@ -98,58 +91,24 @@ void EnumateLayers(sr::Set<std::string>& set, const vvk::InstanceDispatch& dld) 
 }
 } // namespace
 
-bool Instance::ChoosePhysicalDevice(const CheckGpuOp&             checkgpu,
-                                    std::span<const std::uint8_t> uuid) {
-    auto deviceList = m_vinst.EnumeratePhysicalDevices();
-
-    auto logGpu = [](const VkPhysicalDeviceProperties& props) {
-        rstd_info("vulkan device: {}", props.deviceName);
-    };
-
-    vvk::PhysicalDevice        final_gpu;
-    VkPhysicalDeviceProperties final_props;
-
-    for (const auto& d : deviceList) {
-        VkPhysicalDeviceIDProperties device_id_props {
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES, .pNext = nullptr
-        };
-        VkPhysicalDeviceProperties2 props2 { .sType =
-                                                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
-                                             .pNext = &device_id_props };
-        d.GetProperties2KHR(props2);
-        auto& props = props2.properties;
-        if (uuid.size() > 0) {
-            decltype(uuid) device_uuid { device_id_props.deviceUUID };
-            if (std::equal(uuid.begin(), uuid.end(), device_uuid.begin(), device_uuid.end())) {
-                // A pinned UUID selects *which* GPU to prefer, never whether
-                // it is usable: queue families and required features still
-                // have to validate, otherwise device creation walks into a
-                // GPU with (for instance) no graphics queue at all.
-                if (! checkgpu(d)) {
-                    rstd_error("gpu \"{}\" matches the requested uuid but is not usable",
-                               props.deviceName);
-                    continue;
-                }
-                final_props = props;
-                final_gpu   = d;
-                break;
-            }
-        } else {
-            if (checkgpu(d)) {
-                final_props = props;
-                final_gpu   = d;
-                break;
-            }
+bool Instance::ChoosePhysicalDevice(const CheckGpuOp& checkgpu, uint64_t registry_id) {
+    for (const auto& device : m_vinst.EnumeratePhysicalDevices()) {
+        VkPhysicalDeviceIDProperties id { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES };
+        VkPhysicalDeviceProperties2 props { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+                                             .pNext = &id };
+        device.GetProperties2KHR(props);
+        if (registry_id && id.deviceLUIDValid) {
+            uint64_t luid {};
+            for (auto byte : id.deviceLUID) luid = (luid << 8) | byte;
+            if (luid != registry_id) continue;
         }
-    }
-    if (final_gpu) {
-        logGpu(final_props);
-        m_gpu = final_gpu;
+        if (!checkgpu(device)) continue;
+        rstd_info("vulkan device: {}", props.properties.deviceName);
+        m_gpu = device;
         return true;
-    } else {
-        rstd_error("failed to find GPU with vulkan support");
-        return false;
     }
+    rstd_error("failed to find a Vulkan device matching the Metal display");
+    return false;
 }
 
 const vvk::Instance&       Instance::inst() const { return m_vinst; }
@@ -169,8 +128,7 @@ void Instance::Destroy() {}
 
 bool Instance::Create(Instance& inst, std::span<const Extension> instExts,
                       std::span<const InstanceLayer> instLayers, std::uint32_t api_version) {
-    vvk::LoadLibrary(inst.m_vklib, inst.m_dld);
-    vvk::Load(inst.m_dld);
+    if (!vvk::Load(inst.m_dld)) return false;
 
     EnumateExts(inst.m_extensions, inst.m_dld);
     Set<std::string> exts, layers;
@@ -203,7 +161,7 @@ bool Instance::Create(Instance& inst, std::span<const Extension> instExts,
         layers_vec { layers.begin(), layers.end() };
 
     VVK_CHECK_BOOL_RE(CreatInstance(&inst.m_vinst, exts_vec, layers_vec, inst.m_dld, api_version));
-    vvk::Load(*inst.m_vinst, inst.m_dld);
+    if (!vvk::Load(*inst.m_vinst, inst.m_dld)) return false;
     inst.m_api_version = api_version;
     inst.m_enabled_extensions.assign(exts.begin(), exts.end());
 

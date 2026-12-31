@@ -41,6 +41,9 @@ typedef struct MBBakeSceneOptions {
     double speed, position_x, position_y, volume;
 } MBBakeSceneOptions;
 int MBRunScene(const MBBakeSceneOptions *options, void *writer);
+void *MBCreatePixelBuffer(void *writer);
+void MBReleasePixelBuffer(void *buffer);
+int MBWritePixelBuffer(void *writer, void *buffer, int64_t frame);
 int MBWriteFrame(void *writer, const uint8_t *rgba, uint32_t width, uint32_t height, int64_t frame);
 int MBWriteAudio(void *writer, const float *samples, uint32_t count, int64_t offset);
 int MBShouldStop(void);

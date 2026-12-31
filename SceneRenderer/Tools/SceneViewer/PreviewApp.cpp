@@ -1,8 +1,6 @@
-#define GLFW_INCLUDE_VULKAN
-#include <GLFW/glfw3.h>
-
-#include <OpenGL/gl.h>
-
+#include "PreviewWindow.hpp"
+#include <atomic>
+#include <future>
 #include <argparse/argparse.hpp>
 
 #include <cerrno>
@@ -19,180 +17,6 @@ import sr.utils;
 import viewer.common;
 
 using namespace std;
-
-atomic<bool> renderCall(false);
-
-extern "C" void SceneRendererSetLiveFrameCallback(
-    void (*cb)(const uint8_t*, uint32_t, uint32_t, void*), void* userdata);
-extern "C" void SceneRendererSetLiveMetalFrameCallback(
-    void (*cb)(void*, uint32_t, uint32_t, void*), void* userdata);
-extern "C" void* SceneRendererMacMetalDisplayCreate(GLFWwindow* window);
-extern "C" void  SceneRendererMacMetalDisplayDestroy(void* handle);
-extern "C" void* SceneRendererMacMetalTextureRetain(void* texture);
-extern "C" void  SceneRendererMacMetalTextureRelease(void* texture);
-extern "C" void  SceneRendererMacMetalDisplayDraw(void* handle, void* texture, uint32_t width,
-                                                  uint32_t height, void (*presented)(void*),
-                                                  void* userdata);
-
-struct LiveFrameState {
-    std::mutex           mutex;
-    std::vector<uint8_t> rgba;
-    uint32_t             width { 0 };
-    uint32_t             height { 0 };
-    bool                 dirty { false };
-};
-
-struct LiveMetalFrameState {
-    std::mutex mutex;
-    void*      texture { nullptr };
-    uint32_t   width { 0 };
-    uint32_t   height { 0 };
-    bool       dirty { false };
-};
-
-void live_frame_callback(const uint8_t* rgba, uint32_t width, uint32_t height, void* userdata) {
-    auto* state = static_cast<LiveFrameState*>(userdata);
-    if (state == nullptr || rgba == nullptr || width == 0 || height == 0) return;
-    const auto size = static_cast<std::size_t>(width) * height * 4;
-    {
-        std::scoped_lock lock(state->mutex);
-        state->rgba.assign(rgba, rgba + size);
-        state->width  = width;
-        state->height = height;
-        state->dirty  = true;
-    }
-    glfwPostEmptyEvent();
-}
-
-void live_metal_frame_callback(void* texture, uint32_t width, uint32_t height, void* userdata) {
-    auto* state = static_cast<LiveMetalFrameState*>(userdata);
-    if (state == nullptr || texture == nullptr || width == 0 || height == 0) return;
-    void* retained = SceneRendererMacMetalTextureRetain(texture);
-    if (retained == nullptr) return;
-    void* previous = nullptr;
-    {
-        std::scoped_lock lock(state->mutex);
-        previous       = std::exchange(state->texture, retained);
-        state->width   = width;
-        state->height  = height;
-        state->dirty   = true;
-    }
-    SceneRendererMacMetalTextureRelease(previous);
-    glfwPostEmptyEvent();
-}
-
-void draw_live_metal_frame(void* display, LiveMetalFrameState& state) {
-    void*    texture = nullptr;
-    uint32_t width = 0, height = 0;
-    {
-        std::scoped_lock lock(state.mutex);
-        if (! state.dirty) return;
-        texture     = std::exchange(state.texture, nullptr);
-        width       = state.width;
-        height      = state.height;
-        state.dirty = false;
-    }
-    if (display != nullptr && texture != nullptr) {
-        SceneRendererMacMetalDisplayDraw(display, texture, width, height, nullptr, nullptr);
-    }
-    SceneRendererMacMetalTextureRelease(texture);
-}
-
-void clear_live_metal_frame(LiveMetalFrameState& state) {
-    void* texture = nullptr;
-    {
-        std::scoped_lock lock(state.mutex);
-        texture     = std::exchange(state.texture, nullptr);
-        state.dirty = false;
-    }
-    SceneRendererMacMetalTextureRelease(texture);
-}
-
-void draw_live_frame(GLFWwindow* window, LiveFrameState& state) {
-    std::vector<uint8_t> rgba;
-    uint32_t             width = 0, height = 0;
-    {
-        std::scoped_lock lock(state.mutex);
-        if (! state.rgba.empty()) {
-            rgba   = state.rgba;
-            width  = state.width;
-            height = state.height;
-        }
-        state.dirty = false;
-    }
-
-    glfwMakeContextCurrent(window);
-    int fbw = 0, fbh = 0;
-    glfwGetFramebufferSize(window, &fbw, &fbh);
-    if (fbw <= 0 || fbh <= 0) return;
-
-    glViewport(0, 0, fbw, fbh);
-    glDisable(GL_DEPTH_TEST);
-    glClearColor(0.02f, 0.02f, 0.02f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
-
-    if (! rgba.empty() && width > 0 && height > 0) {
-        glMatrixMode(GL_PROJECTION);
-        glLoadIdentity();
-        glOrtho(0.0, static_cast<double>(fbw), 0.0, static_cast<double>(fbh), -1.0, 1.0);
-        glMatrixMode(GL_MODELVIEW);
-        glLoadIdentity();
-        glRasterPos2i(0, fbh);
-        glPixelZoom(static_cast<float>(fbw) / static_cast<float>(width),
-                    -static_cast<float>(fbh) / static_cast<float>(height));
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        glDrawPixels(static_cast<GLsizei>(width),
-                     static_cast<GLsizei>(height),
-                     GL_RGBA,
-                     GL_UNSIGNED_BYTE,
-                     rgba.data());
-        glPixelZoom(1.0f, 1.0f);
-    }
-
-    glfwSwapBuffers(window);
-}
-
-struct UserData {
-    sr::SceneWallpaper* psw { nullptr };
-    bool                 mouse_position_locked { false };
-
-    uint16_t width;
-    uint16_t height;
-};
-
-extern "C" {
-void framebuffer_size_callback(GLFWwindow* win, int width, int height) {
-    UserData* data = static_cast<UserData*>(glfwGetWindowUserPointer(win));
-    if (! data) return;
-    if (width > 0) data->width = static_cast<uint16_t>(width);
-    if (height > 0) data->height = static_cast<uint16_t>(height);
-}
-
-void mouse_button_callback(GLFWwindow* win, int button, int action, int /*mods*/) {
-    UserData* data = static_cast<UserData*>(glfwGetWindowUserPointer(win));
-    if (! data || ! data->psw) return;
-    // GLFW button numbering (0=left, 1=right, 2=middle) matches WE.
-    if (action == GLFW_PRESS) data->psw->mouseButton(button, true);
-    if (action == GLFW_RELEASE) data->psw->mouseButton(button, false);
-}
-
-void cursor_position_callback(GLFWwindow* win, double xpos, double ypos) {
-    UserData* data = static_cast<UserData*>(glfwGetWindowUserPointer(win));
-    if (! data || ! data->psw || data->mouse_position_locked) return;
-    data->psw->mouseInput(xpos / data->width, ypos / data->height);
-}
-
-void cursor_enter_callback(GLFWwindow* win, int entered) {
-    UserData* data = static_cast<UserData*>(glfwGetWindowUserPointer(win));
-    if (! data || ! data->psw || data->mouse_position_locked) return;
-    data->psw->mouseEnter(entered != 0);
-}
-}
-
-void updateCallback() {
-    renderCall = true;
-    glfwPostEmptyEvent();
-}
 
 bool parseDouble(std::string_view text, double& out) {
     if (text.empty()) return false;
@@ -243,146 +67,37 @@ int main(int argc, char** argv) {
     viewer::setAndParseArg(program, argc, argv);
     auto [w_width, w_height] = program.get<viewer::Resolution>(viewer::OPT_RESOLUTION);
 
-    glfwSetErrorCallback([](int code, const char* desc) {
-        std::cerr << "GLFW error " << code << ": " << (desc ? desc : "(null)") << "\n";
-    });
-    // MoltenVK reads these at startup. Keep them overrideable from the shell,
-    // but choose the conservative presentation path for a standalone Cocoa
-    // debug window. This helps avoid CAMetalLayer transactions lingering until
-    // the window is closed.
-    setenv("MVK_CONFIG_PRESENT_WITH_COMMAND_BUFFER", "1", /*overwrite=*/0);
-    // Synchronous queue submits are deliberately left off — see the matching
-    // note in WallpaperApp.cpp. Explicit fences/semaphores already order the
-    // frame; blocking inside vkQueueSubmit only removes CPU/GPU overlap.
-#if GLFW_VERSION_MAJOR > 3 || (GLFW_VERSION_MAJOR == 3 && GLFW_VERSION_MINOR >= 4)
-    glfwInitVulkanLoader(vkGetInstanceProcAddr);
-#endif
-    if (! glfwInit()) {
-        std::cerr << "Failed to initialize GLFW\n";
-        return -1;
-    }
-    if (! glfwVulkanSupported()) {
-        std::cerr << "GLFW cannot find a Vulkan loader/runtime\n";
-        glfwTerminate();
-        return -1;
-    }
-    GLFWwindow* surface_window = nullptr;
-    GLFWwindow* window         = nullptr;
-    const char* direct_present = envValue("SCENERENDERER_MACOS_DIRECT_PRESENT");
-    const char* cpu_fallback   = envValue("SCENERENDERER_MACOS_CPU_FALLBACK");
-    const bool  use_direct_present = direct_present && direct_present[0] == '1';
-    const bool  use_cpu_display_fallback =
-        ! use_direct_present && cpu_fallback && cpu_fallback[0] != '\0' &&
-        cpu_fallback[0] != '0';
-    const bool use_metal_display_fallback = ! use_direct_present && ! use_cpu_display_fallback;
-    const bool use_display_fallback = use_cpu_display_fallback || use_metal_display_fallback;
-
-    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-    glfwWindowHint(GLFW_COCOA_RETINA_FRAMEBUFFER, GLFW_TRUE);
-    glfwWindowHint(GLFW_TRANSPARENT_FRAMEBUFFER, GLFW_FALSE);
-    // Bulk-scan path: SCENERENDERER_HEADLESS=1 hides the window so a scan loop over
-    // hundreds of pkgs doesn't spam the desktop. Compile/render still
-    // runs against the offscreen surface — stderr captures shader errors.
-    if (envEnabled("SCENERENDERER_HEADLESS")) {
-        glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    }
-    if (use_display_fallback) {
-        if (use_cpu_display_fallback) {
-            glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-            surface_window = glfwCreateWindow(w_width,
-                                              w_height,
-                                              "SceneRenderer Vulkan Producer",
-                                              nullptr,
-                                              nullptr);
-            if (surface_window == nullptr) {
-                std::cerr << "Failed to create hidden Vulkan GLFW window\n";
-                glfwTerminate();
-                return -1;
-            }
-        }
-
-        glfwDefaultWindowHints();
-        glfwWindowHint(GLFW_CLIENT_API,
-                       use_cpu_display_fallback ? GLFW_OPENGL_API : GLFW_NO_API);
-        glfwWindowHint(GLFW_COCOA_RETINA_FRAMEBUFFER, GLFW_TRUE);
-        glfwWindowHint(GLFW_TRANSPARENT_FRAMEBUFFER, GLFW_FALSE);
-        glfwWindowHint(GLFW_VISIBLE, GLFW_TRUE);
-        window = glfwCreateWindow(w_width,
-                                  w_height,
-                                  use_cpu_display_fallback
-                                      ? "SceneRenderer " __DATE__ " " __TIME__ " CPU Fallback"
-                                      : "SceneRenderer " __DATE__ " " __TIME__
-                                                   " Metal Fallback",
-                                  nullptr,
-                                  nullptr);
-        if (window == nullptr) {
-            std::cerr << "Failed to create display fallback GLFW window\n";
-            if (surface_window != nullptr) glfwDestroyWindow(surface_window);
-            glfwTerminate();
-            return -1;
-        }
-        if (use_cpu_display_fallback) {
-            glfwMakeContextCurrent(window);
-            glfwSwapInterval(1);
-        }
-    } else {
-        surface_window = glfwCreateWindow(w_width,
-                                          w_height,
-                                          "SceneRenderer " __DATE__ " " __TIME__,
-                                          nullptr,
-                                          nullptr);
-        window = surface_window;
-    }
-    if (window == nullptr) {
-        std::cerr << "Failed to create GLFW window\n";
-        if (surface_window && surface_window != window) glfwDestroyWindow(surface_window);
-        glfwTerminate();
-        return -1;
-    }
-    glfwPollEvents();
-
-    UserData data;
-    data.width  = w_width;
-    data.height = w_height;
-
-    int fb_width = 0, fb_height = 0;
-    glfwGetFramebufferSize(surface_window != nullptr ? surface_window : window, &fb_width, &fb_height);
-    if (fb_width <= 0 || fb_height <= 0) {
-        fb_width  = static_cast<int>(w_width);
-        fb_height = static_cast<int>(w_height);
-    }
+    const bool compile = envEnabled("SCENERENDERER_COMPILE_ONLY");
+    const bool headless = compile || envEnabled("SCENERENDERER_HEADLESS");
+    auto locked = parseMousePosition(program.get<std::string>(viewer::OPT_MOUSE_POS));
+    std::atomic<bool> failed {};
+    std::unique_ptr<viewer::Window> window;
+    sr::SceneWallpaper wallpaper;
+    if (!wallpaper.init()) return 1;
 
     sr::RenderInitInfo info;
-    info.enable_valid_layer = program.get<bool>(viewer::OPT_VALID_LAYER);
-    info.width              = static_cast<uint32_t>(fb_width);
-    info.height             = static_cast<uint32_t>(fb_height);
-    info.msaa_samples       = program.get<uint32_t>(viewer::OPT_MSAA);
-    info.redraw_callback    = updateCallback;
-    info.offscreen = use_metal_display_fallback;
-
-    auto& sf_info = info.surface_info;
-    if (! info.offscreen) {
-        uint32_t glfwExtCount = 0;
-        auto     exts         = glfwGetRequiredInstanceExtensions(&glfwExtCount);
-        if (exts == nullptr || glfwExtCount == 0) {
-            std::cerr << "GLFW did not report Vulkan surface instance extensions\n";
-            glfwDestroyWindow(window);
-            glfwTerminate();
-            return -1;
-        }
-        for (uint32_t i = 0; i < glfwExtCount; i++) {
-            sf_info.instanceExts.emplace_back(exts[i]);
-        }
-
-        sf_info.createSurfaceOp = [surface_window](VkInstance inst, VkSurfaceKHR* surface) {
-            return glfwCreateWindowSurface(inst, surface_window, NULL, surface);
-        };
+    info.width = w_width;
+    info.height = w_height;
+    info.msaa_samples = program.get<uint32_t>(viewer::OPT_MSAA);
+    info.manual_frames = headless;
+    info.allow_on_demand = !headless;
+    info.failure_callback = [&](std::string) {
+        failed.store(true);
+        if (!headless) viewer::Window::stop();
+    };
+    bool started = false;
+    if (!headless) {
+        window = std::make_unique<viewer::Window>(w_width, w_height, viewer::Input {
+            .move = [&](double x, double y) { if (!locked) wallpaper.mouseInput(x, y); },
+            .button = [&](int button, bool down) { wallpaper.mouseButton(button, down); },
+            .enter = [&](bool entered) { if (!locked) wallpaper.mouseEnter(entered); },
+            .resize = [&](uint32_t width, uint32_t height) {
+                if (started) wallpaper.resizeOutput(width, height);
+                else { info.width = width; info.height = height; }
+            }
+        });
+        info.outputs = [layer = window->layer()](auto& outputs) { outputs.push_back({ layer }); };
     }
-
-    auto* psw = new sr::SceneWallpaper();
-    data.psw  = psw;
-
-    psw->init();
 
     sr::SceneWallpaperConfig config;
     config.assets_dir      = program.get<std::string>(viewer::ARG_ASSETS);
@@ -394,29 +109,13 @@ int main(int argc, char** argv) {
     if (cache_path.empty()) cache_path = sr::platform::GetCachePath("SceneRenderer");
     config.cache_dir = std::move(cache_path);
 
-    LiveFrameState      live_frame_state;
-    LiveMetalFrameState live_metal_frame_state;
-    void*               metal_display = nullptr;
-    if (use_cpu_display_fallback) {
-        SceneRendererSetLiveFrameCallback(live_frame_callback, &live_frame_state);
-    } else if (use_metal_display_fallback) {
-        metal_display = SceneRendererMacMetalDisplayCreate(window);
-        if (metal_display == nullptr) {
-            std::cerr << "Failed to create Metal display fallback\n";
-            delete psw;
-            if (surface_window && surface_window != window) glfwDestroyWindow(surface_window);
-            glfwDestroyWindow(window);
-            glfwTerminate();
-            return -1;
-        }
-        SceneRendererSetLiveMetalFrameCallback(live_metal_frame_callback,
-                                               &live_metal_frame_state);
+    info.cache_dir = config.cache_dir;
+    if (headless) {
+        config.offline = true;
+        config.script_storage_snapshot = "{}";
+        config.spectrum_enabled = false;
+        config.muted = true;
     }
-
-    // Apply --user-properties FILE before the scene loads so the first
-    // frame already reflects the user's edits. Mirrors the daemon path
-    // (Init.user_properties): JSON object whose values can be strings,
-    // numbers, or booleans.
     if (auto up_path = program.get<std::string>(viewer::OPT_USER_PROPS); ! up_path.empty()) {
         std::ifstream is(up_path);
         if (! is) {
@@ -443,58 +142,30 @@ int main(int argc, char** argv) {
         });
     }
 
-    psw->configure(std::move(config));
-    psw->initVulkan(std::move(info));
-
-    glfwSetWindowUserPointer(window, &data);
-
-    glfwSetFramebufferSizeCallback(window, framebuffer_size_callback);
-    glfwSetMouseButtonCallback(window, mouse_button_callback);
-    glfwSetCursorPosCallback(window, cursor_position_callback);
-    glfwSetCursorEnterCallback(window, cursor_enter_callback);
-
-    auto locked_mouse = parseMousePosition(program.get<std::string>(viewer::OPT_MOUSE_POS));
-    data.mouse_position_locked = locked_mouse.has_value();
-    auto apply_locked_mouse    = [&]() {
-        if (! locked_mouse) return;
-        psw->mouseEnter(true);
-        psw->mouseInput((*locked_mouse)[0], (*locked_mouse)[1]);
-        glfwSetCursorPos(window, (*locked_mouse)[0] * w_width, (*locked_mouse)[1] * w_height);
-    };
-    apply_locked_mouse();
-
-    // Bulk-scan path: SCENERENDERER_COMPILE_ONLY=N waits N seconds after scene load
-    // to let the async shader-compile pass drain, then exits. Skips the
-    // render loop so no swapchain present is required (which would deadlock
-    // with a hidden window). Use together with SCENERENDERER_HEADLESS=1.
-    if (const char* co = envValue("SCENERENDERER_COMPILE_ONLY");
-        co && co[0] != '\0') {
-        int seconds = std::atoi(co);
-        if (seconds <= 0) seconds = 2;
-        std::this_thread::sleep_for(std::chrono::seconds(seconds));
-    } else {
-        const double wait_seconds = 1.0 / std::max(15, program.get<int32_t>(viewer::OPT_FPS));
-        while (! glfwWindowShouldClose(window)) {
-            // Letting the main thread enter GLFW's wait path gives AppKit /
-            // CoreAnimation a chance to commit CAMetalLayer presents. A tight
-            // glfwPollEvents loop can leave the drawable visible only when a
-            // final window-close transaction is flushed.
-            glfwWaitEventsTimeout(wait_seconds);
-            apply_locked_mouse();
-            if (use_cpu_display_fallback) draw_live_frame(window, live_frame_state);
-            if (use_metal_display_fallback)
-                draw_live_metal_frame(metal_display, live_metal_frame_state);
+    if (locked) {
+        wallpaper.mouseEnter(true);
+        wallpaper.mouseInput((*locked)[0], (*locked)[1]);
+    }
+    const double step = 1.0 / std::clamp(config.fps, 5u, 240u);
+    started = true;
+    wallpaper.configure(std::move(config));
+    wallpaper.initRenderer(std::move(info));
+    if (!wallpaper.waitSceneReady(60000)) {
+        std::cerr << "Scene preparation failed or timed out\n";
+        return 1;
+    }
+    if (compile) return failed.load() ? 1 : 0;
+    if (headless) {
+        auto* at = envValue("SCENERENDERER_DUMP_FRAME_AT");
+        const auto count = at ? std::max(1, std::atoi(at)) : 1;
+        for (int i = 0; i < count; ++i) {
+            auto done = std::make_shared<std::promise<int>>();
+            auto result = done->get_future();
+            wallpaper.renderOfflineFrame(i * step, step, std::lround(48000 * step),
+                [done](int status, auto) { done->set_value(status); });
+            if (result.wait_for(std::chrono::seconds(60)) != std::future_status::ready ||
+                result.get() != 0) return 1;
         }
-    }
-    if (use_cpu_display_fallback) SceneRendererSetLiveFrameCallback(nullptr, nullptr);
-    if (use_metal_display_fallback) {
-        SceneRendererSetLiveMetalFrameCallback(nullptr, nullptr);
-        SceneRendererMacMetalDisplayDestroy(metal_display);
-    }
-    delete psw;
-    if (use_metal_display_fallback) clear_live_metal_frame(live_metal_frame_state);
-    glfwDestroyWindow(window);
-    if (surface_window && surface_window != window) glfwDestroyWindow(surface_window);
-    glfwTerminate();
-    return 0;
+    } else window->run();
+    return failed.load() ? 1 : 0;
 }

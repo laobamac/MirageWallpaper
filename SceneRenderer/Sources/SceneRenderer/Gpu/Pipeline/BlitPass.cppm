@@ -1,17 +1,16 @@
 module;
 
-export module sr.vulkan_render:copy_pass;
+export module sr.render:copy_pass;
 import rstd.cppstd;
-import sr.vulkan;
 import sr.scene;
 
-import :vulkan_pass;
+import :pass;
 import :resource;
 
-export namespace sr::vulkan
+export namespace sr::render
 {
 
-class CopyPass : public VulkanPass {
+class CopyPass : public RenderPass {
 public:
     struct Desc {
         std::string                   src;
@@ -22,9 +21,6 @@ public:
         // source allocation description.  Re-resolving it from the generated
         // destination name can otherwise select a different dynamic target.
         bool                          dst_matches_src { false };
-
-        ImageParameters vk_src;
-        ImageParameters vk_dst;
     };
 
     const Desc& desc() const { return m_desc; }
@@ -34,14 +30,10 @@ public:
     PassInvalidationFlags                     finalizeResourceRequests(Scene&) override;
     std::vector<PassTextureRequestDiagnostic> textureRequestDiagnostics() const override;
 
-    void prepare(Scene&, const Device&, RenderingResources&) override;
-    void execute(const Device&, RenderingResources&) override;
-    void destory(const Device&, RenderingResources&) override;
-
 private:
     void ensureDestinationRenderTarget(Scene&);
 
     Desc m_desc;
 };
 
-} // namespace sr::vulkan
+} // namespace sr::render

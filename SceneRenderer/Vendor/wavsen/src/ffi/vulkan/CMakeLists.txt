@@ -19,7 +19,7 @@ target_sources(wavsen_ffi_vulkan
 
 target_link_libraries(wavsen_ffi_vulkan
     PUBLIC
-        Vulkan::Vulkan
+        MirageVulkanHeaders MirageMoltenVK
 )
 
 set_property(TARGET wavsen_ffi_vulkan PROPERTY POSITION_INDEPENDENT_CODE ON)

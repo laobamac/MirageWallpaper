@@ -1,6 +1,6 @@
 module;
 
-export module sr.vulkan_render:pre_pass;
+export module sr.render:pre_pass;
 import sr.spec_texs;
 import rstd.cppstd;
 import sr.vulkan;

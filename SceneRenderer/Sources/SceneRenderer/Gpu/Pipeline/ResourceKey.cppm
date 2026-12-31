@@ -2,7 +2,7 @@ module;
 
 #include <vulkan/vulkan_core.h>
 
-export module sr.vulkan_render:resource_key;
+export module sr.render:resource_key;
 import rstd.cppstd;
 import sr.types;
 import sr.vulkan;

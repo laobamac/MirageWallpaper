@@ -41,7 +41,7 @@ def idle_sample(pid):
 
 
 def run(binary, assets, workspace, metalfx):
-    mode = "metalfx" if metalfx else "surface"
+    mode = "metalfx" if metalfx else "metal"
     command = [str(binary), str(assets), str(workspace / "scene.json"),
                "--cache-path", str(workspace / "cache"), "--resolution", "512x288",
                "--fps", "30", "--muted", "--no-spectrum", "--deferred-show",
@@ -49,7 +49,6 @@ def run(binary, assets, workspace, metalfx):
     if metalfx:
         command.append("--metalfx")
     env = os.environ.copy()
-    env["SCENERENDERER_DIAGNOSTIC_CACHE"] = str(workspace / "pipeline-cache")
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True, env=env)
     lines = []
@@ -82,7 +81,7 @@ def run(binary, assets, workspace, metalfx):
         process.stdin.flush()
 
     try:
-        wait_event("first-frame-presented")
+        wait_event("prepared")
         time.sleep(0.2)
         usage = idle_sample(process.pid)
         send({"cmd": "pause"})

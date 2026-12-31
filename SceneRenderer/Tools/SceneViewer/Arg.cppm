@@ -11,7 +11,6 @@ export namespace viewer
 
 inline constexpr std::string_view ARG_ASSETS      = "<assets>";
 inline constexpr std::string_view ARG_SCENE       = "<scene>";
-inline constexpr std::string_view OPT_VALID_LAYER = "--valid-layer";
 inline constexpr std::string_view OPT_GRAPHVIZ    = "--graphviz";
 inline constexpr std::string_view OPT_FPS         = "--fps";
 inline constexpr std::string_view OPT_RESOLUTION  = "--resolution";
@@ -37,13 +36,6 @@ inline void setAndParseArg(argparse::ArgumentParser& arg, int argc, char** argv)
         .default_value<std::int32_t>(15)
         .nargs(1)
         .scan<'i', std::int32_t>();
-
-    arg.add_argument("-V", OPT_VALID_LAYER)
-        .help("enable vulkan valid layer")
-        .default_value(false)
-        .implicit_value(true)
-        .nargs(0)
-        .append();
 
     arg.add_argument("-G", OPT_GRAPHVIZ)
         .help("generate graphviz of render graph, output to 'graph.dot'")

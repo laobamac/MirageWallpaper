@@ -1,6 +1,6 @@
 module;
 
-export module sr.vulkan_render:shader_reflection_cache;
+export module sr.render:shader_reflection_cache;
 import sr.core;
 import sr.types;
 import rstd.cppstd;

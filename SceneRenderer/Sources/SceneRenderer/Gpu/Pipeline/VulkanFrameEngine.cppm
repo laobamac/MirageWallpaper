@@ -1,6 +1,6 @@
 module;
 
-export module sr.vulkan_render;
+export module sr.render;
 import sr.types;
 import rstd.cppstd;
 import sr.vulkan;
@@ -18,44 +18,10 @@ export import :custom_shader_pass;
 export import :fin_pass;
 export import :pre_pass;
 
+export import :output;
+
 export namespace sr
 {
-
-using ReDrawCB = std::function<void()>;
-using MetalFrameCB =
-    std::function<void(void* mtl_texture, void* mtl_command_queue, uint32_t width,
-                       uint32_t height)>;
-using RenderFailureCB = std::function<void(VkResult)>;
-
-struct VulkanSurfaceInfo {
-    std::function<VkResult(VkInstance, VkSurfaceKHR*)> createSurfaceOp;
-    std::vector<std::string>                           instanceExts;
-};
-
-struct RenderInitInfo {
-    bool enable_valid_layer { false };
-    bool offscreen { false };
-    bool manual_frames { false };
-    uint32_t random_seed { 1 };
-
-    std::span<const std::uint8_t> uuid;
-    TexTiling                     offscreen_tiling { TexTiling::OPTIMAL };
-    VulkanSurfaceInfo             surface_info;
-
-    uint16_t    width { 1920 };
-    uint16_t    height { 1080 };
-    std::string video_hwdec { "auto" };
-    // MSAA samples for the screen RT only. 1 disables. Clamped down to
-    // device's framebufferColorSampleCounts at init.
-    uint32_t msaa_samples { 1 };
-    ReDrawCB redraw_callback;
-    MetalFrameCB metal_frame_callback;
-    RenderFailureCB failure_callback;
-    // Hosts enabling this must request frames after activation, resize and capture.
-    bool                              allow_on_demand { false };
-    std::function<void(bool running)> frame_activity_callback;
-};
-
 std::unique_ptr<rg::RenderGraph> sceneToRenderGraph(Scene&);
 std::unique_ptr<rg::RenderGraph> sceneToRenderGraph(Scene&, const RenderSceneSnapshot&);
 
@@ -105,7 +71,13 @@ public:
 
     void destroy();
 
-    bool drawFrame(Scene&);
+    bool drawFrame(Scene&, double dt = 0, std::shared_ptr<void> target = {},
+                   std::function<void(bool)> completed = {});
+    bool replayFrame(FramePixels);
+    bool waitingForDrawable() const;
+    void requestReadback(FramePixels);
+    bool resize(uint32_t width, uint32_t height);
+    bool acceptsShader(Scene&, const SceneMaterial&, const SceneShader&);
     void flushPendingFrame();
 
     void clearLastRenderGraph(
@@ -117,7 +89,7 @@ public:
     void invalidatePreparedRenderItems(std::span<const RenderItemId>, PassInvalidationFlags);
     void refreshPreparedRenderItems(Scene&, const RenderSceneSnapshot&,
                                     std::span<const RenderItemId>, PassInvalidationFlags);
-    void refreshPreparedMaterial(Scene&, const RenderSceneSnapshot&, SceneMaterialId,
+    bool refreshPreparedMaterial(Scene&, const RenderSceneSnapshot&, SceneMaterialId,
                                  PassInvalidationFlags);
     bool refreshPreparedMaterialTextures(Scene&, const RenderSceneSnapshot&, SceneMaterialId);
     bool refreshPreparedMaterialTextures(Scene&, const RenderSceneSnapshot&,
@@ -132,9 +104,6 @@ public:
     void UpdateCameraFillMode(Scene&, sr::FillMode);
     std::array<bool, 2> UpdateCameraPosition(Scene&, sr::FillMode, WallpaperPosition);
 
-    bool onSwapchainReady(unsigned width, unsigned height);
-
-    ExSwapchain* exSwapchain() const;
     bool         inited() const;
     bool         failed() const;
     // Called on the render thread after compileRenderGraph; unlike inited(),
@@ -154,19 +123,15 @@ public:
      * face's dirty_rects regardless. */
     void pumpFontAtlases(Scene& scene);
 
-    VkInstance       vkInstance() const;
-    VkPhysicalDevice vkPhysicalDevice() const;
-    VkDevice         vkDevice() const;
-    VkQueue          vkGraphicsQueue() const;
-    uint32_t         vkGraphicsQueueFamily() const;
-
-    void deviceUuid(uint8_t out[16]) const;
-    void driverUuid(uint8_t out[16]) const;
-
 private:
     struct Impl;
     std::unique_ptr<Impl> pImpl;
 };
 
+using FrameEngine = VulkanRender;
+using RenderPass = VulkanPass;
+
 } // namespace vulkan
+
+namespace render = vulkan;
 } // namespace sr

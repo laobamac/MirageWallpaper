@@ -1,6 +1,7 @@
 module;
 
 #include <rstd/macro.hpp>
+#include <type_traits>
 
 module sr.scene_uniform_updater;
 import eigen;
@@ -383,8 +384,8 @@ void SceneUniformUpdater::MouseInput(double x, double y) {
 }
 
 void SceneUniformUpdater::InitUniforms(SceneNode* pNode, const ExistsUniformOp& existsOp) {
-    m_nodeUniformInfoMap[pNode] = SceneUniformInfo();
     auto& info                  = m_nodeUniformInfoMap[pNode];
+    info                        = {};
     info.has_MI                 = existsOp(G_MI);
     info.has_M                  = existsOp(G_M);
     info.has_NORMALMODELMATRIX  = existsOp(G_NORMALMODELMATRIX);
@@ -519,13 +520,13 @@ SceneUniformUpdater::NodeTransform(SceneNode* pNode, SceneRenderViewKind render_
     Matrix4d model = has_node_data && node_data->vertices_in_world_space && ! screen_camera
                          ? Matrix4d::Identity()
                          : pNode->ModelTrans();
-    if (has_node_data && cam_name != "effect" &&
+    if (m_parallax.enable && has_node_data && cam_name != "effect" &&
         (screen_camera || ! node_data->vertices_in_world_space)) {
         auto camera_node = camera->GetAttachedNode();
         const bool layer_local_effect_source =
             camera->HasImgEffect() && camera_node.is_some() &&
             (*camera_node == pNode || (*camera_node)->Parent() == pNode);
-        if (m_parallax.enable && ! layer_local_effect_source) {
+        if (! layer_local_effect_source) {
             auto*       parallax_node = pNode;
             const auto* parallax_data = node_data;
             for (auto* parent = pNode->Parent(); parent != nullptr; parent = parent->Parent()) {
@@ -571,20 +572,23 @@ SceneUniformUpdater::NodeTransform(SceneNode* pNode, SceneRenderViewKind render_
 }
 
 void SceneUniformUpdater::UpdateUniforms(SceneNode* pNode, sprite_map_t& sprites,
-                                         const UpdateUniformOp& updateOp,
+                                         const UpdateUniformOp& write,
                                          SceneRenderViewKind render_view,
                                          SceneRenderAlphaMode alpha_mode,
                                          SceneCamera* camera_override) {
     if (! pNode->Mesh()) return;
 
-    pNode->UpdateTrans();
+    auto updateOp = [&write]<typename T>(std::string_view name, const T& value) {
+        if constexpr (std::is_same_v<T, float>) write(name, { &value, 1 });
+        else write(name, { value.data(), value.size() });
+    };
 
     SceneCamera*     camera;
     std::string_view cam_name = pNode->Camera();
     if (camera_override) {
         camera = camera_override;
-    } else if (! pNode->Camera().empty()) {
-        camera = m_scene->cameras.at(cam_name.data()).get();
+    } else if (! cam_name.empty()) {
+        camera = m_scene->cameras.at(pNode->Camera()).get();
     } else if (pNode->Perspective()) {
         cam_name = "global_perspective";
         camera   = m_scene->cameras.at(cam_name.data()).get();
@@ -608,28 +612,29 @@ void SceneUniformUpdater::UpdateUniforms(SceneNode* pNode, sprite_map_t& sprites
     if (hasNodeData) {
         auto& nodeData = *nodeDataPtr;
         for (const auto& el : nodeData.renderTargets) {
+            if (el.first >= info.texs.size()) continue;
+            const auto& texture = info.texs[el.first];
+            if (!texture.has_resolution && !texture.has_mipmap) continue;
             auto rt_it = m_scene->renderTargets.find(el.second);
             if (rt_it == m_scene->renderTargets.end()) continue;
             const auto& rt = rt_it->second;
 
-            const auto& unifrom_tex = info.texs[el.first];
-
-            if (unifrom_tex.has_resolution) {
+            if (texture.has_resolution) {
                 std::array<i32, 4> resolution_uint({ rt.PhysicalWidth(),
                                                      rt.PhysicalHeight(),
                                                      rt.PhysicalWidth(),
                                                      rt.PhysicalHeight() });
                 updateOp(WE_GLTEX_RESOLUTION_NAMES[el.first],
-                         ShaderValue(array_cast<float>(resolution_uint)));
+                         array_cast<float>(resolution_uint));
             }
-            if (unifrom_tex.has_mipmap) {
+            if (texture.has_mipmap) {
                 updateOp(WE_GLTEX_MIPMAPINFO_NAMES[el.first], (float)rt.mipmap_level);
             }
         }
         if (nodeData.puppet_layer && nodeData.puppet_layer->hasPuppet() &&
             (info.has_BONES || info.has_BONESALPHA)) {
             auto data = nodeData.puppet_layer->genFrame(m_scene->elapsingTime);
-            if (info.has_BONES) {
+            if (info.has_BONES && !data.empty()) {
                 updateOp(G_BONES, std::span<const float> { data[0].data(), data.size() * 16 });
             }
             // Per-bone opacity envelope for the same frame. genFrame() above
@@ -663,7 +668,7 @@ void SceneUniformUpdater::UpdateUniforms(SceneNode* pNode, sprite_map_t& sprites
     bool reqETVP  = info.has_ETVP;
     bool reqETVPI = info.has_ETVPI;
 
-    auto node_render_transform = NodeTransform(pNode, render_view, false, true, camera_override);
+    auto node_render_transform = NodeTransform(pNode, render_view, false, true, camera);
     if (! node_render_transform) return;
     Matrix4d viewProTrans = node_render_transform->view_projection;
 
@@ -674,7 +679,7 @@ void SceneUniformUpdater::UpdateUniforms(SceneNode* pNode, sprite_map_t& sprites
         if (nodeDataPtr->eye_position_override.has_value()) {
             updateOp(G_EYEPOSITION, *nodeDataPtr->eye_position_override);
         } else if (nodeDataPtr->use_camera_eye_position || camera->IsPerspective()) {
-            const auto eye = camera->GetPosition(render_view).cast<float>();
+            const Vector3f eye = camera->GetPosition(render_view).cast<float>();
             updateOp(G_EYEPOSITION, std::array<float, 3> { eye.x(), eye.y(), eye.z() });
         }
     }
@@ -693,7 +698,7 @@ void SceneUniformUpdater::UpdateUniforms(SceneNode* pNode, sprite_map_t& sprites
         if (reqAM) updateOp(G_AM, ShaderValue::fromMatrix(modelTrans));
         if (reqMI) updateOp(G_MI, ShaderValue::fromMatrix(modelTrans.inverse()));
         if (reqMVP) {
-            Matrix4d mvpTrans = viewProTrans * modelTrans;
+            const auto& mvpTrans = node_render_transform->model_view_projection;
             updateOp(G_MVP, ShaderValue::fromMatrix(mvpTrans));
             if (reqMVPI) updateOp(G_MVPI, ShaderValue::fromMatrix(mvpTrans.inverse()));
         }
@@ -850,7 +855,7 @@ void SceneUniformUpdater::UpdateUniforms(SceneNode* pNode, sprite_map_t& sprites
             lights_color_radius[i * 4 + 3] = l->radius();
             Eigen::Vector3d local_direction = Eigen::Vector3d::UnitX();
             if (l->type() != SceneLightType::Spot) local_direction = -local_direction;
-            const auto direction =
+            const Vector3f direction =
                 (transform.block<3, 3>(0, 0) * local_direction).normalized().cast<float>();
             lights_direction_type[i * 4 + 0] = direction.x();
             lights_direction_type[i * 4 + 1] = direction.y();

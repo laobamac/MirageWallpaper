@@ -5,6 +5,7 @@ import eigen;
 import sr.core;
 import rstd.cppstd;
 import sr.scene;
+import sr.spec_texs;
 
 import sr.pkg.puppet; // WPPuppetLayer
 
@@ -60,7 +61,7 @@ struct SceneUniformInfo {
         bool has_resolution { false };
         bool has_mipmap { false };
     };
-    std::array<Tex, 12> texs;
+    std::array<Tex, WE_GLTEX_RESOLUTION_NAMES.size()> texs;
 };
 
 struct SceneUniformNodeData {

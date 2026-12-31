@@ -1,6 +1,6 @@
 module;
 
-export module sr.vulkan_render:buffer_resolver;
+export module sr.render:buffer_resolver;
 import sr.core;
 import rstd.cppstd;
 import sr.vulkan;

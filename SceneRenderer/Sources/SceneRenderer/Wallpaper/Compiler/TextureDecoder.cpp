@@ -1,7 +1,8 @@
 module;
 
 #include <rstd/macro.hpp>
-#include <lz4.h>
+#include <compression.h>
+#include <future>
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
 
@@ -35,7 +36,7 @@ namespace
 {
 // Decompression-bomb guards. Both `size` and `decompressed_size` come
 // straight out of the (untrusted, Workshop-sourced) .tex body, and the
-// destination has to be allocated *before* LZ4_decompress_safe can apply any
+// destination has to be allocated *before* the decoder can apply any
 // bounds checking — so without a cap a 100-byte body can request 2 GiB.
 // 256 MiB is the smallest cap that still admits the content that legitimately
 // exists: a 4096x4096 RGBA8 mip is exactly 64 MiB, and scene wallpapers ship
@@ -46,7 +47,7 @@ namespace
 constexpr u64 kMaxLz4DecompressedSize = 256ull * 1024 * 1024; // 256 MiB
 constexpr u64 kMaxLz4ExpansionRatio   = 256;
 
-bool Lz4Decompress(const char* src, int size, int decompressed_size, std::vector<char>& dst) {
+bool Lz4Decompress(const uint8_t* src, int size, int decompressed_size, ImageDataPtr& dst) {
     if (size <= 0 || decompressed_size <= 0) {
         rstd_error("lz4 invalid sizes (src={}, decompressed={})", size, decompressed_size);
         return false;
@@ -58,11 +59,13 @@ bool Lz4Decompress(const char* src, int size, int decompressed_size, std::vector
                    size);
         return false;
     }
-    dst.assign((usize)decompressed_size, '\0');
-    int load_size = LZ4_decompress_safe(src, dst.data(), size, decompressed_size);
-    if (load_size < decompressed_size) {
+    const auto expected = static_cast<size_t>(decompressed_size);
+    dst = ImageDataPtr(new uint8_t[expected + 1], std::default_delete<uint8_t[]> {});
+    auto decoded = compression_decode_buffer(dst.get(), expected + 1, src, static_cast<size_t>(size),
+                                             nullptr, COMPRESSION_LZ4_RAW);
+    if (decoded != expected) {
         rstd_error("lz4 decompress failed");
-        dst.clear();
+        dst.reset();
         return false;
     }
     return true;
@@ -466,6 +469,42 @@ std::shared_ptr<Image> ParseExternalImage(std::string_view key, const std::strin
     return img_ptr;
 }
 
+bool DecodeEmbedded(ImageData& mipmap, i32 src_size, ImageType embedded, const std::string& name) {
+    auto result = std::move(mipmap.data);
+    int32_t w, h, n;
+    auto*   data = stbi_load_from_memory(result.get(), src_size, &w, &h, &n, 4);
+    if (data == nullptr) {
+        rstd_error("stbi failed to decode embedded image (type={})", (int)embedded);
+        return false;
+    }
+    // u64 math: w * h * 4 overflows i32 for the dimensions stb
+    // will happily hand back.
+    const u64 decoded = (u64)std::max<i32>(w, 0) * (u64)std::max<i32>(h, 0) * 4ull;
+    if (decoded == 0 || decoded > (u64)std::numeric_limits<i32>::max()) {
+        stbi_image_free(data);
+        rstd_error("embedded image {}x{} is out of range in {}", w, h, name);
+        return false;
+    }
+    const int orientation = embedded == ImageType::JPEG
+                                ? DetectJpegExifOrientation(result.get(), (usize)src_size)
+                                : 1;
+    mipmap.data = NormalizeRgbaOrientation(
+        data, w, h, orientation, mipmap.width, mipmap.height);
+    if (! mipmap.data) {
+        rstd_error("embedded image {}x{} orientation {} does not match declared mip {}x{} in {}",
+                   w,
+                   h,
+                   orientation,
+                   mipmap.width,
+                   mipmap.height,
+                   name);
+        return false;
+    }
+    if (decoded < MinMipmapBytes(TextureFormat::RGBA8, mipmap.width, mipmap.height)) return false;
+    mipmap.size = static_cast<isize>(decoded);
+    return true;
+}
+
 } // namespace
 
 bool TextureAssetDecoder::Contains(const std::string& name) const {
@@ -488,7 +527,6 @@ std::shared_ptr<Image> TextureAssetDecoder::Parse(const std::string& name) {
     auto pfile = m_vfs->Open(path);
     if (! pfile) return nullptr;
     auto& file     = *pfile;
-    auto  startpos = file.Tell();
     auto  ver      = LoadHeader(file, img.header);
 
     // image
@@ -503,6 +541,7 @@ std::shared_ptr<Image> TextureAssetDecoder::Parse(const std::string& name) {
 
         usize mipmap_count = (usize)std::max<i32>(file.ReadInt32(), 0);
         mipmaps.resize(mipmap_count);
+        std::future<bool> first_level;
         // load image
         for (usize i_mipmap = 0; i_mipmap < mipmap_count; i_mipmap++) {
             auto& mipmap  = mipmaps.at(i_mipmap);
@@ -568,8 +607,8 @@ std::shared_ptr<Image> TextureAssetDecoder::Parse(const std::string& name) {
 
             // Value-initialised: a short read must never leave uninitialised
             // heap bytes to be copied into the texture upload.
-            std::vector<char> result((usize)src_size, '\0');
-            if (file.Read(result.data(), (usize)src_size) != (usize)src_size) {
+            ImageDataPtr result(new uint8_t[(usize)src_size](), std::default_delete<uint8_t[]> {});
+            if (file.Read(result.get(), (usize)src_size) != (usize)src_size) {
                 rstd_error("TextureAssetDecoder: short read of {} mipmap bytes in {}",
                            src_size,
                            name);
@@ -578,8 +617,8 @@ std::shared_ptr<Image> TextureAssetDecoder::Parse(const std::string& name) {
 
             // is LZ4 compress
             if (LZ4_compressed) {
-                std::vector<char> decompressed;
-                if (! Lz4Decompress(result.data(), src_size, decompressed_size, decompressed)) {
+                ImageDataPtr decompressed;
+                if (! Lz4Decompress(result.get(), src_size, decompressed_size, decompressed)) {
                     rstd_error("lz4 decompress failed");
                     return nullptr;
                 }
@@ -591,55 +630,26 @@ std::shared_ptr<Image> TextureAssetDecoder::Parse(const std::string& name) {
             // ship containerised PNG/JPEG with image_type=-1 still decode.
             ImageType embedded = img.header.type;
             if (ver.body_has_image_type() && embedded == ImageType::UNKNOWN) {
-                embedded =
-                    DetectEmbeddedImageType((const unsigned char*)result.data(), (usize)src_size);
+                embedded = DetectEmbeddedImageType(result.get(), (usize)src_size);
             }
+            mipmap.data = std::move(result);
             if (ver.body_has_image_type() && embedded != ImageType::UNKNOWN) {
-                int32_t w, h, n;
-                auto*   data = stbi_load_from_memory(
-                    (const unsigned char*)result.data(), src_size, &w, &h, &n, 4);
-                if (data == nullptr) {
-                    rstd_error("stbi failed to decode embedded image (type={})", (int)embedded);
-                    return nullptr;
-                }
                 img.header.type   = embedded;
                 img.header.format = TextureFormat::RGBA8;
-                // u64 math: w * h * 4 overflows i32 for the dimensions stb
-                // will happily hand back.
-                const u64 decoded = (u64)std::max<i32>(w, 0) * (u64)std::max<i32>(h, 0) * 4ull;
-                if (decoded == 0 || decoded > (u64)std::numeric_limits<i32>::max()) {
-                    stbi_image_free(data);
-                    rstd_error("embedded image {}x{} is out of range in {}", w, h, name);
+                const auto pixels = static_cast<u64>(mipmap.width) * mipmap.height;
+                if (i_mipmap == 0 && mipmap_count > 1 && embedded == ImageType::PNG &&
+                    pixels >= 1024 * 1024 && pixels <= 4096 * 4096) {
+                    first_level = std::async(DecodeEmbedded, std::ref(mipmap), src_size,
+                                             embedded, std::cref(name));
+                } else if (!DecodeEmbedded(mipmap, src_size, embedded, name)) {
                     return nullptr;
                 }
-                const int orientation = embedded == ImageType::JPEG
-                                            ? DetectJpegExifOrientation(
-                                                  (const unsigned char*)result.data(),
-                                                  (usize)src_size)
-                                            : 1;
-                mipmap.data = NormalizeRgbaOrientation(
-                    data, w, h, orientation, mipmap.width, mipmap.height);
-                if (! mipmap.data) {
-                    rstd_error("embedded image {}x{} orientation {} does not match declared mip {}x{} in {}",
-                               w,
-                               h,
-                               orientation,
-                               mipmap.width,
-                               mipmap.height,
-                               name);
-                    return nullptr;
-                }
-                src_size      = (i32)decoded;
-            } else {
-                mipmap.data = ImageDataPtr(new uint8_t[(usize)src_size], [](uint8_t* data) {
-                    delete[] data;
-                });
-                std::copy(result.data(), result.data() + src_size, mipmap.data.get());
+                continue;
             }
 
             // Reconcile the declared geometry with what actually arrived:
             // TextureCache stages `size` bytes but issues a
-            // vkCmdCopyBufferToImage over width x height, reading past the
+            // an upload over width x height, reading past the
             // staging allocation whenever the body is short for the format.
             const u64 needed = MinMipmapBytes(img.header.format, mipmap.width, mipmap.height);
             if (needed == 0 || (u64)src_size < needed) {
@@ -653,8 +663,9 @@ std::shared_ptr<Image> TextureAssetDecoder::Parse(const std::string& name) {
                            name);
                 return nullptr;
             }
-            mipmap.size = src_size * (i32)sizeof(uint8_t);
+            mipmap.size = src_size;
         }
+        if (first_level.valid() && !first_level.get()) return nullptr;
     }
     return img_ptr;
 }

@@ -1,4 +1,7 @@
 module;
+#if SR_VULKAN
+#include "Gpu/Vulkan/BuiltinShaders.hpp"
+#endif
 
 #include <rstd/macro.hpp>
 
@@ -8,6 +11,7 @@ module;
 #include <ctime>
 #include <filesystem>
 #include <mutex>
+#include <condition_variable>
 
 module sr.scene_wallpaper;
 import sr.types;
@@ -28,7 +32,7 @@ import sr.pkg.parse;
 import sr.pkg_fs;
 import sr.rgraph;
 import sr.script;
-import sr.vulkan_render;
+import sr.render;
 import sr.shader_compile;
 
 using namespace sr;
@@ -71,16 +75,19 @@ struct RenderSetMediaStatus {
 struct RenderStop {
     bool stop;
 };
-struct RenderDraw {};
+struct RenderDraw {
+    std::shared_ptr<void> target;
+    std::function<void(bool)> completed;
+};
 struct RenderOfflineFrame {
     double time;
     double step;
     uint32_t audio_frames;
     std::function<void(int, std::vector<float>)> callback;
+    std::shared_ptr<void> target;
 };
-struct RenderRequestFrame {};
-struct RenderSwapchainReady {
-    bool     ready;
+struct RenderRequestFrame { FramePixels readback; };
+struct RenderResize {
     uint32_t width;
     uint32_t height;
 };
@@ -98,7 +105,7 @@ struct RenderExportScriptStorage {
 struct RenderMsg {
     std::variant<RenderInit, RenderSetScene, RenderSetFillMode, RenderSetPosition, RenderSetColorAdjustment, RenderSetSpeed,
                  RenderSetFps, RenderSetAudioCapture, RenderSetUserProperty, RenderSetMediaStatus,
-                 RenderStop, RenderDraw, RenderOfflineFrame, RenderRequestFrame, RenderSwapchainReady,
+                 RenderStop, RenderDraw, RenderOfflineFrame, RenderRequestFrame, RenderResize,
                  RenderRequestPreparedPassDiagnostics, RenderResetScriptStorage,
                  RenderExportScriptStorage>
         v;
@@ -166,7 +173,7 @@ struct MainSceneClearColorChanged {
 };
 struct MainPreparedPassDiagnostics {
     RenderPassDiagnosticCallback                cb;
-    std::vector<vulkan::PreparedPassDiagnostic> diagnostics;
+    std::vector<render::PreparedPassDiagnostic> diagnostics;
 };
 
 struct MainMsg {
@@ -430,14 +437,14 @@ void PushUniqueMaterialId(std::vector<SceneMaterialId>& materials, SceneMaterial
     if (it == materials.end()) materials.push_back(id);
 }
 
-vulkan::PassInvalidationFlags MaterialDirtyToPassInvalidationFlags(SceneMaterialDirtyFlags flags) {
-    vulkan::PassInvalidationFlags out = vulkan::PassInvalidationNone;
+render::PassInvalidationFlags MaterialDirtyToPassInvalidationFlags(SceneMaterialDirtyFlags flags) {
+    render::PassInvalidationFlags out = render::PassInvalidationNone;
     if ((flags & SceneMaterialDirtyResources) != 0) {
-        out |= vulkan::ToPassInvalidationFlags(vulkan::PassInvalidation::Resources);
+        out |= render::ToPassInvalidationFlags(render::PassInvalidation::Resources);
     }
     if ((flags & SceneMaterialDirtyPipeline) != 0) {
-        out |= vulkan::ToPassInvalidationFlags(vulkan::PassInvalidation::Pipeline) |
-               vulkan::ToPassInvalidationFlags(vulkan::PassInvalidation::Framebuffer);
+        out |= render::ToPassInvalidationFlags(render::PassInvalidation::Pipeline) |
+               render::ToPassInvalidationFlags(render::PassInvalidation::Attachments);
     }
     return out;
 }
@@ -574,7 +581,8 @@ void RecordShaderComboDiagnostic(Scene& scene, std::string key,
     });
 }
 
-bool ApplyUserPropertyToShaderCombos(Scene& scene, const std::string& key, const Json& prop) {
+bool ApplyUserPropertyToShaderCombos(Scene& scene, const std::string& key, const Json& prop,
+                                      render::FrameEngine* engine = nullptr) {
     auto it = scene.shader_combo_user_index.find(key);
     if (it == scene.shader_combo_user_index.end()) return false;
 
@@ -630,6 +638,11 @@ bool ApplyUserPropertyToShaderCombos(Scene& scene, const std::string& key, const
 
         auto compiled = WPShaderParser::CompileSceneShaderVariant(
             current_variant, *vfs, { { binding.combo, *next } });
+        if (compiled.ok && compiled.shader && engine &&
+            !engine->acceptsShader(scene, material, *compiled.shader)) {
+            compiled.ok = false;
+            compiled.error = "Pipeline unavailable for this shader variant";
+        }
         if (! compiled.ok || ! compiled.shader) {
             rstd_warn("user property '{}' skipped: shader combo '{}' compile failed: {}",
                       key,
@@ -1203,7 +1216,19 @@ public:
     void on(RenderStop&&);
     void on(RenderDraw&&);
     void on(RenderOfflineFrame&&);
-    void on(RenderRequestFrame&&) {
+    void retryOutput() {
+        if (!m_manual_frames && m_has_frame && m_render->waitingForDrawable()) {
+            m_output_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            if (m_idle || m_stopped) frame_timer.Run();
+        }
+    }
+    void on(RenderRequestFrame&& request) {
+        if (m_has_frame && m_render->readyToDraw()) {
+            m_render->replayFrame(std::move(request.readback));
+            retryOutput();
+            return;
+        }
+        if (request.readback) m_render->requestReadback(std::move(request.readback));
         if (m_stopped) {
             redrawStoppedFrame();
             return;
@@ -1212,21 +1237,33 @@ public:
         on(RenderDraw {});
     }
     void wakeIdleFrame() {
+        m_has_frame = false;
         if (! m_idle || m_stopped) return;
+        m_last_tick.reset();
         m_idle = false;
         if (m_frame_activity_cb) m_frame_activity_cb(true);
         if (!m_manual_frames) frame_timer.Run();
     }
-    void on(RenderSwapchainReady&&);
+    void on(RenderResize&&);
     void on(RenderRequestPreparedPassDiagnostics&&);
     void on(RenderResetScriptStorage&&);
     void on(RenderExportScriptStorage&&);
 
-    ExSwapchain* exSwapchain() const { return m_render->exSwapchain(); }
-    vulkan::VulkanRender* render() const { return m_render.get(); }
-
-    bool renderInited() const { return m_render->inited(); }
+    bool renderInited() const { return m_initialized; }
     bool sceneReady() const { return m_scene_ready.load(std::memory_order_acquire); }
+
+    bool waitReady(bool scene, uint32_t timeout) {
+        std::unique_lock lock(m_ready_mutex);
+        return m_ready.wait_for(lock, std::chrono::milliseconds(timeout), [&] {
+            return m_cancelled || (scene ? sceneReady() : m_initialized);
+        }) && !m_cancelled;
+    }
+
+    void cancel() {
+        std::lock_guard lock(m_ready_mutex);
+        m_cancelled = true;
+        m_ready.notify_all();
+    }
 
     void setMousePos(double x, double y) { m_mouse_pos.store(std::array { (float)x, (float)y }); }
 
@@ -1268,27 +1305,15 @@ public:
                                     .count();
     }
 
-    void setSenders(RenderSender render_tx, MainSender main_tx) {
-        m_render_tx.emplace(std::move(render_tx));
-        m_main_tx.emplace(std::move(main_tx));
-    }
-
-    // Drop every Sender clone owned by this handler so the render channel
-    // can disconnect at shutdown. The swapchain callback's sender is held
-    // through `m_swapchain_tx` (strong) + a weak_ptr in the lambda — clearing
-    // the strong ref turns the lambda into a no-op.
-    void clearSenders() {
-        m_swapchain_tx.reset();
-        m_render_tx.reset();
-        m_main_tx.reset();
-    }
+    void setSender(MainSender sender) { m_main_tx.emplace(std::move(sender)); }
+    void clearSender() { m_main_tx.reset(); }
 
     FrameTimer frame_timer { [] {
     } };
     FpsCounter fps_counter;
 
 private:
-    void rebuildRenderGraph(vulkan::RenderGraphResourceRetention retention, bool evict_meshes);
+    void rebuildRenderGraph(render::RenderGraphResourceRetention retention);
     void applyMediaStatus(const MediaStatus& status);
     void consumeDirtyEventsCoveredByGraphRebuild();
     void refreshPreparedMeshDirtyEvents();
@@ -1312,7 +1337,7 @@ private:
 
     SceneRuntimeController& m_main;
 
-    std::unique_ptr<vulkan::VulkanRender> m_render { std::make_unique<vulkan::VulkanRender>() };
+    std::unique_ptr<render::FrameEngine> m_render { std::make_unique<render::FrameEngine>() };
     std::shared_ptr<Scene>                m_scene { nullptr };
     std::optional<MediaStatus>            m_media_status;
     std::atomic<bool>                     m_scene_ready { false };
@@ -1323,6 +1348,9 @@ private:
     WallpaperPosition                     m_position;
     std::optional<std::array<bool, 2>>      m_position_axes;
     std::optional<double>                  m_last_render_time;
+    std::optional<std::chrono::steady_clock::time_point> m_last_tick;
+    std::chrono::steady_clock::time_point m_output_deadline {};
+    bool                                    m_has_frame {};
     bool                                  m_stopped { false };
     bool                                    m_idle { false };
     bool                                    m_allow_on_demand { false };
@@ -1337,13 +1365,11 @@ private:
     std::atomic<uint32_t>             m_buttons_released { 0 };
     std::atomic<bool>                 m_cursor_in_window { false };
 
-    std::optional<RenderSender> m_render_tx;
-    std::optional<MainSender>   m_main_tx;
-
-    // Strong ref kept here, weak copy captured by the swapchain callback;
-    // nulling this out at shutdown lets the callback short-circuit so the
-    // render channel can actually reach Err on recv().
-    std::shared_ptr<RenderSender> m_swapchain_tx;
+    std::optional<MainSender> m_main_tx;
+    std::mutex m_ready_mutex;
+    std::condition_variable m_ready;
+    bool m_initialized {};
+    bool m_cancelled {};
 
     wavsen::audio::AudioCapture m_audio_capture;
     std::atomic<bool>            m_audio_enabled { true };
@@ -1357,6 +1383,7 @@ private:
 // ---- SceneRenderController message handlers ---------------------------------
 
 void SceneRenderController::on(RenderStop&& m) {
+    if (m_stopped != m.stop) m_last_tick.reset();
     m_stopped = m.stop;
     m_idle    = false;
     if (m_frame_activity_cb) m_frame_activity_cb(! m.stop);
@@ -1370,20 +1397,29 @@ void SceneRenderController::on(RenderStop&& m) {
     }
 }
 
-void SceneRenderController::on(RenderDraw&&) {
+void SceneRenderController::on(RenderDraw&& request) {
     if (m_manual_frames && !m_offline_drawing) return;
     if (m_stopped || m_idle) {
-        frame_timer.FrameBegin();
+        if (!m_has_frame || !m_render->waitingForDrawable() ||
+            std::chrono::steady_clock::now() >= m_output_deadline ||
+            !m_render->replayFrame({}) || !m_render->waitingForDrawable())
+            frame_timer.Stop();
         frame_timer.FrameEnd();
         return;
     }
-    frame_timer.FrameBegin();
     if (m_rg) {
         const bool diagnostic = std::getenv("SCENERENDERER_DIAGNOSTICS_DIR") != nullptr;
         const double diagnostic_step = diagnostic && m_scene->elapsingTime < 20.0 ? 1.0 / 30.0 : 0.0;
-        const double step = m_manual_frames ? m_offline_step : frame_timer.IdeaTime() * m_speed;
-        if (m_manual_frames) m_scene->frameTime = step;
-        if (diagnostic) m_scene->frameTime = diagnostic_step;
+        double step = m_offline_step;
+        if (!m_manual_frames && !diagnostic) {
+            const auto now = std::chrono::steady_clock::now();
+            const double delta = m_last_tick ?
+                std::chrono::duration<double>(now - *m_last_tick).count() : 1.0 / frame_timer.RequiredFps();
+            m_last_tick = now;
+            step = std::min(delta, 0.25) * m_speed;
+        } else {
+            m_scene->frameTime = diagnostic ? diagnostic_step : step;
+        }
         {
             auto pos                 = diagnostic ? std::array<float, 2> { 0.5f, 0.5f } : m_mouse_pos.load();
             m_scene->pointerPosition = pos;
@@ -1492,7 +1528,7 @@ void SceneRenderController::on(RenderDraw&&) {
             m_scene->TickMaterialShaderAnimations();
             m_scene->TickTransformUpdaters();
             if (m_scene->ConsumeRenderGraphDirty()) {
-                rebuildRenderGraph(vulkan::RenderGraphResourceRetention::KeepSceneTextures, false);
+                rebuildRenderGraph(render::RenderGraphResourceRetention::KeepSceneTextures);
             }
         }
         m_scene->paritileSys->Emitt();
@@ -1500,16 +1536,11 @@ void SceneRenderController::on(RenderDraw&&) {
         refreshPreparedMeshDirtyEvents();
         refreshPreparedMaterialDirtyEvents();
 
-        /* Advance video textures (no-op if none) before drawFrame so
-         * the new RGBA frame is sampled by the same render pass. */
-        m_render->pumpVideoTextures(m_manual_frames && m_scene->elapsingTime == 0.0 ? 0.0 : step);
-
-        /* Upload any glyph rects the actuators added this tick. Runs after
-         * TickSceneScripts (which calls FontFace::Populate) and before
-         * drawFrame so newly-rasterised glyphs are visible the same frame. */
-        m_render->pumpFontAtlases(*m_scene);
-
-        const bool rendered = m_render->drawFrame(*m_scene);
+        const double video_step = m_manual_frames && m_scene->elapsingTime == 0.0 ? 0.0 : step;
+        const bool rendered = m_render->drawFrame(*m_scene, diagnostic ? diagnostic_step : video_step,
+                                                  std::move(request.target), request.completed);
+        if (!rendered && request.completed) request.completed(false);
+        m_has_frame = rendered;
         if (rendered) m_last_render_time = m_scene->elapsingTime;
         if (m_render->failed()) {
             frame_timer.Stop();
@@ -1527,10 +1558,16 @@ void SceneRenderController::on(RenderDraw&&) {
             frame_timer.Stop();
             m_render->flushPendingFrame();
             m_idle = true;
+            retryOutput();
             if (m_frame_activity_cb) m_frame_activity_cb(false);
         }
 
         if (rendered && ! m_scene->first_frame_ok) {
+            m_render->flushPendingFrame();
+            if (m_render->failed()) {
+                frame_timer.FrameEnd();
+                return;
+            }
             m_scene->first_frame_ok = true;
             if (m_main_tx) (void)m_main_tx->send(MainMsg { MainFirstFrame {} });
         }
@@ -1550,11 +1587,11 @@ void SceneRenderController::on(RenderOfflineFrame&& message) {
     m_offline_drawing = true;
     m_offline_step = message.step;
     m_scene->elapsingTime = message.time;
-    auto audio = m_main.renderOfflineAudio(message.audio_frames);
-    on(RenderDraw {});
-    m_render->flushPendingFrame();
+    auto audio = std::make_shared<std::vector<float>>(m_main.renderOfflineAudio(message.audio_frames));
+    on(RenderDraw { std::move(message.target), [cb = std::move(message.callback), audio](bool ok) {
+        cb(ok ? 0 : 3, std::move(*audio));
+    } });
     m_offline_drawing = false;
-    message.callback(m_render->failed() ? 3 : 0, std::move(audio));
 }
 
 void SceneRenderController::on(RenderSetFillMode&& m) {
@@ -1584,8 +1621,9 @@ void SceneRenderController::redrawStoppedFrame() {
     const double frame_time = m_scene->frameTime;
     m_scene->elapsingTime = m_last_render_time.value_or(runtime);
     m_scene->frameTime = 0;
-    m_render->drawFrame(*m_scene);
+    m_has_frame = m_render->drawFrame(*m_scene);
     m_render->flushPendingFrame();
+    retryOutput();
     m_scene->elapsingTime = runtime;
     m_scene->frameTime = frame_time;
 }
@@ -1599,11 +1637,9 @@ void SceneRenderController::on(RenderSetPosition&& m) {
     redrawStoppedFrame();
 }
 
-void SceneRenderController::rebuildRenderGraph(vulkan::RenderGraphResourceRetention retention,
-                                               bool                                 evict_meshes) {
+void SceneRenderController::rebuildRenderGraph(render::RenderGraphResourceRetention retention) {
     if (! m_scene || ! renderInited()) return;
     if (m_rg) m_render->clearLastRenderGraph(retention);
-    if (evict_meshes) m_render->evictUnusedMeshes();
     m_render->UpdateCameraFillMode(*m_scene, m_fillmode);
     updatePosition();
     m_render_scene = ExtractRenderSceneSnapshot(*m_scene);
@@ -1630,7 +1666,7 @@ void SceneRenderController::refreshPreparedMeshDirtyEvents() {
         return (event.flags & SceneMeshDirtyLayout) != 0;
     });
     if (requires_graph_rebuild) {
-        rebuildRenderGraph(vulkan::RenderGraphResourceRetention::KeepSceneTextures, false);
+        rebuildRenderGraph(render::RenderGraphResourceRetention::KeepSceneTextures);
         return;
     }
 
@@ -1641,7 +1677,7 @@ void SceneRenderController::refreshPreparedMeshDirtyEvents() {
             *m_scene,
             m_render_scene,
             event.mesh,
-            vulkan::ToPassInvalidationFlags(vulkan::PassInvalidation::Resources));
+            render::ToPassInvalidationFlags(render::PassInvalidation::Resources));
     }
 }
 
@@ -1651,7 +1687,7 @@ void SceneRenderController::refreshPendingTextAtlasSwaps() {
     if (materials.empty()) return;
     m_render_scene = ExtractRenderSceneSnapshot(*m_scene);
     if (! m_render->refreshPreparedMaterialTextures(*m_scene, m_render_scene, materials)) {
-        rebuildRenderGraph(vulkan::RenderGraphResourceRetention::KeepSceneTextures, false);
+        rebuildRenderGraph(render::RenderGraphResourceRetention::KeepSceneTextures);
     }
 }
 
@@ -1664,15 +1700,18 @@ void SceneRenderController::refreshPreparedMaterialDirtyEvents() {
         return (event.flags & SceneMaterialDirtyGraph) != 0;
     });
     if (requires_graph_rebuild) {
-        rebuildRenderGraph(vulkan::RenderGraphResourceRetention::KeepSceneTextures, false);
+        rebuildRenderGraph(render::RenderGraphResourceRetention::KeepSceneTextures);
         return;
     }
 
     m_render_scene = ExtractRenderSceneSnapshot(*m_scene);
     for (const auto& event : events) {
         auto flags = MaterialDirtyToPassInvalidationFlags(event.flags);
-        if (flags == vulkan::PassInvalidationNone) continue;
-        m_render->refreshPreparedMaterial(*m_scene, m_render_scene, event.material, flags);
+        if (flags == render::PassInvalidationNone) continue;
+        if (!m_render->refreshPreparedMaterial(*m_scene, m_render_scene, event.material, flags)) {
+            rebuildRenderGraph(render::RenderGraphResourceRetention::KeepSceneTextures);
+            break;
+        }
     }
 }
 
@@ -1681,11 +1720,15 @@ void SceneRenderController::on(RenderSetScene&& m) {
     m_scene_ready.store(false, std::memory_order_release);
     m_scene = std::move(m.scene);
     m_last_render_time.reset();
+    m_last_tick.reset();
     m_color_pass.reset();
     updateColorAdjustment();
-    rebuildRenderGraph(vulkan::RenderGraphResourceRetention::ReleaseSceneTextures, true);
+    rebuildRenderGraph(render::RenderGraphResourceRetention::ReleaseSceneTextures);
     if (m_scene && m_media_status) applyMediaStatus(*m_media_status);
+    std::lock_guard lock(m_ready_mutex);
     m_scene_ready.store(m_scene != nullptr && m_render->readyToDraw(), std::memory_order_release);
+    if (!sceneReady()) m_cancelled = true;
+    m_ready.notify_all();
 }
 
 bool SceneRenderController::updateColorAdjustment() {
@@ -1693,40 +1736,21 @@ bool SceneRenderController::updateColorAdjustment() {
     const bool enabled = m_color_adjustment != std::array { 1.0f, 1.0f, 1.0f };
     bool changed = false;
     if (enabled && !m_color_pass) {
-        const std::array units {
-            vulkan::ShaderCompUnit { .stage = ShaderType::VERTEX, .src = R"glsl(#version 450
-layout(location=0) in vec3 a_Position;
-layout(location=1) in vec2 a_TexCoord;
-layout(location=0) out vec2 uv;
-void main() { gl_Position=vec4(a_Position.x,-a_Position.y,0,1); uv=a_TexCoord; }
-)glsl", .entry_point = "main" },
-            vulkan::ShaderCompUnit { .stage = ShaderType::FRAGMENT, .src = R"glsl(#version 450
-layout(location=0) in vec2 uv;
-layout(location=0) out vec4 result;
-layout(set=0,binding=1) uniform sampler2D g_Texture0;
-layout(set=0,binding=0,std140) uniform ColorSettings { vec4 g_MirageColor; };
-vec3 limitColor(vec3 c) { return g_MirageColor.w>0.5 ? max(c,vec3(0)) : clamp(c,0,1); }
-void main() {
-    vec4 source=texture(g_Texture0,uv);
-    vec3 c=source.a>0.0 ? source.rgb/source.a : vec3(0);
-    float gray=dot(c,vec3(0.213,0.715,0.072));
-    c=limitColor(mix(vec3(gray),c,g_MirageColor.z));
-    c=limitColor((c-0.5)*g_MirageColor.y+0.5);
-    c=limitColor(c*g_MirageColor.x);
-    result=vec4(c*source.a,source.a);
-}
-)glsl", .entry_point = "main" }
-        };
-        std::vector<vulkan::Uni_ShaderSpv> spvs;
-        if (!vulkan::CompileAndLinkShaderUnits(units, {}, spvs)) {
-            rstd_error("Mirage color adjustment shader compilation failed");
-            return false;
-        }
         auto shader = std::make_shared<SceneShader>();
         shader->id = 0x4d434f4c;
         shader->name = "MirageColorAdjustment";
         shader->attrs = { { "a_Position", 0 }, { "a_TexCoord", 1 } };
-        for (auto& spv : spvs) shader->codes.push_back(std::move(spv->spirv));
+#if SR_VULKAN
+        const std::array units {
+            sr::shader::ShaderCompUnit { ShaderType::VERTEX, mirage::vulkan::kColorVertex, "main" },
+            sr::shader::ShaderCompUnit { ShaderType::FRAGMENT, mirage::vulkan::kColorFragment, "main" }
+        };
+        std::vector<sr::shader::Uni_ShaderSpv> spvs;
+        if (!sr::shader::CompileAndLinkShaderUnits(units, {}, spvs)) return false;
+        for (auto& spv : spvs) shader->codes.emplace_back(std::move(spv->spirv));
+#else
+        shader->program = sr::shader::BuiltinProgram(sr::shader::Builtin::Color);
+#endif
         SceneMaterial material;
         material.name = "MirageColorAdjustment";
         material.textures = { std::string(SpecTex_Default) };
@@ -1771,7 +1795,7 @@ void SceneRenderController::on(RenderSetColorAdjustment&& message) {
     m_color_adjustment = message.value;
     wakeIdleFrame();
     if (updateColorAdjustment() && renderInited())
-        rebuildRenderGraph(vulkan::RenderGraphResourceRetention::KeepSceneTextures, false);
+        rebuildRenderGraph(render::RenderGraphResourceRetention::KeepSceneTextures);
     redrawStoppedFrame();
 }
 
@@ -1794,7 +1818,8 @@ void SceneRenderController::on(RenderSetUserProperty&& m) {
     }
     ApplyUserPropertyToShaderUniforms(*m_scene, key, m.property);
     auto texture_materials = ApplyUserPropertyToMaterialTextures(*m_scene, key, m.property);
-    bool shader_combo_requires_graph = ApplyUserPropertyToShaderCombos(*m_scene, key, m.property);
+    bool shader_combo_requires_graph =
+        ApplyUserPropertyToShaderCombos(*m_scene, key, m.property, m_render.get());
     ApplyUserPropertyToImageColor(*m_scene, key, m.property);
     ApplyUserPropertyToImageAlpha(*m_scene, key, m.property);
     ApplyUserPropertyToText(*m_scene, key, m.property);
@@ -1834,7 +1859,8 @@ void SceneRenderController::on(RenderSetUserProperty&& m) {
             MainMsg { MainUserPropertyDiagnostics { .diagnostics = std::move(diagnostics) } });
     }
     if (requires_graph_rebuild) {
-        rebuildRenderGraph(vulkan::RenderGraphResourceRetention::KeepSceneTextures, false);
+        rebuildRenderGraph(render::RenderGraphResourceRetention::KeepSceneTextures);
+        redrawStoppedFrame();
         return;
     }
     // Text / pointsize edits resize the per-layer RT via SetLayoutDirty, which
@@ -1846,6 +1872,7 @@ void SceneRenderController::on(RenderSetUserProperty&& m) {
         refreshPreparedMeshDirtyEvents();
         refreshPreparedMaterialDirtyEvents();
     }
+    redrawStoppedFrame();
 }
 
 void SceneRenderController::on(RenderSetMediaStatus&& m) {
@@ -1859,6 +1886,7 @@ void SceneRenderController::on(RenderSetMediaStatus&& m) {
     if (! m_scene->script_scene && (! media_texture || ! texture_changed)) return;
     wakeIdleFrame();
     applyMediaStatus(*m_media_status);
+    redrawStoppedFrame();
 }
 
 void SceneRenderController::applyMediaStatus(const MediaStatus& status) {
@@ -1882,7 +1910,7 @@ void SceneRenderController::applyMediaStatus(const MediaStatus& status) {
         m_render_scene = ExtractRenderSceneSnapshot(*m_scene);
         if (! m_render->refreshPreparedMaterialTextures(
                 *m_scene, m_render_scene, texture_materials))
-            rebuildRenderGraph(vulkan::RenderGraphResourceRetention::KeepSceneTextures, false);
+            rebuildRenderGraph(render::RenderGraphResourceRetention::KeepSceneTextures);
         else
             refreshPreparedMaterialDirtyEvents();
         return;
@@ -1900,44 +1928,25 @@ void SceneRenderController::on(RenderInit&& m) {
     m_allow_on_demand      = m.info->allow_on_demand;
     const bool initialized = m_render->init(std::move(*m.info));
 
-    // Subscribe to ExSwapchain ready/extent/format changes. The
-    // callback runs on the render thread (sync for Local, from
-    // drainPendingDirective for Bridge); we just relay it as a
-    // RenderSwapchainReady message back to ourselves so the actual
-    // handling happens through the normal loop path. Format reaches
-    // VulkanRender via ExSwapchain::format() directly; no need to
-    // round-trip it through this message.
-    if (auto* sw = m_render->exSwapchain()) {
-        if (m_render_tx) {
-            m_swapchain_tx                   = std::make_shared<RenderSender>(*m_render_tx);
-            std::weak_ptr<RenderSender> weak = m_swapchain_tx;
-            sw->setOnReadyChanged([weak](const ExSwapchainReadyEvent& e) {
-                if (auto tx = weak.lock()) {
-                    (void)tx->send(
-                        RenderMsg { RenderSwapchainReady { e.ready, e.width, e.height } });
-                }
-            });
-        }
+    {
+        std::lock_guard lock(m_ready_mutex);
+        m_initialized = initialized;
+        if (!initialized) m_cancelled = true;
+        m_ready.notify_all();
     }
-
-    // inited, callback to load scene
     if (initialized && m_main_tx) (void)m_main_tx->send(MainMsg { MainLoadScene {} });
 }
 
-void SceneRenderController::on(RenderSwapchainReady&& m) {
+void SceneRenderController::on(RenderResize&& m) {
     wakeIdleFrame();
-    if (! m.ready) {
-        frame_timer.Stop();
-        return;
-    }
-    bool extent_changed = m_render->onSwapchainReady(m.width, m.height);
+    bool extent_changed = m_render->resize(m.width, m.height);
     if (extent_changed && m_scene && m_rg) {
         m_render->UpdateCameraFillMode(*m_scene, m_fillmode);
         updatePosition();
         m_render->refreshPreparedResources(*m_scene, m_render_scene);
         redrawStoppedFrame();
     }
-    if (m_stopped || m_manual_frames)
+    if ((m_stopped && !m_render->waitingForDrawable()) || m_manual_frames)
         frame_timer.Stop();
     else
         frame_timer.Run();
@@ -1964,10 +1973,6 @@ void SceneRenderController::on(RenderResetScriptStorage&&) {
 // ---- SceneRuntimeController message handlers --------------------------------
 
 void SceneRuntimeController::on(MainLoadScene&&) {
-    // This message is emitted only after VulkanRender::init succeeds. Keep a
-    // main-loop-owned readiness bit instead of reading VulkanRender::m_inited
-    // across threads, then publish a scene that may already have finished CPU
-    // preparation in parallel.
     m_render_ready = true;
     publishPreparedScene();
 }
@@ -2003,9 +2008,10 @@ void SceneRuntimeController::on(MainConfigure&& m) {
     on(MainSetSpeed { m_config.speed });
 
     // MainConfigure and RenderInit run on separate message loops. Start the
-    // VFS/scene/image-header work immediately so it overlaps Vulkan/MoltenVK
+    // VFS/scene/image-header work immediately so it overlaps renderer
     // initialization; publishPreparedScene is the single join point.
     loadScene();
+    if (m_prepared_scene_generation != m_config_generation) m_render_controller->cancel();
 }
 
 void SceneRuntimeController::on(MainSetFps&& m) {
@@ -2072,9 +2078,7 @@ void SceneRuntimeController::on(MainSetUserProperty&& m) {
     }
     if (m_prepared_scene && m_prepared_scene_generation == m_config_generation &&
         m_submitted_scene_generation != m_config_generation) {
-        // A property arriving while Vulkan is still initializing must update
-        // the private prepared Scene; sending it to the render loop now would
-        // be consumed before RenderSetScene and silently lost.
+        // The render loop would consume this update before RenderSetScene.
         ApplyUserPropertyBeforeFirstGraph(*m_prepared_scene, property, prop);
     } else {
         (void)m_render_loop.sender().send(
@@ -2321,7 +2325,7 @@ bool SceneRuntimeController::init() {
 
     // Wire render handler senders before starting the loops; otherwise an
     // early RenderInit could fire before they're set.
-    m_render_controller->setSenders(m_render_loop.sender(), m_main_loop.sender());
+    m_render_controller->setSender(m_main_loop.sender());
 
     m_main_loop.start([this](MainMsg&& m) {
         std::visit(
@@ -2340,9 +2344,8 @@ bool SceneRuntimeController::init() {
 
     {
         auto& frameTimer = m_render_controller->frame_timer;
-        auto  rtx        = m_render_loop.sender();
-        frameTimer.SetCallback([rtx]() mutable {
-            (void)rtx.send(RenderMsg { RenderDraw {} });
+        frameTimer.SetCallback([this] {
+            (void)m_render_loop.sender().send(RenderMsg { RenderDraw {} });
         });
         frameTimer.SetRequiredFps(15);
         frameTimer.Run();
@@ -2359,26 +2362,15 @@ SceneRuntimeController::SceneRuntimeController()
       m_render_controller(std::make_unique<SceneRenderController>(*this)) {}
 
 SceneRuntimeController::~SceneRuntimeController() {
-    // Orderly shutdown: drain both loops *before* SceneRenderController dies, so
-    // m_render->destroy() doesn't race with an in-flight RenderDraw.
-    //
-    //   1. Stop the frame timer (joins its thread → no more Draw posts).
-    //   2. Replace the timer callback with a no-op so the captured render
-    //      Sender clone is released.
-    //   3. Drop every Sender clone the render handler holds, including the
-    //      strong ref the swapchain callback weak-captures.
-    //   4. Stop the render loop — drops engine sender, recv() returns Err
-    //      after the in-flight handler returns, thread joins.
-    //   5. Same for the main loop.
-    //   6. Default member destruction then runs SceneRenderController's dtor with
-    //      the render thread already gone, so destroy() is single-threaded.
     if (m_render_controller) {
         m_render_controller->frame_timer.Stop();
-        m_render_controller->frame_timer.SetCallback([] {
-        });
-        m_render_controller->clearSenders();
+        m_render_controller->cancel();
     }
     m_render_loop.stop();
+    if (m_render_controller) {
+        m_render_controller->frame_timer.Stop();
+        m_render_controller->clearSender();
+    }
     m_main_loop.stop();
 }
 
@@ -2392,8 +2384,7 @@ bool SceneWallpaper::inited() const { return m_runtime->inited(); }
 
 bool SceneWallpaper::init() { return m_runtime->init(); }
 
-void SceneWallpaper::initVulkan(RenderInitInfo info) {
-    m_offscreen = info.offscreen;
+void SceneWallpaper::initRenderer(RenderInitInfo info) {
     auto sp     = std::make_shared<RenderInitInfo>(std::move(info));
     (void)m_runtime->renderSender().send(RenderMsg { RenderInit { std::move(sp) } });
 }
@@ -2409,14 +2400,15 @@ void SceneWallpaper::pause(std::function<void()> on_paused) {
 void SceneWallpaper::pause(uint32_t fade_ms) {
     (void)m_runtime->mainSender().send(MainMsg { MainStop { true, fade_ms, true } });
 }
-void SceneWallpaper::requestFrame() {
-    (void)m_runtime->renderSender().send(RenderMsg { RenderRequestFrame {} });
+void SceneWallpaper::requestFrame(FramePixels readback) {
+    (void)m_runtime->renderSender().send(RenderMsg { RenderRequestFrame { std::move(readback) } });
 }
 
 void SceneWallpaper::renderOfflineFrame(double time, double step, uint32_t audio_frames,
-                                        std::function<void(int, std::vector<float>)> callback) {
+                                        std::function<void(int, std::vector<float>)> callback,
+                                        std::shared_ptr<void> target) {
     (void)m_runtime->renderSender().send(RenderMsg { RenderOfflineFrame {
-        time, step, audio_frames, std::move(callback) } });
+        time, step, audio_frames, std::move(callback), std::move(target) } });
 }
 
 void SceneWallpaper::mouseInput(double x, double y) {
@@ -2527,43 +2519,19 @@ void SceneWallpaper::resetScriptStorage() {
     (void)m_runtime->renderSender().send(RenderMsg { RenderResetScriptStorage {} });
 }
 
-ExSwapchain* SceneWallpaper::exSwapchain() const {
-    return m_runtime->renderController()->exSwapchain();
+void SceneWallpaper::resizeOutput(uint32_t width, uint32_t height) {
+    if (width && height)
+        (void)m_runtime->renderSender().send(RenderMsg { RenderResize { width, height } });
 }
 
-bool SceneWallpaper::waitVulkanInited(uint32_t timeout_ms) {
-    using clock   = std::chrono::steady_clock;
-    auto deadline = clock::now() + std::chrono::milliseconds(timeout_ms);
-    auto rh       = m_runtime->renderController();
-    while (clock::now() < deadline) {
-        if (rh->renderInited()) return true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    }
-    return rh->renderInited();
+bool SceneWallpaper::waitRendererReady(uint32_t timeout_ms) {
+    return m_runtime->renderController()->waitReady(false, timeout_ms);
+}
+
+bool SceneWallpaper::waitSceneReady(uint32_t timeout_ms) {
+    return m_runtime->renderController()->waitReady(true, timeout_ms);
 }
 
 bool SceneWallpaper::sceneReady() const {
     return m_runtime->renderController()->sceneReady();
-}
-
-VkInstance SceneWallpaper::vkInstance() const {
-    return m_runtime->renderController()->render()->vkInstance();
-}
-VkPhysicalDevice SceneWallpaper::vkPhysicalDevice() const {
-    return m_runtime->renderController()->render()->vkPhysicalDevice();
-}
-VkDevice SceneWallpaper::vkDevice() const {
-    return m_runtime->renderController()->render()->vkDevice();
-}
-VkQueue SceneWallpaper::vkGraphicsQueue() const {
-    return m_runtime->renderController()->render()->vkGraphicsQueue();
-}
-uint32_t SceneWallpaper::vkGraphicsQueueFamily() const {
-    return m_runtime->renderController()->render()->vkGraphicsQueueFamily();
-}
-void SceneWallpaper::deviceUuid(uint8_t out[16]) const {
-    m_runtime->renderController()->render()->deviceUuid(out);
-}
-void SceneWallpaper::driverUuid(uint8_t out[16]) const {
-    m_runtime->renderController()->render()->driverUuid(out);
 }

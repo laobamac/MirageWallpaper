@@ -477,13 +477,14 @@ ParticleOperatorOp WPParticleParser::genParticleOperatorOp(const Json& wpj,
             // (e.g. controlpointattract), which diverges in central force
             // fields and makes orbital trails wobble apart.
             return [drag, vecG, modifiers](const ParticleInfo& info) {
-                auto speed = modifiers.Speed();
+                const Vector3d gravity =
+                    modifiers.Speed() * (info.world_space ? info.local_from_world_dir * vecG : vecG);
                 for (auto& p : info.particles) {
                     Vector3d world_velocity =
                         info.world_from_local_dir * PM::GetVelocity(p).cast<double>();
                     Vector3d acc =
                         info.local_from_world_dir * algorism::DragForce(world_velocity, drag);
-                    acc += speed * (info.world_space ? info.local_from_world_dir * vecG : vecG);
+                    acc += gravity;
                     PM::Accelerate(p, acc, info.time_pass);
                 }
             };

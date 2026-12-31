@@ -37,8 +37,6 @@ If:
   PathMatch:
     - .*/Wallpaper/Compiler/MaterialShaderCompiler\.cpp
     - .*/Wallpaper/Compiler/ShaderAnnotations\.cpp
-    - .*/Gpu/Vulkan/TextureCache\.cpp
-    - .*/Gpu/Pipeline/PresentPass\.cpp
     - .*/AppRuntime/Controller/WallpaperEngineRuntime\.cpp
     - .*/Domain/Semantics/SemanticTextures\.cppm
 Diagnostics:

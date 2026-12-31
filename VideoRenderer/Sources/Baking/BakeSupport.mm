@@ -70,6 +70,7 @@ BOOL MBVerify(NSString *path, NSInteger width, NSInteger height, double duration
     AVAssetWriterInput *_video;
     AVAssetWriterInput *_audio;
     AVAssetWriterInputPixelBufferAdaptor *_adaptor;
+    CVPixelBufferPoolRef _metalPool;
     CIContext *_context;
     NSInteger _width, _height, _fps;
     int64_t _nextFrame, _nextAudio;
@@ -100,7 +101,7 @@ BOOL MBVerify(NSString *path, NSInteger width, NSInteger height, double duration
     _adaptor = [AVAssetWriterInputPixelBufferAdaptor assetWriterInputPixelBufferAdaptorWithAssetWriterInput:_video
         sourcePixelBufferAttributes:@{(id)kCVPixelBufferPixelFormatTypeKey:@(kCVPixelFormatType_32BGRA),
         (id)kCVPixelBufferWidthKey:@(_width), (id)kCVPixelBufferHeightKey:@(_height),
-        (id)kCVPixelBufferIOSurfacePropertiesKey:@{}}];
+        (id)kCVPixelBufferMetalCompatibilityKey:@YES, (id)kCVPixelBufferIOSurfacePropertiesKey:@{}}];
     if ([r[@"audio"] boolValue]) {
         _audioPath = [_path stringByAppendingString:@".audio.m4a"];
         _muxPath = [_path stringByAppendingString:@".mux.mp4"];
@@ -113,7 +114,6 @@ BOOL MBVerify(NSString *path, NSInteger width, NSInteger height, double duration
         if (![_audioWriter startWriting]) return nil;
         [_audioWriter startSessionAtSourceTime:kCMTimeZero];
     }
-    _context = [CIContext contextWithOptions:@{kCIContextCacheIntermediates:@NO}];
     if (![_writer startWriting]) return nil;
     [_writer startSessionAtSourceTime:kCMTimeZero];
     return self;
@@ -126,6 +126,31 @@ BOOL MBVerify(NSString *path, NSInteger width, NSInteger height, double duration
         usleep(2000);
     }
     return !MBCancelled();
+}
+- (void)dealloc {
+    if (_metalPool) CVPixelBufferPoolRelease(_metalPool);
+}
+- (CVPixelBufferRef)makePixelBuffer CF_RETURNS_RETAINED {
+    if (!_metalPool) {
+        NSDictionary *attributes = @{
+            (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
+            (id)kCVPixelBufferWidthKey: @(_width), (id)kCVPixelBufferHeightKey: @(_height),
+            (id)kCVPixelBufferMetalCompatibilityKey: @YES,
+            (id)kCVPixelBufferIOSurfacePropertiesKey: @{}
+        };
+        if (CVPixelBufferPoolCreate(nullptr, nullptr, (__bridge CFDictionaryRef)attributes,
+                                    &_metalPool) != kCVReturnSuccess) return nullptr;
+    }
+    CVPixelBufferRef buffer = nullptr;
+    if (CVPixelBufferPoolCreatePixelBuffer(nullptr, _metalPool, &buffer) != kCVReturnSuccess)
+        return nullptr;
+    return buffer;
+}
+- (BOOL)appendPixelBuffer:(CVPixelBufferRef)buffer frame:(int64_t)frame {
+    if (!buffer || frame != _nextFrame || ![self waitForInput:_video]) return NO;
+    BOOL ok = [_adaptor appendPixelBuffer:buffer withPresentationTime:CMTimeMake(frame, (int32_t)_fps)];
+    if (ok) ++_nextFrame;
+    return ok;
 }
 - (BOOL)appendRGBA:(const uint8_t *)bytes width:(uint32_t)width height:(uint32_t)height frame:(int64_t)frame {
     if (!bytes || !width || !height) return NO;
@@ -144,6 +169,7 @@ BOOL MBVerify(NSString *path, NSInteger width, NSInteger height, double duration
     image = [image imageByApplyingTransform:CGAffineTransformMakeTranslation(-bounds.origin.x, -bounds.origin.y)];
     image = [image imageByApplyingTransform:CGAffineTransformMakeScale(_width / bounds.size.width, _height / bounds.size.height)];
     CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (!_context) _context = [CIContext contextWithOptions:@{kCIContextCacheIntermediates:@NO}];
     [_context render:image toCVPixelBuffer:buffer bounds:CGRectMake(0, 0, _width, _height) colorSpace:space];
     CGColorSpaceRelease(space);
     BOOL ok = [_adaptor appendPixelBuffer:buffer withPresentationTime:CMTimeMake(frame, (int32_t)_fps)];
@@ -222,6 +248,17 @@ BOOL MBVerify(NSString *path, NSInteger width, NSInteger height, double duration
 - (void)cancel { [_writer cancelWriting]; [_audioWriter cancelWriting]; }
 @end
 
+void *MBCreatePixelBuffer(void *writer) {
+    @autoreleasepool { return [(__bridge MBBakeWriter *)writer makePixelBuffer]; }
+}
+void MBReleasePixelBuffer(void *buffer) {
+    if (buffer) CVPixelBufferRelease(static_cast<CVPixelBufferRef>(buffer));
+}
+int MBWritePixelBuffer(void *writer, void *buffer, int64_t frame) {
+    @autoreleasepool {
+        return [(__bridge MBBakeWriter *)writer appendPixelBuffer:static_cast<CVPixelBufferRef>(buffer) frame:frame];
+    }
+}
 int MBWriteFrame(void *writer, const uint8_t *rgba, uint32_t width, uint32_t height, int64_t frame) {
     @autoreleasepool { return [(__bridge MBBakeWriter *)writer appendRGBA:rgba width:width height:height frame:frame]; }
 }

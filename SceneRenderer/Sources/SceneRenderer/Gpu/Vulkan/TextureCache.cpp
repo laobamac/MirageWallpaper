@@ -1,5 +1,6 @@
 module;
 
+#include "Gpu/Metal/MetalDevice.hpp"
 #define VK_USE_PLATFORM_METAL_EXT
 #include <vulkan/vulkan.h>
 #include <rstd/macro.hpp>
@@ -19,7 +20,7 @@ import rstd.log;
 import rstd.cppstd;
 
 import sr.types;
-import sr.fs;
+import sr.video_source;
 import wavsen.video;
 
 using namespace sr;
@@ -75,7 +76,7 @@ VkSamplerCreateInfo GenSamplerInfo(TextureKey key) {
                                        .minFilter        = (ToVkType(sam.minFilter)),
                                        .mipmapMode       = VK_SAMPLER_MIPMAP_MODE_LINEAR,
                                        .addressModeU     = (ToVkType(sam.wrapS)),
-                                       .addressModeV     = (ToVkType(sam.wrapS)),
+                                       .addressModeV     = (ToVkType(sam.wrapT)),
                                        .addressModeW     = (ToVkType(sam.wrapT)),
                                        .anisotropyEnable = (false),
                                        .maxAnisotropy    = (1.0f),
@@ -560,716 +561,109 @@ std::optional<VmaImageParameters> TextureCache::CreateTex(TextureKey tex_key) {
     return std::nullopt;
 }
 
-/* ===========================================================================
- * Video-tex pipeline
- *
- * When TextureAssetDecoder detects an MP4 / WebM container inlined in a
- * .tex body (header.type == ImageType::VIDEO), it doesn't decompress
- * pixels — it stashes the pkg's IBinaryStream + byte range in
- * ImageData. CreateTex routes those Images here:
- *
- *   1. We allocate a stable RGBA8 VkImage at (w,h), cleared to black,
- *      and register it in m_tex_map under the Image's key so the rest
- *      of the renderer (descriptor sets, sprite-anim fallback, etc.)
- *      sees an ordinary single-slot texture.
- *   2. We wrap the pkg stream in a wavsen::video::IInputStream that
- *      clamps reads/seeks to [offset, offset+size). Lifetime: the
- *      shared_ptr<sr::fs::IBinaryStream> lands inside the adapter and
- *      stays alive as long as the VideoDecoder owns it.
- *   3. We spin up a wavsen::video::VideoDecoder via open_from_stream.
- *      When hwdec is enabled, a lazily-created wavsen Producer supplies
- *      the hwdevice; otherwise the decoder stays sw-only. The avformat
- *      probe is happy with ftyp/EBML at the head of the stream.
- *   4. Each render tick PumpVideoTextures advances PTS, pulls the
- *      correct frame view for the active decoder kind, and writes the
- *      stable RGBA8 VkImage through wavsen::video::YuvToRgba. Hardware
- *      decode uses SceneRenderer's own VkDevice via Producer::from_external
- *      so conversion and material sampling stay on the same device.
- *
- * ========================================================================= */
+void* sr::vulkan::ExportMetalTexture(const Device& device, const ImageParameters& image) {
+    auto export_metal_objects = device.handle().Dispatch().vkExportMetalObjectsEXT;
+    if (export_metal_objects == nullptr || image.handle == VK_NULL_HANDLE ||
+        image.view == VK_NULL_HANDLE)
+        return nullptr;
 
-namespace
-{
-
-// Wraps an sr::fs::IBinaryStream sub-range as a wavsen avio source.
-// Holds the underlying stream alive via shared_ptr so the .pkg file
-// handle survives until the decoder closes.
-class PkgRangedInputStream : public wavsen::video::IInputStream {
-public:
-    PkgRangedInputStream(std::shared_ptr<sr::fs::IBinaryStream> base, std::int64_t offset,
-                         std::int64_t length)
-        : m_base(std::move(base)), m_offset(offset), m_length(length) {}
-
-    int read(std::uint8_t* buf, int size) override {
-        if (! m_base || size <= 0) return 0;
-        if (m_cursor >= m_length) return 0; /* EOF — avio shim maps to AVERROR_EOF */
-        std::int64_t remain = m_length - m_cursor;
-        int          take   = size < remain ? size : static_cast<int>(remain);
-        m_base->SeekSet(static_cast<idx>(m_offset + m_cursor));
-        auto got = m_base->Read(buf, static_cast<usize>(take));
-        if (got == 0) return 0;
-        m_cursor += static_cast<std::int64_t>(got);
-        return static_cast<int>(got);
-    }
-
-    std::int64_t seek(std::int64_t offset, int whence) override {
-        constexpr int AVSEEK_SIZE = 0x10000;
-        if (whence == AVSEEK_SIZE) return m_length;
-        std::int64_t next;
-        switch (whence) {
-        case 0: /* SEEK_SET */ next = offset; break;
-        case 1: /* SEEK_CUR */ next = m_cursor + offset; break;
-        case 2: /* SEEK_END */ next = m_length + offset; break;
-        default: return -1;
-        }
-        if (next < 0 || next > m_length) return -1;
-        m_cursor = next;
-        return m_cursor;
-    }
-
-private:
-    std::shared_ptr<sr::fs::IBinaryStream> m_base;
-    std::int64_t                            m_offset { 0 };
-    std::int64_t                            m_length { 0 };
-    std::int64_t                            m_cursor { 0 };
-};
-
-wavsen::video::HwAccel ParseHwdec(std::string_view value) {
-    if (value == "vulkan") return wavsen::video::HwAccel::Vulkan;
-    if (value == "videotoolbox") return wavsen::video::HwAccel::VideoToolbox;
-    if (value == "none") return wavsen::video::HwAccel::None;
-    return wavsen::video::HwAccel::Auto;
-}
-
-const char* HwdecLabel(wavsen::video::HwAccel h) {
-    switch (h) {
-    case wavsen::video::HwAccel::Auto: return "auto";
-    case wavsen::video::HwAccel::Vulkan: return "vulkan";
-    case wavsen::video::HwAccel::VideoToolbox: return "videotoolbox";
-    case wavsen::video::HwAccel::None: return "none";
-    default: break;
-    }
-    return "?";
-}
-
-const char* FrameKindLabel(wavsen::video::FrameKind k) {
-    switch (k) {
-    case wavsen::video::FrameKind::Sw: return "sw";
-    case wavsen::video::FrameKind::VulkanShared: return "vulkan-shared";
-    case wavsen::video::FrameKind::VideoToolboxSw: return "videotoolbox-sw";
-    case wavsen::video::FrameKind::VideoToolboxVk: return "videotoolbox-vk";
-    default: break;
-    }
-    return "?";
-}
-
-bool NeedsSharedVulkanProducer(wavsen::video::HwAccel hwdec) {
-#if defined(__APPLE__)
-    return hwdec == wavsen::video::HwAccel::Vulkan;
-#else
-    return hwdec != wavsen::video::HwAccel::None;
-#endif
-}
-
-std::vector<const char*> ExtensionPtrs(std::span<const std::string> names) {
-    std::vector<const char*> out;
-    out.reserve(names.size());
-    for (const auto& name : names) out.push_back(name.c_str());
-    return out;
-}
-
-std::vector<wavsen::video::QueueFamily> QueueFamiliesForFfmpeg(const Device& device) {
-    auto                                    props = device.gpu().GetQueueFamilyProperties();
-    std::vector<wavsen::video::QueueFamily> out;
-    out.reserve(props.size());
-    for (std::uint32_t i = 0; i < props.size(); ++i) {
-        out.push_back(wavsen::video::QueueFamily {
-            .index      = i,
-            .flags      = props[i].queueFlags,
-            .video_caps = 0,
-        });
-    }
-    return out;
-}
-
-wavsen::video::Producer::ExternalDeviceInfo
-MakeExternalProducerInfo(const Device& device, std::uint32_t width, std::uint32_t height) {
-    return wavsen::video::Producer::ExternalDeviceInfo {
-        .instance                    = device.instance_handle(),
-        .physical_device             = *device.gpu(),
-        .device                      = *device.handle(),
-        .queue                       = *device.graphics_queue().handle,
-        .queue_family_index          = device.graphics_queue().family_index,
-        .queue_families              = QueueFamiliesForFfmpeg(device),
-        .enabled_instance_extensions = ExtensionPtrs(device.enabled_instance_extensions()),
-        .enabled_device_extensions   = ExtensionPtrs(device.enabled_device_extensions()),
-        .api_version                 = device.instance_api_version(),
-        .width                       = width,
-        .height                      = height,
+    VkExportMetalTextureInfoEXT texture_info {
+        .sType      = VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT,
+        .pNext      = nullptr,
+        .image      = VK_NULL_HANDLE,
+        .imageView  = image.view,
+        .bufferView = VK_NULL_HANDLE,
+        .plane      = VK_IMAGE_ASPECT_PLANE_0_BIT,
+        .mtlTexture = nullptr,
     };
+    VkExportMetalObjectsInfoEXT export_info {
+        .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECTS_INFO_EXT,
+        .pNext = &texture_info,
+    };
+    export_metal_objects(*device.handle(), &export_info);
+    return reinterpret_cast<void*>(texture_info.mtlTexture);
 }
-
-void CloseSyncFd(int fd) {
-    if (fd >= 0) ::close(fd);
-}
-
-std::uint8_t FloatToByte(float v) {
-    v = std::clamp(v, 0.0f, 1.0f);
-    return static_cast<std::uint8_t>(v * 255.0f + 0.5f);
-}
-
-bool ConvertNv12ToRgba(const wavsen::video::Nv12Frame& frame,
-                       const wavsen::video::ColorMatrix& matrix,
-                       std::vector<std::uint8_t>& rgba) {
-    if (frame.width == 0 || frame.height == 0) return false;
-    const std::size_t y_size = static_cast<std::size_t>(frame.width) * frame.height;
-    const std::size_t expected = y_size + y_size / 2;
-    if (frame.data.size() < expected) return false;
-
-    rgba.resize(y_size * 4);
-    const auto* y_plane  = frame.data.data();
-    const auto* uv_plane = frame.data.data() + y_size;
-
-    for (std::uint32_t y = 0; y < frame.height; ++y) {
-        const std::uint32_t uv_y = y / 2;
-        for (std::uint32_t x = 0; x < frame.width; ++x) {
-            const std::uint32_t uv_x = x & ~1u;
-            const std::size_t   yi   = static_cast<std::size_t>(y) * frame.width + x;
-            const std::size_t   uvi  = static_cast<std::size_t>(uv_y) * frame.width + uv_x;
-
-            const float yy = static_cast<float>(y_plane[yi]) / 255.0f + matrix.offset[0];
-            const float cb = static_cast<float>(uv_plane[uvi]) / 255.0f + matrix.offset[1];
-            const float cr = static_cast<float>(uv_plane[uvi + 1]) / 255.0f + matrix.offset[2];
-
-            const float r = yy * matrix.m_r[0] + cb * matrix.m_r[1] + cr * matrix.m_r[2];
-            const float g = yy * matrix.m_g[0] + cb * matrix.m_g[1] + cr * matrix.m_g[2];
-            const float b = yy * matrix.m_b[0] + cb * matrix.m_b[1] + cr * matrix.m_b[2];
-
-            const std::size_t oi = yi * 4;
-            rgba[oi + 0]         = FloatToByte(r);
-            rgba[oi + 1]         = FloatToByte(g);
-            rgba[oi + 2]         = FloatToByte(b);
-            rgba[oi + 3]         = 255;
-        }
-    }
-    return true;
-}
-
-} // anonymous namespace
 
 struct TextureCache::VideoRegistry {
-    TextureCache::VideoDecodeOptions          options;
-    std::unique_ptr<wavsen::video::Producer>  producer;
-    std::unique_ptr<wavsen::video::YuvToRgba> yuv;
-    std::uint32_t                             yuv_max_width { 0 };
-    std::uint32_t                             yuv_max_height { 0 };
-
     struct Slot {
-        std::string   key; /* matches m_tex_map */
-        std::uint32_t width { 0 };
-        std::uint32_t height { 0 };
-        /* RGBA8 target lives in m_tex_map[key].slots[0] (transferred
-         * during CreateVideoTex). Pump retrieves it via lookup so the
-         * single owner stays in the cache. */
-        VmaImageParameters                           image; /* moved into m_tex_map */
-        std::shared_ptr<VideoPlaybackState>           playback;
-        std::unique_ptr<wavsen::video::VideoDecoder> decoder;
-        wavsen::video::Nv12Frame                     nv12_scratch;
-        wavsen::video::MetalFrameView                metal_scratch;
-        std::vector<std::uint8_t>                    rgba_scratch;
-        VmaBufferParameters                          upload_stage;
-        std::size_t                                  upload_stage_size { 0 };
-        double                                       pts_acc { 0.0 };
-        double                                       last_pts { -1.0 };
-        double                                       pts_origin {
-            std::numeric_limits<double>::quiet_NaN()
-        };
-        double                                       pts_offset { 0.0 };
-        double                                       frame_interval { 1.0 / 30.0 };
-        u64                                          applied_seek_sequence { 0 };
-        uint64_t                                     active_epoch { 0 };
-        bool                                         have_frame { false };
-        // VideoToolboxVk: latest zero-copy frame view, and a sticky flag that
-        // downgrades this slot to the CPU next_frame path if Metal import fails.
-        wavsen::video::MetalFrameView                metal_view;
-        bool                                         metal_fallback { false };
+        std::string key;
+        uint64_t active_epoch {};
+        std::unique_ptr<media::VideoSource> source;
+        mirage::metal::Image output;
+        bool tracked {};
     };
-    std::vector<std::unique_ptr<Slot>> slots;
-
-    const wavsen::video::Producer* ensureProducer(const Device& device, std::uint32_t width,
-                                                  std::uint32_t height) {
-        if (producer) return producer.get();
-        auto r =
-            wavsen::video::Producer::from_external(MakeExternalProducerInfo(device, width, height));
-        if (r.is_err()) {
-            rstd_warn(
-                "CreateVideoTex: shared-device producer unavailable; falling back to sw decode: {}",
-                std::move(r).unwrap_err().message);
-            return nullptr;
-        }
-        producer = std::move(r).unwrap();
-        return producer.get();
-    }
-
-    wavsen::video::YuvToRgba* ensureYuv(const Device& device, std::uint32_t width,
-                                        std::uint32_t height) {
-        if (yuv && width <= yuv_max_width && height <= yuv_max_height) return yuv.get();
-        auto next_w = std::max(width, yuv_max_width);
-        auto next_h = std::max(height, yuv_max_height);
-        auto r      = wavsen::video::YuvToRgba::create(device.instance_handle(),
-                                                       *device.gpu(),
-                                                       *device.handle(),
-                                                       device.graphics_queue().family_index,
-                                                       *device.graphics_queue().handle,
-                                                       next_w,
-                                                       next_h);
-        if (r.is_err()) {
-            rstd_error("CreateVideoTex: YuvToRgba create failed: {}",
-                       std::move(r).unwrap_err().message);
-            return nullptr;
-        }
-        yuv            = std::move(r).unwrap();
-        yuv_max_width  = next_w;
-        yuv_max_height = next_h;
-        return yuv.get();
-    }
+    mirage::metal::Device* device {};
+    bool hardware {}, manual {};
+    std::vector<Slot> slots;
+    std::vector<ImageParameters> initializations;
+    std::vector<mirage::metal::Video> videos;
+    std::vector<std::shared_ptr<wavsen::video::Frame>> frames;
 };
 
-ImageSlotsRef TextureCache::CreateVideoTex(Image& image,
-                                           std::shared_ptr<VideoPlaybackState> playback) {
-    if (image.slots.empty() || image.slots[0].mipmaps.empty()) return {};
-    auto& mip = image.slots[0].mipmaps[0];
-    if (! mip.videoStream || mip.videoSize <= 0 || mip.width <= 0 || mip.height <= 0) {
-        rstd_error("CreateVideoTex: incomplete video-tex slot for {}", image.key);
-        return {};
-    }
-
-    if (! m_video_registry) {
-        m_video_registry          = std::make_unique<VideoRegistry>();
-        m_video_registry->options = m_video_decode_options;
-    }
-    /* Pull the IBinaryStream back out of the opaque shared_ptr<void>
-     * the parser stored. The cast is safe because TextureAssetDecoder is
-     * the only writer and always populates with shared_ptr<IBinaryStream>
-     * via the converting constructor. */
-    std::shared_ptr<sr::fs::IBinaryStream> pkg_stream(
-        mip.videoStream, static_cast<sr::fs::IBinaryStream*>(mip.videoStream.get()));
-
-    auto slot = std::make_unique<VideoRegistry::Slot>();
-    slot->key = image.key;
-    slot->playback = std::move(playback);
-    /* NV12 chroma is 4:2:0 → both dimensions must be even. Keep the source
-     * dimensions: video decode must not be used as a quality/performance
-     * trade-off. */
-    slot->width  = static_cast<std::uint32_t>(mip.width | (mip.width & 1));
-    slot->height = static_cast<std::uint32_t>(mip.height | (mip.height & 1));
-    if (slot->width != static_cast<std::uint32_t>(mip.width))
-        slot->width = static_cast<std::uint32_t>(mip.width + 1);
-    if (slot->height != static_cast<std::uint32_t>(mip.height))
-        slot->height = static_cast<std::uint32_t>(mip.height + 1);
-
-    /* 1) Allocate the stable RGBA8 target. */
-    VkSamplerCreateInfo sampler_info {
-        .sType                   = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
-        .pNext                   = nullptr,
-        .magFilter               = ToVkType(image.header.sample.magFilter),
-        .minFilter               = ToVkType(image.header.sample.minFilter),
-        .mipmapMode              = VK_SAMPLER_MIPMAP_MODE_LINEAR,
-        .addressModeU            = ToVkType(image.header.sample.wrapS),
-        .addressModeV            = ToVkType(image.header.sample.wrapS),
-        .addressModeW            = ToVkType(image.header.sample.wrapT),
-        .anisotropyEnable        = false,
-        .maxAnisotropy           = 1.0f,
-        .compareEnable           = false,
-        .compareOp               = VK_COMPARE_OP_NEVER,
-        .minLod                  = 0.0f,
-        .maxLod                  = 1.0f,
-        .borderColor             = VK_BORDER_COLOR_INT_OPAQUE_BLACK,
-        .unnormalizedCoordinates = false,
-    };
-    VkExtent3D ext { slot->width, slot->height, 1 };
-    auto       img_opt = CreateImage(m_device,
-                                     ext,
-                                     /*miplevel=*/1u,
-                                     VK_FORMAT_R8G8B8A8_UNORM,
-                                     sampler_info,
-                                     VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
-                                         VK_IMAGE_USAGE_SAMPLED_BIT);
-    if (! img_opt) {
-        rstd_error("CreateVideoTex: VkImage allocation failed for {}", image.key);
-        return {};
-    }
-    slot->image = std::move(*img_opt);
-    AssignImageGeneration(slot->image);
-
-    /* 2) Initial layout + black clear is recorded with the first frame. This
-     * keeps the video image valid before its decoder produces output without
-     * forcing a standalone queue submit and full-device wait. */
-    m_pending_initializations.push_back(PendingImageInitialization {
-        .image        = ToImageParameters(slot->image),
-        .final_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-        .aspect       = VK_IMAGE_ASPECT_COLOR_BIT,
-        .clear_color  = true,
-    });
-
-    /* 3) Open the decoder. The factory hands out a fresh
-     * PkgRangedInputStream per trial; the captured shared_ptr keeps the
-     * underlying pkg file handle alive. */
-    auto factory = [pkg = pkg_stream,
-                    off = static_cast<std::int64_t>(mip.videoOffset),
-                    len = static_cast<std::int64_t>(
-                        mip.videoSize)]() -> std::unique_ptr<wavsen::video::IInputStream> {
-        return std::make_unique<PkgRangedInputStream>(pkg, off, len);
-    };
-    auto                    requested_hwdec = ParseHwdec(m_video_registry->options.hwdec);
-    wavsen::video::OpenOpts opts {
-        requested_hwdec,
-        {},
-    };
-    const wavsen::video::Producer* producer = nullptr;
-    if (NeedsSharedVulkanProducer(requested_hwdec)) {
-        producer = m_video_registry->ensureProducer(m_device, slot->width, slot->height);
-        if (! producer) opts.hwaccel = wavsen::video::HwAccel::None;
-    }
-    auto dec_r = wavsen::video::VideoDecoder::open_from_stream(std::move(factory),
-                                                               slot->width,
-                                                               slot->height,
-                                                               /*loop=*/true,
-                                                               producer,
-                                                               opts);
-    if (dec_r.is_err()) {
-        rstd_error("CreateVideoTex: open_from_stream failed for {}: {}",
-                   image.key,
-                   dec_r.unwrap_err().message);
-        return {};
-    }
-    slot->decoder = std::move(dec_r).unwrap();
-    if (slot->playback) slot->playback->PublishTime(0.0, slot->decoder->duration());
-    const double frame_interval = slot->decoder->frame_duration_seconds();
-    if (std::isfinite(frame_interval) && frame_interval > 0.0 && frame_interval < 1.0) {
-        slot->frame_interval = frame_interval;
-    }
-    rstd_info("CreateVideoTex: {} hwdec={} decoder kind={}",
-              image.key,
-              HwdecLabel(requested_hwdec),
-              FrameKindLabel(slot->decoder->kind()));
-
-    /* 4) Move VkImage ownership into m_tex_map[key] (the canonical
-     * texture cache) and keep VideoRegistry::Slot referencing it by
-     * key — Pump fetches via lookup. This avoids dual ownership of
-     * VmaImageParameters (move-only) while keeping the same VkImage
-     * handle stable across frames. */
-    ImageSlots img_slots {};
-    img_slots.slots.resize(1);
-    img_slots.slots[0]   = std::move(slot->image);
-    m_tex_map[image.key] = std::move(img_slots);
-    m_video_registry->slots.push_back(std::move(slot));
-    return m_tex_map[image.key];
+void TextureCache::SetVideoOutput(mirage::metal::Device& output, bool hardware, bool manual) {
+    m_video_registry = std::make_unique<VideoRegistry>();
+    m_video_registry->device = &output;
+    m_video_registry->hardware = hardware;
+    m_video_registry->manual = manual;
 }
 
-void TextureCache::PumpVideoTextures(double dt_seconds) {
-    if (! m_video_registry || m_video_registry->slots.empty()) return;
+ImageSlotsRef TextureCache::CreateVideoTex(Image& image, std::shared_ptr<VideoPlaybackState> playback) {
+    if (!m_video_registry || image.slots.empty() || image.slots[0].mipmaps.empty()) return {};
+    auto& registry = *m_video_registry;
+    auto& mip = image.slots[0].mipmaps[0];
+    if (!mip.videoStream || mip.videoSize <= 0 || mip.width <= 0 || mip.height <= 0) return {};
+    VkExtent3D extent { (uint32_t(mip.width) + 1) & ~1u, (uint32_t(mip.height) + 1) & ~1u, 1 };
+    TextureKey key { .width = mip.width, .height = mip.height, .sample = image.header.sample,
+                     .mipmap_level = 1 };
+    auto result = CreateImage(m_device, extent, 1, VK_FORMAT_R8G8B8A8_UNORM, GenSamplerInfo(key),
+                              VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+    if (!result) return {};
+    AssignImageGeneration(*result);
+    const auto params = ToImageParameters(*result);
+    VideoRegistry::Slot slot { .key = image.key, .active_epoch = m_video_activity_epoch };
+    slot.output = registry.device->importTexture(ExportMetalTexture(m_device, params), slot.tracked);
+    if (!slot.output) return {};
+    slot.source = std::make_unique<media::VideoSource>(mip, std::move(playback), registry.hardware);
+    registry.initializations.push_back(params);
+    registry.slots.push_back(std::move(slot));
+    auto& textures = m_tex_map[image.key];
+    textures.slots.push_back(std::move(*result));
+    return textures;
+}
 
-    static const bool k_pump_timing = [] {
-        std::FILE* f = std::fopen("/tmp/sr-frame-timing", "r");
-        if (f != nullptr) { std::fclose(f); return true; }
-        return false;
-    }();
-    using pump_clock = std::chrono::steady_clock;
-    static double   s_decode_ms { 0 }, s_convert_ms { 0 };
-    static uint32_t s_pump_frames { 0 };
-    static auto     s_pump_window = pump_clock::now();
-    double          f_decode_ms { 0 }, f_convert_ms { 0 };
+bool TextureCache::HasVideoInitializations() const {
+    return m_video_registry && !m_video_registry->initializations.empty();
+}
 
-    auto advance_slot_pts = [](VideoRegistry::Slot& s, double raw_pts) {
-        double next_pts = -1.0;
-        if (std::isfinite(raw_pts) && raw_pts >= 0.0) {
-            if (! std::isfinite(s.pts_origin)) s.pts_origin = raw_pts;
-            const double normalized = raw_pts - s.pts_origin + s.pts_offset;
-            if (std::isfinite(normalized) && normalized >= 0.0 &&
-                (s.last_pts < 0.0 || normalized > s.last_pts)) {
-                next_pts = normalized;
-            }
+void TextureCache::RecordVideoInitializations(vvk::CommandBuffer& command) {
+    for (const auto& image : m_video_registry->initializations)
+        RecordQueuedImageInitialization(command, image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                         VK_IMAGE_ASPECT_COLOR_BIT, false);
+    m_video_registry->initializations.clear();
+}
+
+bool TextureCache::PumpVideoTextures(double dt_seconds) {
+    if (!m_video_registry || m_video_registry->slots.empty()) return true;
+    auto& registry = *m_video_registry;
+    registry.videos.clear();
+    registry.frames.clear();
+    bool tracked = true;
+    for (auto& slot : registry.slots)
+        if (slot.active_epoch == m_video_activity_epoch) slot.source->schedule(dt_seconds);
+    for (auto& slot : registry.slots) {
+        if (slot.active_epoch != m_video_activity_epoch) continue;
+        if (!slot.source->prepare(registry.manual, slot.output, registry.videos, registry.frames)) {
+            rstd_error("scene video unavailable: {}", slot.key);
+            return false;
         }
-        if (next_pts < 0.0) {
-            next_pts = (s.last_pts >= 0.0) ? (s.last_pts + s.frame_interval) : 0.0;
-        }
-        s.last_pts = next_pts;
-    };
-
-    for (auto& up : m_video_registry->slots) {
-        auto& s = *up;
-        if (s.active_epoch != m_video_activity_epoch) continue;
-
-        double advance_seconds = dt_seconds;
-        if (s.playback) {
-            const auto state = s.playback->Snapshot();
-            if (state.seek_sequence != s.applied_seek_sequence) {
-                auto seeked              = s.decoder->seek(state.seek_seconds);
-                s.applied_seek_sequence  = state.seek_sequence;
-                if (seeked.is_err()) {
-                    rstd_error("PumpVideoTextures[{}]: seek: {}",
-                               s.key,
-                               std::move(seeked).unwrap_err().message);
-                } else {
-                    s.pts_acc    = state.seek_seconds;
-                    s.last_pts   = -1.0;
-                    s.pts_origin = std::numeric_limits<double>::quiet_NaN();
-                    s.pts_offset = state.seek_seconds;
-                    s.have_frame = false;
-                }
-            }
-            if (! state.playing) {
-                s.playback->PublishTime(s.pts_acc, s.decoder->duration());
-                continue;
-            }
-            advance_seconds *= state.rate;
-        }
-        s.pts_acc += advance_seconds;
-        if (s.playback) s.playback->PublishTime(s.pts_acc, s.decoder->duration());
-
-        auto it = m_tex_map.find(s.key);
-        if (it == m_tex_map.end() || it->second.slots.empty()) continue;
-        ImageParameters ip = ToImageParameters(it->second.slots[0]);
-
-        const auto                  fkind = s.decoder->kind();
-        wavsen::video::VkFrameView  vkv {};
-        const bool supported_frame_kind =
-            fkind == wavsen::video::FrameKind::VulkanShared ||
-            fkind == wavsen::video::FrameKind::Sw ||
-            fkind == wavsen::video::FrameKind::VideoToolboxSw ||
-            fkind == wavsen::video::FrameKind::VideoToolboxVk;
-        if (! supported_frame_kind) {
-            rstd_error("PumpVideoTextures[{}]: unsupported decoded frame kind {}",
-                       s.key,
-                       FrameKindLabel(fkind));
-            continue;
-        }
-        // Zero-copy Metal path is live only while import keeps succeeding;
-        // a failure sets metal_fallback and this slot decodes to CPU NV12.
-        const bool use_metal =
-            fkind == wavsen::video::FrameKind::VideoToolboxVk && ! s.metal_fallback;
-
-        /* Catch up to wall time without downloading every obsolete 4K frame.
-         * For software/VideoToolbox frames we advance stale decoder output
-         * cheaply, then transfer and convert only the newest frame that can
-         * actually be presented this tick. */
-        bool got_new = false;
-        constexpr int kMaxAdvancePerTick = 12;
-        for (int i = 0; i < kMaxAdvancePerTick; ++i) {
-            if (s.last_pts >= 0.0 && s.last_pts > s.pts_acc) break;
-
-            rstd::Result<wavsen::video::NextFrame, wavsen::video::Error> r =
-                rstd::Ok(wavsen::video::NextFrame::Ok);
-            double discarded_pts = -1.0;
-            const bool discard = fkind != wavsen::video::FrameKind::VulkanShared && ! use_metal &&
-                                 s.last_pts >= 0.0 &&
-                                 s.last_pts + s.frame_interval < s.pts_acc &&
-                                 i + 1 < kMaxAdvancePerTick;
-            if (discard) {
-                r = s.decoder->discard_frame(discarded_pts);
-            } else if (use_metal) {
-                r = s.decoder->next_metal_frame(s.metal_scratch);
-            } else {
-                switch (fkind) {
-                case wavsen::video::FrameKind::VulkanShared:
-                    r = s.decoder->next_vk_frame(vkv);
-                    break;
-                case wavsen::video::FrameKind::Sw: r = s.decoder->next_frame(s.nv12_scratch); break;
-                case wavsen::video::FrameKind::VideoToolboxSw:
-                    r = s.decoder->next_frame(s.nv12_scratch);
-                    break;
-                default: break;
-                }
-            }
-            if (r.is_err()) {
-                rstd_error("PumpVideoTextures[{}]: decode {}: {}",
-                           s.key,
-                           FrameKindLabel(fkind),
-                           std::move(r).unwrap_err().message);
-                break;
-            }
-            auto kind = r.unwrap();
-            if (kind == wavsen::video::NextFrame::Eof) {
-                s.pts_acc    = 0.0;
-                s.last_pts   = -1.0;
-                s.pts_origin = std::numeric_limits<double>::quiet_NaN();
-                s.pts_offset = 0.0;
-                break;
-            }
-            const bool decoder_looped = kind == wavsen::video::NextFrame::Looped;
-            if (decoder_looped) {
-                s.pts_origin = std::numeric_limits<double>::quiet_NaN();
-                s.last_pts   = -1.0;
-                s.pts_offset = 0.0;
-            }
-            double frame_pts = discarded_pts;
-            if (! discard) {
-                if (use_metal) {
-                    frame_pts = s.metal_scratch.pts_seconds;
-                } else {
-                    switch (fkind) {
-                    case wavsen::video::FrameKind::VulkanShared: frame_pts = vkv.pts_seconds; break;
-                    case wavsen::video::FrameKind::Sw:
-                    case wavsen::video::FrameKind::VideoToolboxSw:
-                        frame_pts = s.nv12_scratch.pts_seconds;
-                        break;
-                    default: break;
-                    }
-                }
-            }
-            advance_slot_pts(s, frame_pts);
-            if (! discard) got_new = true;
-            if (decoder_looped) {
-                s.pts_acc = std::max(s.last_pts, 0.0);
-                break;
-            }
-            if (discard) continue;
-
-            break; // one transfer/conversion/upload per presented frame
-        }
-        if (! got_new && s.have_frame) continue; /* nothing to upload */
-        if (! got_new) continue;
-
-        std::uint32_t cs_id = 0;
-        std::uint32_t cr_id = 0;
-        if (use_metal) {
-            cs_id = s.metal_scratch.colorspace;
-            cr_id = s.metal_scratch.color_range;
-        } else {
-            switch (fkind) {
-            case wavsen::video::FrameKind::VulkanShared:
-                cs_id = vkv.colorspace;
-                cr_id = vkv.color_range;
-                break;
-            case wavsen::video::FrameKind::Sw:
-            case wavsen::video::FrameKind::VideoToolboxSw:
-                cs_id = s.nv12_scratch.colorspace;
-                cr_id = s.nv12_scratch.color_range;
-                break;
-            default: break;
-            }
-        }
-        const auto color_matrix =
-            wavsen::video::make_color_matrix(static_cast<wavsen::video::ColorSpace>(cs_id),
-                                             static_cast<wavsen::video::ColorRange>(cr_id));
-
-        auto upload_rgba = [&](const std::vector<std::uint8_t>& rgba) -> bool {
-            const std::size_t bytes = static_cast<std::size_t>(s.width) * s.height * 4;
-            if (rgba.size() < bytes) return false;
-
-            if (! s.upload_stage.handle || s.upload_stage_size < bytes) {
-                s.upload_stage      = {};
-                s.upload_stage_size = 0;
-                if (! CreateStagingBuffer(m_device.vma_allocator(), bytes, s.upload_stage))
-                    return false;
-                s.upload_stage_size = bytes;
-            }
-            {
-                void* v = nullptr;
-                VVK_CHECK_ACT(return false, s.upload_stage.handle.MapMemory(&v));
-                std::memcpy(v, rgba.data(), bytes);
-                s.upload_stage.handle.UnMapMemory();
-            }
-
-            PendingImageUpload up {};
-            up.image        = ip;
-            up.buffer       = *s.upload_stage.handle;
-            up.image_extent = VkExtent3D { s.width, s.height, 1 };
-            m_pending_uploads.push_back(std::move(up));
-            return true;
-        };
-
-        auto* yuv = m_video_registry->ensureYuv(m_device, s.width, s.height);
-        if (! yuv) {
-            // GPU converter unavailable: metal zero-copy can't run, so drop
-            // this slot to the CPU download path from the next tick on.
-            if (use_metal) s.metal_fallback = true;
-            if (fkind == wavsen::video::FrameKind::Sw ||
-                fkind == wavsen::video::FrameKind::VideoToolboxSw ||
-                fkind == wavsen::video::FrameKind::VideoToolboxVk) {
-                if (! ConvertNv12ToRgba(s.nv12_scratch, color_matrix, s.rgba_scratch)) {
-                    rstd_error("PumpVideoTextures[{}]: CPU NV12->RGBA conversion failed", s.key);
-                    continue;
-                }
-                if (! upload_rgba(s.rgba_scratch)) {
-                    rstd_error("PumpVideoTextures[{}]: CPU RGBA upload failed", s.key);
-                    continue;
-                }
-                s.have_frame = true;
-            }
-            continue;
-        }
-
-        rstd::Result<int, wavsen::video::Error> cv = rstd::Ok(-1);
-        if (use_metal) {
-            cv = yuv->convert_metal_frame(s.metal_scratch.pixel_buffer,
-                                          s.metal_scratch.width,
-                                          s.metal_scratch.height,
-                                          ip.handle,
-                                          s.width,
-                                          s.height,
-                                          color_matrix,
-                                          wavsen::video::ConvertTarget::SampledLocal);
-            if (cv.is_err()) {
-                // One-time downgrade to the CPU download path; the same
-                // decoder serves next_frame without reopening.
-                rstd_warn("PumpVideoTextures[{}]: metal zero-copy failed ({}), "
-                          "falling back to CPU download",
-                          s.key,
-                          std::move(cv).unwrap_err().message);
-                s.metal_fallback = true;
-                continue;
-            }
-        } else {
-            switch (fkind) {
-            case wavsen::video::FrameKind::VulkanShared: {
-                wavsen::video::YuvToRgba::VkFrameImports im {};
-                im.y_image           = vkv.img[0];
-                im.uv_image          = vkv.plane_count > 1 ? vkv.img[1] : VK_NULL_HANDLE;
-                im.y_sem             = vkv.sem[0];
-                im.uv_sem            = vkv.plane_count > 1 ? vkv.sem[1] : vkv.sem[0];
-                im.y_sem_val_in_out  = &vkv.sem_value[0];
-                im.uv_sem_val_in_out = vkv.plane_count > 1 ? &vkv.sem_value[1] : &vkv.sem_value[0];
-                im.y_layout_in_out   = &vkv.layout[0];
-                im.uv_layout_in_out  = vkv.plane_count > 1 ? &vkv.layout[1] : &vkv.layout[0];
-                im.y_qf_in_out       = &vkv.queue_family[0];
-                im.uv_qf_in_out = vkv.plane_count > 1 ? &vkv.queue_family[1] : &vkv.queue_family[0];
-                im.src_w        = vkv.width;
-                im.src_h        = vkv.height;
-                im.bit_depth    = vkv.bit_depth;
-                cv              = yuv->convert_av_vk_frame(im,
-                                                          ip.handle,
-                                                          s.width,
-                                                          s.height,
-                                                          color_matrix,
-                                                          wavsen::video::ConvertTarget::SampledLocal);
-                break;
-            }
-            case wavsen::video::FrameKind::Sw:
-            case wavsen::video::FrameKind::VideoToolboxSw:
-            case wavsen::video::FrameKind::VideoToolboxVk:
-                cv = yuv->convert_nv12(ip.handle,
-                                       s.width,
-                                       s.height,
-                                       s.nv12_scratch.data.data(),
-                                       s.nv12_scratch.data.size(),
-                                       color_matrix,
-                                       wavsen::video::ConvertTarget::SampledLocal);
-                break;
-            default: break;
-            }
-            if (cv.is_err()) {
-                rstd_error("PumpVideoTextures[{}]: yuv conversion {}: {}",
-                           s.key,
-                           FrameKindLabel(fkind),
-                           std::move(cv).unwrap_err().message);
-                continue;
-            }
-        }
-        CloseSyncFd(std::move(cv).unwrap());
-        s.have_frame = true;
+        tracked &= slot.tracked;
     }
+    if (registry.videos.empty()) return true;
+    mirage::metal::Frame frame;
+    frame.videos = registry.videos;
+    if (!registry.device->submit(frame)) return false;
+    if (!tracked) registry.device->wait();
+    return true;
 }
 
 bool TextureCache::UploadFontAtlasRegion(const std::string& key, const std::uint8_t* atlas,
@@ -1323,14 +717,6 @@ void TextureCache::AssignImageGeneration(VmaImageParameters& image) {
     image.generation = nextImageGeneration();
 }
 
-void TextureCache::SetVideoDecodeOptions(VideoDecodeOptions options) {
-    m_video_decode_options = std::move(options);
-    if (m_video_registry) {
-        m_video_registry->options = m_video_decode_options;
-        if (m_video_registry->slots.empty()) m_video_registry->producer.reset();
-    }
-}
-
 void TextureCache::BeginVideoTextureActivity() {
     ++m_video_activity_epoch;
     // Keep zero as the sentinel for a slot that has never been referenced by
@@ -1341,8 +727,8 @@ void TextureCache::BeginVideoTextureActivity() {
 void TextureCache::MarkVideoTextureActive(std::string_view key) {
     if (! m_video_registry) return;
     for (auto& slot : m_video_registry->slots) {
-        if (slot && slot->key == key) {
-            slot->active_epoch = m_video_activity_epoch;
+        if (slot.key == key) {
+            slot.active_epoch = m_video_activity_epoch;
             return;
         }
     }
@@ -1351,7 +737,12 @@ void TextureCache::MarkVideoTextureActive(std::string_view key) {
 void TextureCache::Clear() {
     m_tex_map.clear();
     ClearTransientGraphResources();
-    if (m_video_registry) m_video_registry->slots.clear();
+    if (m_video_registry) {
+        m_video_registry->slots.clear();
+        m_video_registry->initializations.clear();
+        m_video_registry->frames.clear();
+        m_video_registry->videos.clear();
+    }
     m_video_activity_epoch = 0;
     m_pending_initializations.clear();
     m_pending_uploads.clear();
@@ -1363,7 +754,7 @@ void TextureCache::RetainImportedTextures(std::span<const std::string> keys) {
     // Hidden videos retain playback state and decoder position. Their activity
     // epoch already stops decoding; do not restart them as an image-cache eviction.
     if (m_video_registry)
-        for (const auto& slot : m_video_registry->slots) retained.insert(slot->key);
+        for (const auto& slot : m_video_registry->slots) retained.insert(slot.key);
     std::unordered_set<VkImage> retired_images;
     for (const auto& [key, texture] : m_tex_map) {
         if (retained.contains(key)) continue;

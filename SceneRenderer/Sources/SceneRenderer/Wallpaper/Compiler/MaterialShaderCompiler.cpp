@@ -14,6 +14,9 @@ import sr.types;
 import rstd.log;
 import rstd.cppstd;
 import sr.shader_compile;
+#if SR_VULKAN
+import sr.vulkan_shader;
+#endif
 import sr.scene;
 import sr.pkg_asset_version;
 import sr.utils;
@@ -21,7 +24,13 @@ import :shader_lex;
 
 static constexpr std::string_view SHADER_PLACEHOLD { "__SHADER_PLACEHOLD__" };
 
-#define SHADER_DIR    "spvs03"
+#if SR_VULKAN
+#define SHADER_DIR "vulkan-ir-1"
+static constexpr std::string_view kShaderCacheSalt { "SceneRenderer-HLSL-Vulkan-glslang16.3-v2" };
+#else
+#define SHADER_DIR "metal-ir-1"
+static constexpr std::string_view kShaderCacheSalt { "SceneRenderer-HLSL-Metal-glslang16.3-v1" };
+#endif
 #define SHADER_SUFFIX "spvs"
 
 using namespace sr;
@@ -294,7 +303,7 @@ float2   _ww_mul(float2x2 M, float2   v) { return mul(v, M); }
 float3   _ww_mul(float3x3 M, float3   v) { return mul(v, M); }
 float4   _ww_mul(float4x4 M, float4   v) { return mul(v, M); }
 // Rectangular variants (`mat4x3 g_Bones[]` -> HLSL float4x3). Vec-first and
-// matrix-first WE callsites both appear; keep row-vector semantics so MoltenVK's
+// matrix-first WE callsites both appear; keep row-vector semantics so the translator's
 // MSL backend does not have to reconstruct a transposed temporary.
 float3   _ww_mul(float4   v, float4x3 M) { return mul(v, M); }
 float3   _ww_mul(float4x3 M, float4   v) { return mul(v, M); }
@@ -1078,9 +1087,9 @@ inline std::string Preprocessor(const std::string& in_src, ShaderType type, cons
     // only live declarations.
     // All stages route through glslang's HLSL frontend. Bridging macros in
     // the prologue turn GLSL types/intrinsics into HLSL equivalents.
-    vulkan::SourceLang lang = vulkan::SourceLang::Hlsl;
+    sr::shader::SourceLang lang = sr::shader::SourceLang::Hlsl;
     std::string        src;
-    if (! vulkan::Preprocess(with_prologue, type, lang, src)) {
+    if (! sr::shader::Preprocess(with_prologue, type, lang, src)) {
         // Fall through: subsequent compile will fail loudly with the same
         // diagnostics. Keep with_prologue so the failing path matches what
         // a developer would see if they bypassed the preprocess step.
@@ -1421,9 +1430,6 @@ inline std::string EmitStageIOLayout(std::vector<IODecl> decls, bool is_input) {
     return out;
 }
 
-// HLSL-side struct emission for the GS synth. Drops `[[vk::location(N)]]`
-// for the same reason as EmitVSFSStruct — glslang's HLSL frontend collapses
-// every element of an explicitly-located array onto the same Location.
 inline std::string EmitGSHLSLStruct(std::string_view name, std::vector<IODecl> decls) {
     decls.erase(std::remove_if(decls.begin(),
                                decls.end(),
@@ -1446,17 +1452,37 @@ inline std::string EmitGSHLSLStruct(std::string_view name, std::vector<IODecl> d
     return out;
 }
 
-// HLSL-side struct emission for VS/FS entry points. Same as the GS variant
-// but the SV_Position field is included only when the struct represents a
-// VS output / FS input (HLSL needs it for rasterizer setup); attributes
-// (VS input) don't carry it.
-//
-// No `[[vk::location(N)]]` is emitted. glslang's HLSL frontend has a known
-// bug: `[[vk::location(N)]] TYPE FIELD[K]` puts every element of the array
-// at Location N (instead of N, N+1, …, N+K-1). Dropping the explicit
-// attribute lets glslang auto-assign sequential locations in declaration
-// order. Both VS and FS sort fields alphabetically over the same
-// cross-stage union, so the location assignment is stable across stages.
+inline std::size_t ParseArrayCount(std::string_view arr) {
+    if (arr.size() < 3 || arr.front() != '[' || arr.back() != ']') return 1;
+    std::string_view inner = arr.substr(1, arr.size() - 2);
+    std::size_t      n     = 0;
+    for (char c : inner) {
+        if (c == ' ' || c == '\t') continue;
+        if (c < '0' || c > '9') return 1;
+        n = n * 10 + (std::size_t)(c - '0');
+    }
+    return n == 0 ? 1 : n;
+}
+
+inline std::size_t PackedScalars(const IODecl& field) {
+    if (ToHLSLType(field.type) != "float") return 0;
+    auto n = ParseArrayCount(field.array);
+    return n >= 4 && n <= 124 && n % 4 == 0 ? n : 0;
+}
+
+inline void CopyVarying(std::string& out, const IODecl& field, bool output) {
+    const auto count = PackedScalars(field);
+    for (std::size_t i = 0; i < std::max<std::size_t>(1, count); ++i) {
+        std::string value = field.name;
+        std::string member = (output ? "_ww_out." : "_ww_in.") + field.name;
+        if (count) {
+            value += "[" + std::to_string(i) + "]";
+            member += "[" + std::to_string(i / 4) + "][" + std::to_string(i % 4) + "]";
+        }
+        out += "    " + (output ? member : value) + " = " + (output ? value : member) + ";\n";
+    }
+}
+
 inline std::string EmitVSFSStruct(std::string_view name, std::vector<IODecl> decls,
                                   bool include_sv_position) {
     decls.erase(std::remove_if(decls.begin(),
@@ -1476,6 +1502,10 @@ inline std::string EmitVSFSStruct(std::string_view name, std::vector<IODecl> dec
         out += "    float4 _ww_sv_position : SV_Position;\n";
     }
     for (const auto& d : decls) {
+        if (auto n = include_sv_position ? PackedScalars(d) : 0) {
+            out += "    float4 " + d.name + "[" + std::to_string(n / 4) + "] : " + d.name + ";\n";
+            continue;
+        }
         out += "    " + ToHLSLType(d.type) + " " + d.name + d.array + " : " + d.name + ";\n";
     }
     out += "};\n";
@@ -1536,7 +1566,7 @@ inline SynthOutput SynthesizeHLSLEntry(ShaderType stage, std::vector<IODecl> att
         out += "    _ww_out._ww_sv_position = gl_Position;\n";
         for (const auto& v : varyings) {
             if (v.name == "gl_Position" || v.name == "_ww_sv_position") continue;
-            out += "    _ww_out." + v.name + " = " + v.name + ";\n";
+            CopyVarying(out, v, true);
         }
         out += "    return _ww_out;\n";
         out += "}\n";
@@ -1546,7 +1576,7 @@ inline SynthOutput SynthesizeHLSLEntry(ShaderType stage, std::vector<IODecl> att
         out += "    gl_FragCoord = _ww_in._ww_sv_position;\n";
         for (const auto& v : varyings) {
             if (v.name == "gl_Position" || v.name == "_ww_sv_position") continue;
-            out += "    " + v.name + " = _ww_in." + v.name + ";\n";
+            CopyVarying(out, v, false);
         }
         out += "    shader_main();\n";
         out += "    if (g_MirageClampCoverage > 0.5) glOutColor.a = saturate(glOutColor.a);\n";
@@ -1606,18 +1636,6 @@ struct UniformLayout {
     std::size_t      align;
     std::size_t      size;
 };
-
-inline std::size_t ParseArrayCount(std::string_view arr) {
-    if (arr.size() < 3 || arr.front() != '[' || arr.back() != ']') return 1;
-    std::string_view inner = arr.substr(1, arr.size() - 2);
-    std::size_t      n     = 0;
-    for (char c : inner) {
-        if (c == ' ' || c == '\t') continue;
-        if (c < '0' || c > '9') return 1;
-        n = n * 10 + (std::size_t)(c - '0');
-    }
-    return n == 0 ? 1 : n;
-}
 
 inline UniformLayout LayoutUniform(std::string_view ty) {
     const auto [base_ty, array] = SplitUniformType(ty);
@@ -1701,7 +1719,11 @@ void ShapeShaderDefaults(std::span<const WPShaderUnit> units, WPShaderInfo& info
 // member with the std140 (register, component) overrides the auto-packing.
 inline std::string EmitCBufferStd140(const Map<std::string, std::string>& uniforms_union) {
     std::string out;
+#if SR_VULKAN
     out += "[[vk::binding(0, 0)]] cbuffer ww_Uniforms {\n";
+#else
+    out += "cbuffer ww_Uniforms : register(b0) {\n";
+#endif
     std::size_t offset = 0;
     for (const auto& [name, ty] : uniforms_union) {
         const auto  layout    = LayoutUniform(ty);
@@ -1721,7 +1743,7 @@ inline std::string EmitCBufferStd140(const Map<std::string, std::string>& unifor
                                     layout.hlsl_ty == "float4x3";
         out += "    ";
         if (is_square_matrix) out += "column_major ";
-        // MoltenVK/SPIRV-Cross flips column_major rectangular cbuffer matrices
+        // SPIRV-Cross flips column_major rectangular cbuffer matrices
         // relative to identical local HLSL matrix types. WE's rectangular
         // uniforms are std140 column arrays (notably mat4x3 g_Bones), which
         // match HLSL row_major floatCxR storage and keep the Metal type shape
@@ -1869,9 +1891,6 @@ Finalprocessor(const WPShaderUnit& unit, const WPPreprocessorInfo* pre,
         uniform_block += EmitCBufferStd140(uniforms_union);
     }
 
-    // Texture2D + paired SamplerState per stripped sampler. Bindings start
-    // at 1 (binding 0 holds the ww_Uniforms cbuffer). `vk::combinedImageSampler`
-    // marks the pair as a single descriptor on the Vulkan side.
     Set<std::string> sampler_seen;
     std::string      sampler_block;
     if (! sampler_decls.empty()) sampler_block += "\n// === auto-generated samplers (HLSL) ===\n";
@@ -1880,11 +1899,21 @@ Finalprocessor(const WPShaderUnit& unit, const WPPreprocessorInfo* pre,
         if (! sampler_seen.insert(s.name).second) continue;
         const char* tex_ty   = HLSLSamplerType(s.sampler_type);
         const char* state_ty = HLSLSamplerStateType(s.sampler_type);
+#if SR_VULKAN
+        const auto slot = std::find(WE_GLTEX_NAMES.begin(), WE_GLTEX_NAMES.end(), s.name);
+        const auto binding = slot == WE_GLTEX_NAMES.end() ? WE_GLTEX_NAMES.size() + sampler_idx :
+                             static_cast<usize>(slot - WE_GLTEX_NAMES.begin()) + 1;
         sampler_block += "[[vk::combinedImageSampler]][[vk::binding(" +
-                         std::to_string(sampler_idx) + ", 0)]] " + tex_ty + " " + s.name + ";\n";
+                         std::to_string(binding) + ", 0)]] " + tex_ty + " " + s.name + ";\n";
         sampler_block += "[[vk::combinedImageSampler]][[vk::binding(" +
-                         std::to_string(sampler_idx) + ", 0)]] " + state_ty + " " + s.name +
+                         std::to_string(binding) + ", 0)]] " + state_ty + " " + s.name +
                          "_ww_sampler;\n";
+#else
+        sampler_block += std::string(tex_ty) + " " + s.name + " : register(t" +
+                         std::to_string(sampler_idx) + ");\n";
+        sampler_block += std::string(state_ty) + " " + s.name + "_ww_sampler : register(s" +
+                         std::to_string(sampler_idx) + ");\n";
+#endif
         ++sampler_idx;
     }
 
@@ -1897,11 +1926,9 @@ Finalprocessor(const WPShaderUnit& unit, const WPPreprocessorInfo* pre,
 }
 
 inline std::string GenSha1(std::span<const WPShaderUnit> units) {
-    static constexpr std::string_view kShaderCacheSalt {
-        "SceneRenderer-HLSL-MoltenVK-coverage-v6"
-    };
     std::string shas(kShaderCacheSalt);
     for (auto& unit : units) {
+        shas += std::to_string(static_cast<unsigned>(unit.stage));
         shas += utils::genSha1(unit.src);
     }
     return utils::genSha1(shas);
@@ -1913,35 +1940,33 @@ inline std::string GetCachePath(std::string_view scene_id, std::string_view file
 
 inline bool LoadShaderFromFile(std::vector<ShaderCode>& codes, fs::IBinaryStream& file) {
     codes.clear();
-    i32 ver = ReadShaderCacheVersion(file);
-
-    usize count = file.ReadUint32();
-    rstd_assert(count <= 16 && count >= 0);
-    if (count > 16) return false;
-
-    codes.resize(count);
-    for (usize i = 0; i < count; i++) {
-        auto& c = codes[i];
-
-        u32 size = file.ReadUint32();
-        rstd_assert(size % 4 == 0);
-        if (size % 4 != 0) return false;
-
+    if (file.Size() < 13 || file.Size() > 32 * 1024 * 1024 || ReadShaderCacheVersion(file) != 2)
+        return false;
+    if (file.ReadUint32() != 2) return false;
+    codes.resize(2);
+    for (auto& c : codes) {
+        const u32 size = file.ReadUint32();
+        if (size < 20 || size % 4 || size > file.Size() - file.Tell()) return false;
         c.resize(size / 4);
-        file.Read((char*)c.data(), size);
+        if (file.Read(c.data(), size) != size || c[0] != 0x07230203) return false;
+        std::array<char, 40> digest;
+        if (file.Read(digest.data(), digest.size()) != digest.size() ||
+            utils::genSha1({ reinterpret_cast<const char*>(c.data()), size }) !=
+                std::string_view(digest.data(), digest.size())) return false;
     }
+    if (file.Tell() != file.Size()) return false;
     return true;
 }
 
 inline bool SaveShaderToFile(std::span<const ShaderCode> codes, fs::IBinaryStreamW& file) {
-    char nop[256] { '\0' };
-
-    if (! WriteShaderCacheVersion(file, 1) || ! file.WriteUint32((u32)codes.size())) return false;
+    if (!WriteShaderCacheVersion(file, 2) || !file.WriteUint32((u32)codes.size())) return false;
     for (const auto& c : codes) {
         u32 size = (u32)c.size() * 4;
-        if (! file.WriteUint32(size) || ! file.WriteAll(c.data(), size)) return false;
+        const auto digest = utils::genSha1({ reinterpret_cast<const char*>(c.data()), size });
+        if (!file.WriteUint32(size) || !file.WriteAll(c.data(), size) ||
+            !file.WriteAll(digest.data(), digest.size())) return false;
     }
-    return file.WriteAll(nop, sizeof(nop));
+    return true;
 }
 
 } // namespace
@@ -2059,8 +2084,6 @@ std::string WPShaderParser::PreShaderHeader(const std::string& src, const Combos
     return pre + user_src;
 }
 
-void WPShaderParser::InitGlslang() { vulkan::InitProcess(); }
-void WPShaderParser::FinalGlslang() { vulkan::FinalizeProcess(); }
 
 namespace
 {
@@ -2157,7 +2180,7 @@ std::string ProcessShaderCacheKey(std::span<const WPShaderUnit> units,
     // BuildShaderRecord contains raw per-stage sources, combo values and
     // texture-component configuration. Salt it independently from the disk
     // SPIR-V format so either cache can evolve without accepting stale data.
-    std::string material { "SceneRenderer-process-shader-v2\n" };
+    std::string material { kShaderCacheSalt };
     material += Dump(BuildShaderRecord({}, units, shader_info, texs));
     return utils::genSha1(material);
 }
@@ -2221,7 +2244,7 @@ bool WPShaderParser::CompileToSpv(std::string_view scene_id, std::span<WPShaderU
         // the longest stage.
         auto uniforms_union = BuildUniformUnion(units);
 
-        std::vector<vulkan::ShaderCompUnit> vunits(units.size());
+        std::vector<sr::shader::ShaderCompUnit> vunits(units.size());
         for (usize i = 0; i < units.size(); i++) {
             auto&               unit     = units[i];
             auto&               vunit    = vunits[i];
@@ -2233,16 +2256,15 @@ bool WPShaderParser::CompileToSpv(std::string_view scene_id, std::span<WPShaderU
 
             vunit.src   = unit.src;
             vunit.stage = unit.stage;
-            vunit.lang  = vulkan::SourceLang::Hlsl;
+            vunit.lang  = sr::shader::SourceLang::Hlsl;
         }
 
-        vulkan::ShaderCompOpt opt;
-        opt.target   = vulkan::VulkanTarget::Vulkan_1_1;
+        sr::shader::ShaderCompOpt opt;
         opt.optimize = false;
 
-        std::vector<vulkan::Uni_ShaderSpv> spvs(units.size());
+        std::vector<sr::shader::Uni_ShaderSpv> spvs(units.size());
 
-        if (! vulkan::CompileAndLinkShaderUnits(vunits, opt, spvs)) {
+        if (! sr::shader::CompileAndLinkShaderUnits(vunits, opt, spvs)) {
             return false;
         }
 
@@ -2253,33 +2275,23 @@ bool WPShaderParser::CompileToSpv(std::string_view scene_id, std::span<WPShaderU
         return true;
     };
 
-    bool has_cache_dir = vfs.IsMounted("cache");
-
-    if (has_cache_dir) {
-        std::string sha1            = GenSha1(units);
-        std::string cache_file_path = GetCachePath(scene_id, sha1);
-
-        if (vfs.Contains(cache_file_path)) {
-            auto cache_file = vfs.Open(cache_file_path);
-            if (! cache_file || ! ::LoadShaderFromFile(codes, *cache_file)) {
-                rstd_error("load shader from \'{}\' failed", cache_file_path);
-                return false;
+    std::string path;
+    if (vfs.IsMounted("cache")) {
+        path = GetCachePath(scene_id, utils::genSha1(GenSha1(units) + process_cache_key));
+        if (vfs.Contains(path)) {
+            auto input = vfs.Open(path);
+            if (input && LoadShaderFromFile(codes, *input)) {
+                SaveProcessShaderCache(std::move(process_cache_key), units, codes);
+                return true;
             }
-        } else {
-            if (! compile(units, codes)) return false;
-            if (! vfs.Publish(cache_file_path, [&codes](fs::IBinaryStreamW& cache_file) {
-                    return ::SaveShaderToFile(codes, cache_file);
-                }))
-                rstd_warn("publish shader cache '{}' failed", cache_file_path);
         }
-        SaveProcessShaderCache(std::move(process_cache_key), units, codes);
-        return true;
-
-    } else {
-        if (! compile(units, codes)) return false;
-        SaveProcessShaderCache(std::move(process_cache_key), units, codes);
-        return true;
     }
+    if (!compile(units, codes)) return false;
+    if (!path.empty() && !vfs.Publish(path, [&codes](fs::IBinaryStreamW& file) {
+            return SaveShaderToFile(codes, file);
+        })) rstd_warn("publish shader cache '{}' failed", path);
+    SaveProcessShaderCache(std::move(process_cache_key), units, codes);
+    return true;
 }
 
 namespace
@@ -2325,18 +2337,25 @@ void MergeVariantFallbackMetadata(WPShaderInfo& info, const SceneShaderVariantDe
 
 } // namespace
 
-void WPShaderParser::UpdateSceneShaderVariantDescFromCompiledUnits(
+bool WPShaderParser::UpdateSceneShaderVariantDescFromCompiledUnits(
     SceneShaderVariantDesc& desc, std::span<const WPShaderUnit> units,
-    std::span<const ShaderCode> codes) {
+    SceneShader& shader) {
+    const auto& codes = shader.codes;
     for (usize i = 0; i < desc.stages.size() && i < units.size(); ++i) {
         desc.stages[i].active_texture_slots = units[i].preprocess_info.active_tex_slots;
         desc.stages[i].uniforms             = units[i].preprocess_info.uniforms;
         if (i < codes.size()) desc.stages[i].code_hash = SceneShaderStageCodeHash(codes[i]);
     }
 
+#if SR_VULKAN
     std::vector<vulkan::Uni_ShaderSpv> spvs;
-    vulkan::ShaderReflected            reflected;
-    if (! vulkan::GenReflect(codes, spvs, reflected)) return;
+    vulkan::ShaderReflected reflected;
+    if (!vulkan::GenReflect(codes, spvs, reflected)) return false;
+#else
+    shader.program = sr::shader::Translate(codes);
+    if (!shader.program) return false;
+    const auto& reflected = shader.program->layout;
+#endif
 
     struct BindingRecord {
         std::string name;
@@ -2370,6 +2389,7 @@ void WPShaderParser::UpdateSceneShaderVariantDescFromCompiledUnits(
     };
 
     std::vector<BindingRecord> bindings;
+#if SR_VULKAN
     bindings.reserve(reflected.binding_map.size());
     for (const auto& [name, binding] : reflected.binding_map) {
         bindings.push_back(BindingRecord {
@@ -2380,6 +2400,18 @@ void WPShaderParser::UpdateSceneShaderVariantDescFromCompiledUnits(
             .stage_flags      = binding.stageFlags,
         });
     }
+#else
+    bindings.reserve(reflected.bindings.size());
+    for (const auto& binding : reflected.bindings) {
+        bindings.push_back(BindingRecord {
+            .name             = binding.name,
+            .binding          = binding.index,
+            .descriptor_type  = static_cast<uint32_t>(binding.kind),
+            .descriptor_count = binding.count,
+            .stage_flags      = static_cast<uint32_t>(binding.stage),
+        });
+    }
+#endif
     std::sort(bindings.begin(), bindings.end(), binding_less);
 
     std::vector<UniformBlockRecord> blocks;
@@ -2425,6 +2457,7 @@ void WPShaderParser::UpdateSceneShaderVariantDescFromCompiledUnits(
         }
     }
     desc.descriptor_layout_hash = seed;
+    return true;
 }
 
 CompileSceneShaderVariantResult
@@ -2487,25 +2520,26 @@ WPShaderParser::CompileSceneShaderVariant(const SceneShaderVariantDesc& desc, fs
     }
 
     std::vector<ShaderCode> spvs;
-    InitGlslang();
     const bool ok = CompileToSpv(desc.scene_id,
                                  std::span<WPShaderUnit>(units.data(), units.size()),
                                  spvs,
                                  vfs,
                                  &result.info,
                                  result.tex_info);
-    FinalGlslang();
 
     if (! ok) {
         result.error = "CompileToSpv failed";
         return result;
     }
     result.variant.default_uniforms = result.info.svs;
-    WPShaderParser::UpdateSceneShaderVariantDescFromCompiledUnits(result.variant, units, spvs);
 
     auto shader              = std::make_shared<SceneShader>();
     shader->name             = desc.shader_name;
     shader->codes            = std::move(spvs);
+    if (!UpdateSceneShaderVariantDescFromCompiledUnits(result.variant, units, *shader)) {
+        result.error = "Shader reflection or translation failed";
+        return result;
+    }
     shader->default_uniforms = result.info.svs;
     result.shader            = std::move(shader);
     result.ok                = true;
@@ -2534,10 +2568,6 @@ CompileMaterialShaderResult WPShaderParser::CompileMaterialShader(const Json&   
     std::string       vert_src    = fs::GetFileContent(vfs, shader_path + ".vert");
     std::string       frag_src    = fs::GetFileContent(vfs, shader_path + ".frag");
     std::string       geom_src;
-    // genericropeparticle ships a geometry shader (.geom) that MoltenVK can't
-    // lower (Metal has no geometry-shader stage); leave geom_src empty so this
-    // helper never emits a GS variant. The runtime rope path expands segments
-    // to quads on the CPU instead (see WPParticleRawGener::GenGLData).
     if (vert_src.empty() || frag_src.empty()) {
         r.error = "shader source missing: " + shader_path + ".{vert,frag}";
         return r;
@@ -2578,7 +2608,6 @@ CompileMaterialShaderResult WPShaderParser::CompileMaterialShader(const Json&   
         u.src = WPShaderParser::PreShaderSrc(vfs, u.src, &r.info, r.tex_info);
     }
 
-    InitGlslang();
     const bool ok =
         WPShaderParser::CompileToSpv(scene_id,
                                      std::span<WPShaderUnit>(units.data(), units.size()),
@@ -2586,9 +2615,15 @@ CompileMaterialShaderResult WPShaderParser::CompileMaterialShader(const Json&   
                                      vfs,
                                      &r.info,
                                      r.tex_info);
-    FinalGlslang();
 
-    r.ok = ok;
-    if (! ok) r.error = "CompileToSpv failed";
+#if SR_VULKAN
+    std::vector<vulkan::Uni_ShaderSpv> spvs;
+    vulkan::ShaderReflected reflected;
+    r.ok = ok && vulkan::GenReflect(r.spvs, spvs, reflected);
+    if (!r.ok) r.error = ok ? "Vulkan reflection failed" : "CompileToSpv failed";
+#else
+    r.ok = ok && sr::shader::Translate(r.spvs) != nullptr;
+    if (!r.ok) r.error = ok ? "Metal translation failed" : "CompileToSpv failed";
+#endif
     return r;
 }

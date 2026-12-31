@@ -23,11 +23,6 @@ target_link_libraries(wavsen_ffi_ffmpeg
         PkgConfig::WAVSEN_AVCODEC
         PkgConfig::WAVSEN_AVUTIL
         PkgConfig::WAVSEN_SWSCALE
-    PRIVATE
-        # avutil.cppm GMF #includes <vulkan/vulkan.h> for hwcontext_vulkan.h.
-        # Consumers that touch AVVulkanDeviceContext-bearing fields need to
-        # link wavsen::ffi::vulkan separately (or include vulkan.h themselves).
-        Vulkan::Vulkan
 )
 
 # swresample is optional at the workspace level (only audio targets need it).

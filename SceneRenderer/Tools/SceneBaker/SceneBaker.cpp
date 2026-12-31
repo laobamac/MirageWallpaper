@@ -9,8 +9,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
-#include <thread>
-#include <atomic>
+#include <deque>
 #include <memory>
 #include <vector>
 #include <string>
@@ -20,19 +19,16 @@ import rstd.log;
 import sr.json;
 import sr.scene_wallpaper;
 
-extern "C" void SceneRendererSetLiveFrameCallback(
-    void (*)(const uint8_t*, uint32_t, uint32_t, void*), void*);
-
 namespace {
-struct Sink {
-    std::vector<uint8_t> pixels;
-    uint32_t width = 0, height = 0;
+struct Completion {
+    std::mutex mutex;
+    std::condition_variable ready;
+    bool done {};
+    int status { 1 };
+    uint32_t samples {};
+    std::shared_ptr<void> buffer;
+    std::vector<float> audio;
 };
-void Frame(const uint8_t* bytes, uint32_t width, uint32_t height, void* opaque) {
-    auto& sink = *static_cast<Sink*>(opaque);
-    sink.pixels.assign(bytes, bytes + static_cast<size_t>(width) * height * 4);
-    sink.width = width; sink.height = height;
-}
 }
 
 int MBRunScene(const MBBakeSceneOptions* o, void* writer) {
@@ -55,56 +51,57 @@ int MBRunScene(const MBBakeSceneOptions* o, void* writer) {
         auto [key, property] = entry;
         config.user_properties.insert(::alloc::string::String::make(key->as_str()), property->clone());
     });
-    Sink sink;
     sr::SceneWallpaper wallpaper;
     if (!wallpaper.init()) return 1;
     sr::RenderInitInfo info;
-    info.offscreen = true; info.manual_frames = true; info.random_seed = o->seed;
+    info.scene_key = std::hash<std::string> {}(config.source_pkg_path);
+    info.cache_dir = config.cache_dir; info.manual_frames = true; info.random_seed = o->seed;
     info.width = o->width; info.height = o->height; info.video_hwdec = "none";
     wallpaper.configure(std::move(config));
-    wallpaper.initVulkan(std::move(info));
-    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(90);
-    while (!wallpaper.sceneReady()) {
-        if (MBShouldStop()) return 4;
-        if (std::chrono::steady_clock::now() > deadline) return 5;
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-    SceneRendererSetLiveFrameCallback(Frame, &sink);
+    wallpaper.initRenderer(std::move(info));
+    if (!wallpaper.waitSceneReady(90000)) return MBShouldStop() ? 4 : 5;
     int result = 0;
     int64_t audio_offset = 0;
     if (o->warmup) MBWarmup(0, o->warmup);
-    for (uint32_t i = 0; i < o->frames + o->warmup; ++i) {
-        if (MBShouldStop()) { result = 4; break; }
-        struct Completion {
-            std::mutex mutex;
-            std::condition_variable ready;
-            bool done = false;
-            int status = 1;
-            std::vector<float> audio;
-        };
-        auto completion = std::make_shared<Completion>();
-        sink.pixels.clear();
-        uint32_t samples = static_cast<uint32_t>(std::llround((i + 1) * 48000.0 * o->speed / o->fps) -
-                                                std::llround(i * 48000.0 * o->speed / o->fps));
-        wallpaper.renderOfflineFrame(i * o->speed / o->fps, o->speed / o->fps, samples,
-            [completion](int status, std::vector<float> audio) {
-                std::lock_guard lock(completion->mutex);
-                completion->status = status; completion->audio = std::move(audio); completion->done = true;
-                completion->ready.notify_one();
-            });
+    std::deque<std::shared_ptr<Completion>> pending;
+    const uint32_t total = o->frames + o->warmup;
+    for (uint32_t i = 0, submitted = 0; i < total; ++i) {
+        if (MBShouldStop()) return 4;
+        while (pending.size() < 2 && submitted < total) {
+            auto job = std::make_shared<Completion>();
+            if (submitted >= o->warmup) {
+                job->buffer.reset(MBCreatePixelBuffer(writer), MBReleasePixelBuffer);
+                if (!job->buffer) return 3;
+            }
+            auto tick = [&](uint32_t frame) { return std::llround(frame * 48000.0 * o->speed / o->fps); };
+            job->samples = static_cast<uint32_t>(tick(submitted + 1) - tick(submitted));
+            wallpaper.renderOfflineFrame(submitted * o->speed / o->fps, o->speed / o->fps, job->samples,
+                [job](int status, std::vector<float> audio) {
+                    std::lock_guard lock(job->mutex);
+                    job->status = status;
+                    job->audio = std::move(audio);
+                    job->done = true;
+                    job->ready.notify_one();
+                }, job->buffer);
+            pending.push_back(std::move(job));
+            ++submitted;
+        }
+        auto completion = std::move(pending.front());
+        pending.pop_front();
+        const auto samples = completion->samples;
         std::unique_lock lock(completion->mutex);
         if (!completion->ready.wait_for(lock, std::chrono::seconds(60), [&]{ return completion->done; })) {
             result = 5; break;
         }
         if (completion->status) { result = completion->status; break; }
-        if (sink.pixels.empty()) { result = 3; break; }
+        lock.unlock();
         if (i < o->warmup) {
             if (i == 0 || (i + 1) % std::max(1u, o->fps / 4) == 0 || i + 1 == o->warmup)
                 MBWarmup(i + 1, o->warmup);
             continue;
         }
         uint32_t frame = i - o->warmup;
-        if (!MBWriteFrame(writer, sink.pixels.data(), sink.width, sink.height, frame)) { result = 3; break; }
+        if (!MBWritePixelBuffer(writer, completion->buffer.get(), frame)) { result = 3; break; }
         uint32_t output_samples = 48000 / o->fps;
         std::vector<float> resampled(static_cast<size_t>(output_samples) * 2, 0.0f);
         if (samples && completion->audio.size() == samples * 2) {
@@ -121,6 +118,5 @@ int MBRunScene(const MBBakeSceneOptions* o, void* writer) {
         if (frame == 0 || (frame + 1) % std::max(1u, o->fps / 4) == 0 || frame + 1 == o->frames)
             MBProgress(frame + 1, o->frames);
     }
-    SceneRendererSetLiveFrameCallback(nullptr, nullptr);
     return result;
 }

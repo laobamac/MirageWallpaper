@@ -405,7 +405,6 @@ private:
     const DeviceDispatch*             dld    = nullptr;
 };
 
-VkResult LoadLibrary(utils::DynamicLibrary&, vvk::InstanceDispatch&);
 
 bool Load(InstanceDispatch&) noexcept;
 bool Load(VkInstance, InstanceDispatch&) noexcept;

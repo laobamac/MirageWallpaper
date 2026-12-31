@@ -107,7 +107,7 @@ struct FrameInputs {
     std::array<float, 64> audio_average {};
     // Cursor state. (cursor_x, cursor_y) is normalised canvas coords:
     // x ∈ [0,1] left-to-right, y ∈ [0,1] top-to-bottom. button bits use
-    // GLFW numbering (left=0, right=1, middle=2). down is held-state,
+    // Mouse buttons (left=0, right=1, middle=2). down is held-state,
     // pressed/released are edge events for this frame only.
     float    cursor_x { 0.0f }, cursor_y { 0.0f };
     std::optional<std::array<double, 2>> cursor_world;
@@ -336,6 +336,7 @@ public:
     bool               ConsumeValueChange() noexcept;
     bool               alive() const noexcept;
     bool               HasUpdate() const noexcept;
+    bool               HasAnimationEvent() const noexcept;
     std::string_view   script_sha() const noexcept;
     std::span<const std::string> RegisteredAssets() const noexcept;
     std::optional<std::string_view> WorkshopId() const noexcept;

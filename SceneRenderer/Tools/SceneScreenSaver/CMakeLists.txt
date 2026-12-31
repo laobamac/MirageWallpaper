@@ -1,5 +1,4 @@
 enable_language(OBJCXX)
-find_package(Vulkan REQUIRED)
 
 find_library(COCOA_FRAMEWORK Cocoa REQUIRED)
 find_library(COREGRAPHICS_FRAMEWORK CoreGraphics REQUIRED)
@@ -11,10 +10,10 @@ find_library(UNIFORMTYPEIDENTIFIERS_FRAMEWORK UniformTypeIdentifiers REQUIRED)
 
 set(BAKE_SUPPORT "${CMAKE_CURRENT_SOURCE_DIR}/../../../VideoRenderer/Sources/Baking")
 
-add_library(MirageSceneSaver SHARED
+function(add_scene_runtime target engine)
+add_library(${target} SHARED
     SceneScreenSaverEngine.cpp
     SceneScreenSaverHost.mm
-    ../../Sources/SceneRenderer/Host/macOS/MacMetalDisplay.mm
     ../SceneWallpaper/WallpaperApp.cpp
     ../SceneWallpaper/ControlChannel.cpp
     ../SceneWallpaper/SceneSnapshot.mm
@@ -25,20 +24,20 @@ add_library(MirageSceneSaver SHARED
 
 set_source_files_properties(
     SceneScreenSaverHost.mm
+    ../../Sources/SceneRenderer/Host/macOS/MacDesktopHost.mm
     ../SceneBaker/SceneBakerMain.mm
     "${BAKE_SUPPORT}/BakeSupport.mm"
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 
-target_include_directories(MirageSceneSaver
+target_include_directories(${target}
     PRIVATE
         ../../Sources/SceneRenderer/Host/macOS
         ../SceneWallpaper
         "${BAKE_SUPPORT}")
 
-target_link_libraries(MirageSceneSaver
+target_link_libraries(${target}
     PRIVATE
-        Vulkan::Vulkan
-        SceneRenderer::Engine
+        ${engine}
         ${COCOA_FRAMEWORK}
         ${COREGRAPHICS_FRAMEWORK}
         ${METAL_FRAMEWORK}
@@ -53,10 +52,23 @@ target_link_libraries(MirageSceneSaver
         "-framework CoreVideo"
         "-framework AudioToolbox")
 
-target_compile_features(MirageSceneSaver PRIVATE cxx_std_20)
-target_compile_options(MirageSceneSaver PRIVATE
+foreach(entry IN ITEMS WallpaperMain BakerMain DesktopSetFirstFrameCallback
+        DesktopCreate DesktopCreateWithPosition DesktopCreateWithRuntime DesktopDestroy DesktopSetPaused
+        SaverCreate SaverCreateWithPosition SaverCreateWithRuntime SaverDestroy SaverSetPaused)
+    target_link_options(${target} PRIVATE "LINKER:-exported_symbol,_MirageScene${entry}")
+endforeach()
+
+target_compile_features(${target} PRIVATE cxx_std_20)
+target_compile_options(${target} PRIVATE
     $<$<COMPILE_LANGUAGE:OBJCXX>:-Wno-deprecated-declarations>
     $<$<COMPILE_LANGUAGE:OBJCXX>:-Wno-deprecated-enum-enum-conversion>)
-set_target_properties(MirageSceneSaver PROPERTIES
-    CXX_SCAN_FOR_MODULES ON
-    OUTPUT_NAME MirageSceneSaver)
+set_target_properties(${target} PROPERTIES
+    CXX_SCAN_FOR_MODULES ON)
+endfunction()
+
+add_scene_runtime(MirageSceneSaver SceneRendererVulkanRenderer)
+add_scene_runtime(MirageSceneMetal SceneRenderer::Engine)
+target_compile_definitions(MirageSceneSaver PRIVATE
+    SceneRendererWallpaperWindow=MirageVulkanWallpaperWindow
+    SRHostRef=MirageVulkanHostRef
+    MBBakeWriter=MirageVulkanBakeWriter)

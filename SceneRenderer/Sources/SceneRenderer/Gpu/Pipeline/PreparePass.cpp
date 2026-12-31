@@ -1,5 +1,5 @@
 module;
-module sr.vulkan_render;
+module sr.render;
 import sr.types;
 import rstd.cppstd;
 import sr.vulkan;

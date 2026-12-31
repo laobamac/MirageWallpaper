@@ -1,19 +1,15 @@
-# ---------------------------------------------------------------------------
-# SceneRendererShaderCompiler (host-only glslang + SPIRV-Reflect)
-# ---------------------------------------------------------------------------
-
-add_library(SceneRendererShaderCompiler STATIC ShaderCompiler.cpp)
-target_sources(SceneRendererShaderCompiler
+add_library(SceneRendererVulkanReflection STATIC ShaderCompiler.cpp)
+target_sources(SceneRendererVulkanReflection
   PUBLIC FILE_SET cxx_modules TYPE CXX_MODULES FILES ShaderCompiler.cppm)
-target_link_libraries(SceneRendererShaderCompiler
-  PUBLIC rstd::rstd rstd.cppstd SceneRendererTypes wavsen::ffi::vulkan
-  PRIVATE glslang SPIRV glslang-default-resource-limits spirv-reflect-static)
-target_include_directories(SceneRendererShaderCompiler
+target_link_libraries(SceneRendererVulkanReflection
+  PUBLIC rstd::rstd rstd.cppstd SceneRendererTypes SceneRendererShaderCompiler wavsen::ffi::vulkan
+  PRIVATE spirv-reflect-static)
+target_include_directories(SceneRendererVulkanReflection
   PUBLIC  ../.. ../../Kernel/Support/include
   PRIVATE ../../Kernel/Support ../../Kernel/Support/include/Utils .)
-target_compile_options(SceneRendererShaderCompiler PRIVATE -Wno-missing-field-initializers)
-set_property(TARGET SceneRendererShaderCompiler PROPERTY POSITION_INDEPENDENT_CODE ON)
-set_property(TARGET SceneRendererShaderCompiler PROPERTY CXX_SCAN_FOR_MODULES ON)
+target_compile_options(SceneRendererVulkanReflection PRIVATE -Wno-missing-field-initializers)
+set_property(TARGET SceneRendererVulkanReflection PROPERTY POSITION_INDEPENDENT_CODE ON)
+set_property(TARGET SceneRendererVulkanReflection PROPERTY CXX_SCAN_FOR_MODULES ON)
 
 
 # ---------------------------------------------------------------------------
@@ -36,10 +32,8 @@ target_sources(SceneRendererVulkan
          VulkanApi.cppm
          VulkanHandles.cppm)
 target_link_libraries(SceneRendererVulkan
-  PUBLIC wavsen::ffi::vulkan SceneRendererTypes SceneRendererShaderCompiler
-  # SceneRendererCore supplies sr.fs (IBinaryStream) needed by the video-tex
-  # AVIO shim; wavsen::video supplies the decoder + shared device API.
-  PRIVATE SceneRendererCore wavsen::video)
+  PUBLIC wavsen::ffi::vulkan SceneRendererTypes SceneRendererVulkanReflection
+  PRIVATE SceneRendererCore SceneRendererVideo SceneRendererMetal)
 target_include_directories(SceneRendererVulkan
   PUBLIC  ../.. ../../Kernel/Support/include include
   PRIVATE ../../Kernel/Support ../../Kernel/Support/include/Utils .)

@@ -21,9 +21,6 @@
 import sr.scene_wallpaper;
 import rstd.log;
 
-extern "C" void SceneRendererSetLiveFrameCallback(
-    void (*callback)(const std::uint8_t*, std::uint32_t, std::uint32_t, void*), void* userdata);
-
 struct FrameCapture {
     std::mutex mutex;
     std::condition_variable ready;
@@ -106,7 +103,6 @@ static void Run(const char* assets, const std::filesystem::path& directory, bool
     json << "]}";
     std::ofstream(directory / "scene.json") << json.str();
     FrameCapture capture;
-    SceneRendererSetLiveFrameCallback(Capture, &capture);
     {
         sr::SceneWallpaper wallpaper;
         if (!wallpaper.init()) throw std::runtime_error("scene runtime initialization failed");
@@ -119,7 +115,11 @@ static void Run(const char* assets, const std::filesystem::path& directory, bool
         config.spectrum_enabled = false;
         config.position = { 0, 0 };
         sr::RenderInitInfo info;
-        info.offscreen = true;
+        info.readback = [&] {
+            return sr::FramePixels([&](const auto* data, auto width, auto height) {
+                Capture(data, width, height, &capture);
+            });
+        };
         info.msaa_samples            = msaa;
         info.allow_on_demand         = true;
         info.frame_activity_callback = [&](bool running) {
@@ -127,17 +127,13 @@ static void Run(const char* assets, const std::filesystem::path& directory, bool
             capture.idle = ! running;
             capture.ready.notify_all();
         };
-        info.enable_valid_layer = std::getenv("SCENERENDERER_TEST_VALIDATION") != nullptr;
-        if (direct_metal)
-            info.metal_frame_callback = [](void*, void*, std::uint32_t, std::uint32_t) {
-            };
         info.width = vertical ? 192 : 108;
         info.height = vertical ? 108 : 192;
         wallpaper.configure(std::move(config));
-        wallpaper.initVulkan(std::move(info));
-        if (!wallpaper.waitVulkanInited(30000)) throw std::runtime_error("Vulkan initialization failed");
-        if (direct_metal && wallpaper.exSwapchain() != nullptr)
-            throw std::runtime_error("direct Metal output allocated unused swapchain slots");
+        wallpaper.initRenderer(std::move(info));
+        if (!wallpaper.waitRendererReady(30000)) throw std::runtime_error("Metal initialization failed");
+        if (direct_metal && !wallpaper.waitSceneReady(30000))
+            throw std::runtime_error("offscreen Metal plan preparation failed");
         WaitForColor(capture, 0, 0);
         if (! effect) {
             std::unique_lock lock(capture.mutex);
@@ -179,8 +175,8 @@ static void Run(const char* assets, const std::filesystem::path& directory, bool
                     for (const auto& texture : pass.texture_requests)
                         if (texture.request && texture.request->cache_key) {
                             const auto usage = texture.request->cache_key->image_usage;
-                            if ((usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) &&
-                                ! (usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT))
+                            if ((usage & sr::render::Attachment) &&
+                                ! (usage & sr::render::CopySource))
                                 limited_usage = true;
                         }
                 checked = true;
@@ -243,7 +239,6 @@ static void Run(const char* assets, const std::filesystem::path& directory, bool
             WaitForColor(capture, previous, 0);
         }
     }
-    SceneRendererSetLiveFrameCallback(nullptr, nullptr);
 }
 
 int main() {

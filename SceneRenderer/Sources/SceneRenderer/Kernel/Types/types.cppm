@@ -317,12 +317,6 @@ struct ImageData {
     i32          height { 0 };
     isize        size { 0 };
     ImageDataPtr data {};
-    /* Video-tex back-channel: when ImageHeader::type == VIDEO, the
-     * parser stashes the underlying pkg stream's lifetime here (opaque
-     * shared_ptr<void> — concrete type is sr::fs::IBinaryStream).
-     * Consumers in the Vulkan layer static_pointer_cast it back. `data`
-     * stays empty in that case; the renderer side wraps {stream, offset,
-     * size} into an AVIOContext for libavformat. */
     std::shared_ptr<void> videoStream;
     isize                 videoOffset { 0 };
     isize                 videoSize { 0 };
@@ -365,9 +359,6 @@ struct Image : NoCopy, NoMove {
 
 } // namespace sr
 
-// Small OS utility — dlopen/dlsym wrapper. Lives here so the Vulkan runtime
-// can reach it without dragging the scene model in. hash_combine is co-located
-// for the same reason (TextureCache key hashing).
 export namespace utils
 {
 
@@ -379,31 +370,5 @@ template<typename T>
 inline void hash_combine_fast(std::size_t& seed, const T& val) {
     seed ^= std::hash<T>()(val) << 1u;
 }
-
-class DynamicLibrary : NoCopy {
-public:
-    DynamicLibrary();
-    ~DynamicLibrary();
-
-    DynamicLibrary(const char* filename);
-
-    DynamicLibrary(DynamicLibrary&& o) noexcept;
-    DynamicLibrary& operator=(DynamicLibrary&& o) noexcept;
-
-    bool IsOpen() const;
-    bool Open(const char* filename);
-    void Close();
-
-    void* GetSymbolAddr(const char* name) const;
-
-    template<typename T>
-    bool GetSymbol(const char* name, T& pfunc) const {
-        pfunc = reinterpret_cast<T>(GetSymbolAddr(name));
-        return pfunc != nullptr;
-    }
-
-private:
-    void* handle { nullptr };
-};
 
 } // namespace utils

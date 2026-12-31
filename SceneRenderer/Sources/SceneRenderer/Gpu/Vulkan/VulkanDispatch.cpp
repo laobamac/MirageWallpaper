@@ -1,8 +1,6 @@
 module;
 #include "vvk/macros.hpp"
-// Bring in VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR for the
-// portability flag in Instance::Create below. The sr.vulkan module
-// re-exports the types but not the bit-flag enumerators.
+#define VK_USE_PLATFORM_METAL_EXT
 #include <vulkan/vulkan.h>
 
 module sr.vulkan;
@@ -25,29 +23,11 @@ void Proc(T& result, const DeviceDispatch& dld, const char* proc_name, VkDevice 
 }
 
 bool Load(InstanceDispatch& dld) noexcept {
+    dld.vkGetInstanceProcAddr = &::vkGetInstanceProcAddr;
 #define X(name) Proc(dld.name, dld, #name)
     return X(vkCreateInstance) && X(vkEnumerateInstanceExtensionProperties) &&
            X(vkEnumerateInstanceLayerProperties);
 #undef X
-}
-
-VkResult LoadLibrary(utils::DynamicLibrary& dlib, vvk::InstanceDispatch& dld) {
-    using namespace utils;
-    // macOS: brew ships libvulkan as a dylib; MoltenVK is the actual ICD
-    // resolved by the loader. Fallback to libMoltenVK.dylib if vulkan-
-    // loader isn't installed.
-    dlib = DynamicLibrary("libvulkan.1.dylib");
-    if (! dlib.IsOpen()) dlib = DynamicLibrary("libvulkan.dylib");
-    if (! dlib.IsOpen()) dlib = DynamicLibrary("/usr/local/lib/libvulkan.1.dylib");
-    if (! dlib.IsOpen()) dlib = DynamicLibrary("/opt/homebrew/lib/libvulkan.1.dylib");
-    if (! dlib.IsOpen()) dlib = DynamicLibrary("libMoltenVK.dylib");
-    if (! dlib.IsOpen()) dlib = DynamicLibrary("/usr/local/lib/libMoltenVK.dylib");
-    if (! dlib.IsOpen()) dlib = DynamicLibrary("/opt/homebrew/lib/libMoltenVK.dylib");
-    if (! dlib.IsOpen()) return VK_ERROR_INITIALIZATION_FAILED;
-
-    if (! dlib.GetSymbol("vkGetInstanceProcAddr", dld.vkGetInstanceProcAddr))
-        return VK_ERROR_INITIALIZATION_FAILED;
-    return VK_SUCCESS;
 }
 
 bool Load(VkInstance instance, InstanceDispatch& dld) noexcept {
@@ -273,17 +253,29 @@ VkResult Free(VkDevice device, VkCommandPool pool, Span<VkCommandBuffer> allos,
 VkResult Instance::Create(Instance& inst, const VkApplicationInfo& app_info,
                           Span<const char*> layers, Span<const char*> extensions,
                           InstanceDispatch& dld) noexcept {
-    VkInstanceCreateFlags flags = 0;
-    // MoltenVK is a portability driver — we must enable the portability
-    // enumeration flag whenever VK_KHR_portability_enumeration is in the
-    // requested extension list. Instance.cpp adds that extension to
-    // base_inst_exts so we set the flag here unconditionally
-    // (vkCreateInstance ignores the bit when the extension isn't enabled).
-    flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+    const VkBool32 synchronous = VK_TRUE;
+    const VkLayerSettingEXT setting {
+        "MoltenVK", "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &synchronous
+    };
+    const VkLayerSettingsCreateInfoEXT settings {
+        .sType = VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT,
+        .settingCount = 1,
+        .pSettings = &setting,
+    };
+    const VkExportMetalObjectCreateInfoEXT device_export {
+        .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECT_CREATE_INFO_EXT,
+        .pNext = &settings,
+        .exportObjectType = VK_EXPORT_METAL_OBJECT_TYPE_METAL_DEVICE_BIT_EXT,
+    };
+    const VkExportMetalObjectCreateInfoEXT queue_export {
+        .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECT_CREATE_INFO_EXT,
+        .pNext = &device_export,
+        .exportObjectType = VK_EXPORT_METAL_OBJECT_TYPE_METAL_COMMAND_QUEUE_BIT_EXT,
+    };
     VkInstanceCreateInfo ci {
         .sType                   = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
-        .pNext                   = nullptr,
-        .flags                   = flags,
+        .pNext                   = &queue_export,
+        .flags                   = 0,
         .pApplicationInfo        = &app_info,
         .enabledLayerCount       = layers.size(),
         .ppEnabledLayerNames     = layers.data(),

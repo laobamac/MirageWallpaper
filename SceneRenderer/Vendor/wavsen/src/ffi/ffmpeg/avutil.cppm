@@ -1,7 +1,6 @@
 module;
 
-#include <vulkan/vulkan.h>
-
+#include <cstdint>
 extern "C" {
 #include <errno.h>
 #include <libavutil/avutil.h>
@@ -11,7 +10,6 @@ extern "C" {
 #include <libavutil/frame.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/hwcontext_drm.h>
-#include <libavutil/hwcontext_vulkan.h>
 #if defined(__APPLE__)
 #include <libavutil/hwcontext_videotoolbox.h>
 #endif
@@ -76,13 +74,6 @@ using ::AVBufferRef;
 using ::AVHWDeviceType;
 using ::AVHWDeviceContext;
 using ::AVHWFramesContext;
-using ::AVVulkanDeviceContext;
-using ::AVVulkanDeviceQueueFamily;
-using ::AVVulkanFramesContext;
-using ::AVVkFrame;
-using ::AVVkFrameFlags;
-using ::AV_VK_FRAME_FLAG_NONE;
-using ::AV_VK_FRAME_FLAG_DISABLE_MULTIPLANE;
 #if defined(WAVSEN_HAS_VAAPI)
 using ::AVVAAPIDeviceContext;
 using ::AVVAAPIFramesContext;
@@ -103,7 +94,6 @@ using ::AVMEDIA_TYPE_SUBTITLE;
 using ::AV_PIX_FMT_NONE;
 using ::AV_PIX_FMT_RGBA;
 using ::AV_PIX_FMT_NV12;
-using ::AV_PIX_FMT_VULKAN;
 #if defined(__APPLE__)
 using ::AV_PIX_FMT_VIDEOTOOLBOX;
 #endif
@@ -121,7 +111,6 @@ using ::AVCOL_SPC_SMPTE170M;
 using ::AVCOL_RANGE_JPEG;
 using ::AVCOL_RANGE_MPEG;
 
-using ::AV_HWDEVICE_TYPE_VULKAN;
 using ::AV_HWDEVICE_TYPE_DRM;
 #if defined(__APPLE__)
 using ::AV_HWDEVICE_TYPE_VIDEOTOOLBOX;

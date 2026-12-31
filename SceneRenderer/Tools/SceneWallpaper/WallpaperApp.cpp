@@ -2,9 +2,6 @@
 #include "ControlChannel.h"
 #include "SceneSnapshot.h"
 
-#define VK_USE_PLATFORM_METAL_EXT
-#include <vulkan/vulkan.h>
-
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -75,7 +72,7 @@ void InstallCrashHandler() {
 // fullscreen desktop-level window that the user has no way to close, so the
 // child must not outlive the parent. Stdin EOF already covers a clean parent
 // exit (see SceneControlChannel), but the control channel is optional and is
-// only started after Vulkan init + scene load, so it does not cover the
+// only started after renderer init + scene load, so it does not cover the
 // startup window or a --control-stdin-less run.
 //
 // kqueue/EVFILT_PROC/NOTE_EXIT is the reliable macOS mechanism: it fires as
@@ -114,7 +111,7 @@ void StartParentDeathWatchdog() {
         std::cerr << "[SceneWallpaper] parent process exited; shutting down" << std::endl;
         SceneRendererMacDesktopStop(nullptr);
         // The graceful path needs a running NSApp run loop, which may not have
-        // started yet (the parent can die during Vulkan/scene init while the
+        // started yet (the parent can die during renderer/scene init while the
         // main thread is still blocked). Give it a moment, then leave for real
         // rather than linger as an unclosable fullscreen window.
         std::this_thread::sleep_for(std::chrono::seconds(2));
@@ -149,7 +146,6 @@ struct Options {
     std::uint32_t             screen { 0 };
     std::uint32_t             display_id { 0 };
     int                       run_seconds { 0 };
-    bool                      valid_layer { false };
     bool                      graphviz { false };
     bool                      muted { false };
     bool                      control_stdin { false };
@@ -163,6 +159,7 @@ struct Options {
 struct AppState {
     sr::SceneWallpaper* wallpaper { nullptr };
     void*               desktop { nullptr };
+    double              render_scale { 1.0 };
     std::chrono::steady_clock::time_point started_at { std::chrono::steady_clock::now() };
 };
 
@@ -248,7 +245,6 @@ void PrintUsage(const char* argv0) {
         << "  -C, --cache-path DIR        Cache directory\n"
         << "  -M, --msaa N                MSAA samples for screen RT\n"
         << "  -P, --user-properties FILE  JSON object of WE user properties\n"
-        << "  -V, --valid-layer           Enable Vulkan validation layer\n"
         << "  -G, --graphviz              Emit graph.dot for the render graph\n"
         << "      --mouse-position X,Y    Initial normalized mouse position\n"
         << "      --input-hz N            Desktop mouse polling rate (default 60)\n"
@@ -335,8 +331,6 @@ bool ParseArgs(int argc, char** argv, Options& out) {
         if (arg == "-h" || arg == "--help") {
             PrintUsage(argv[0]);
             std::exit(0);
-        } else if (arg == "-V" || arg == "--valid-layer") {
-            out.valid_layer = true;
         } else if (arg == "-G" || arg == "--graphviz") {
             out.graphviz = true;
         } else if (arg == "--muted") {
@@ -508,7 +502,7 @@ void DeactivatedCallback(void* userdata) {
 
 std::uint32_t ClampRenderExtent(std::uint32_t value, std::uint32_t fallback) {
     if (value == 0) value = fallback;
-    return std::clamp<std::uint32_t>(value, 500u, 65535u);
+    return std::clamp<std::uint32_t>(value, 1u, 16384u);
 }
 
 } // namespace
@@ -523,14 +517,10 @@ extern "C" __attribute__((visibility("default"))) int MirageSceneWallpaperMain(i
     Options options;
     if (! ParseArgs(argc, argv, options)) return 1;
 
-    setenv("MVK_CONFIG_PRESENT_WITH_COMMAND_BUFFER", "1", /*overwrite=*/0);
-    // Keep MoltenVK's submission-thread policy at the driver default. In 1.4.2,
-    // SYNCHRONOUS_QUEUE_SUBMITS defaults to 1 and encodes on the caller thread;
-    // it does not wait for GPU completion. Fences govern resource reuse below.
-
     auto     wallpaper = std::make_unique<sr::SceneWallpaper>();
     AppState state;
     state.wallpaper = wallpaper.get();
+    state.render_scale = options.resolution ? 0.0 : options.render_scale;
 
     SceneRendererMacDesktopConfig desktop_config {
         .title        = "SceneRenderer Wallpaper",
@@ -549,6 +539,13 @@ extern "C" __attribute__((visibility("default"))) int MirageSceneWallpaperMain(i
                 auto* state = static_cast<AppState*>(userdata);
                 if (state->wallpaper) state->wallpaper->requestFrame();
             },
+        .resized = [](uint32_t width, uint32_t height, void* userdata) {
+            auto& state = *static_cast<AppState*>(userdata);
+            if (!state.wallpaper || !state.render_scale) return;
+            state.wallpaper->resizeOutput(ClampRenderExtent(std::lround(width * state.render_scale), 1920),
+                                         ClampRenderExtent(std::lround(height * state.render_scale), 1080));
+        },
+        .prepared = [](void* userdata) { EmitLifecycleEvent(static_cast<AppState*>(userdata), "prepared"); },
         .first_frame_presented = FirstFramePresentedCallback,
         .presented             = PresentedCallback,
         .activated             = ActivatedCallback,
@@ -563,7 +560,7 @@ extern "C" __attribute__((visibility("default"))) int MirageSceneWallpaperMain(i
     }
 
     // From here on there is a window on screen; never let it outlive the
-    // parent that owns it. Installed before the (long) Vulkan + scene init so
+    // parent that owns it. Installed before the (long) renderer + scene init so
     // a parent that dies during startup is covered too.
     StartParentDeathWatchdog();
 
@@ -648,15 +645,8 @@ extern "C" __attribute__((visibility("default"))) int MirageSceneWallpaperMain(i
     }
 
     sr::RenderInitInfo info;
-    info.enable_valid_layer = options.valid_layer;
-    const bool use_metalfx = options.metalfx &&
-                             SceneRendererMacDesktopPrepareMetalFX(state.desktop);
-    info.offscreen          = use_metalfx;
-    if (const char* directory = std::getenv("SCENERENDERER_DIAGNOSTICS_DIR")) {
-        std::ofstream mode(std::string(directory) + "/presentation.json");
-        mode << "{\"metalfx_requested\":" << (options.metalfx ? "true" : "false")
-             << ",\"metalfx_presenter\":" << (use_metalfx ? "true" : "false") << "}\n";
-    }
+    info.scene_key = std::hash<std::string> {}(config.source_pkg_path);
+    info.cache_dir = config.cache_dir;
     info.width              = ClampRenderExtent(render_width, 1920);
     info.height             = ClampRenderExtent(render_height, 1080);
     info.msaa_samples       = options.msaa;
@@ -664,45 +654,15 @@ extern "C" __attribute__((visibility("default"))) int MirageSceneWallpaperMain(i
     info.frame_activity_callback = [&state](bool running) {
         SceneRendererMacDesktopSetPaused(state.desktop, ! running);
     };
-    info.redraw_callback    = [&state]() {
-        SceneRendererMacDesktopWake(state.desktop);
-    };
-    info.failure_callback = [&state](VkResult) {
+    info.failure_callback = [&state](std::string) {
         EmitLifecycleEvent(&state, "renderer-error");
         SceneRendererMacDesktopStop(state.desktop);
     };
-    if (use_metalfx) {
-        info.metal_frame_callback = [&state](void* texture, void* command_queue,
-                                             std::uint32_t width,
-                                             std::uint32_t height) {
-            SceneRendererMacDesktopPresentMetalFrame(state.desktop, texture, command_queue,
-                                                      width, height);
-        };
-    } else {
-        void* metal_layer = SceneRendererMacDesktopMetalLayer(state.desktop);
-        if (metal_layer == nullptr) {
-            std::cerr << "Failed to obtain CAMetalLayer for Vulkan surface\n";
-            wallpaper.reset();
-            state.wallpaper = nullptr;
-            SceneRendererMacDesktopDestroy(state.desktop);
-            return 1;
-        }
-        info.surface_info.instanceExts.emplace_back(VK_KHR_SURFACE_EXTENSION_NAME);
-        info.surface_info.instanceExts.emplace_back(VK_EXT_METAL_SURFACE_EXTENSION_NAME);
-        info.surface_info.createSurfaceOp =
-            [metal_layer](VkInstance instance, VkSurfaceKHR* surface) {
-                auto create_surface = reinterpret_cast<PFN_vkCreateMetalSurfaceEXT>(
-                    vkGetInstanceProcAddr(instance, "vkCreateMetalSurfaceEXT"));
-                if (create_surface == nullptr) return VK_ERROR_EXTENSION_NOT_PRESENT;
-                VkMetalSurfaceCreateInfoEXT create_info {
-                    .sType = VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT,
-                    .pNext = nullptr,
-                    .flags = 0,
-                    .pLayer = metal_layer,
-                };
-                return create_surface(instance, &create_info, nullptr, surface);
-            };
-    }
+    info.outputs = [desktop = state.desktop, layer = SceneRendererMacDesktopLayer(state.desktop),
+                    metalfx = options.metalfx](std::vector<sr::RenderOutput>& out) {
+        out.push_back({ layer, metalfx, SceneRendererMacDesktopNotification(desktop, false),
+                        SceneRendererMacDesktopNotification(desktop, true) });
+    };
 
     wallpaper->setOnAudioDemand(EmitAudioDemand);
     wallpaper->setOnPositionAvailability([](bool x, bool y) {
@@ -712,7 +672,7 @@ extern "C" __attribute__((visibility("default"))) int MirageSceneWallpaperMain(i
     });
     wallpaper->setOnUserShortcut(EmitUserShortcut);
     wallpaper->configure(std::move(config));
-    wallpaper->initVulkan(std::move(info));
+    wallpaper->initRenderer(std::move(info));
 
     if (options.mouse_position) {
         wallpaper->mouseEnter(true);
@@ -731,32 +691,24 @@ extern "C" __attribute__((visibility("default"))) int MirageSceneWallpaperMain(i
     // property edits / pause / volume without restarting. EOF (parent died)
     // stops the run loop so the wallpaper never outlives its owner.
     //
-    // Wait for Vulkan init AND scene load to finish before starting the stdin
+    // Wait for renderer init AND scene load to finish before starting the stdin
     // control thread — otherwise a race between RenderInit/LoadScene message
     // dispatch and a premature stdin EOF (triggering NSApp stop / cleanup) can
     // cause "Sender::acquire on null" panics in the mpsc channel layer.
-    if (! wallpaper->waitVulkanInited(30000)) {
-        std::cerr << "Vulkan initialization timed out\n";
+    if (! wallpaper->waitRendererReady(30000)) {
+        std::cerr << "renderer initialization failed or timed out\n";
         wallpaper.reset();
         state.wallpaper = nullptr;
         SceneRendererMacDesktopDestroy(state.desktop);
         return 1;
     }
-    EmitLifecycleEvent(&state, "vulkan-ready");
-    {
-        using clock   = std::chrono::steady_clock;
-        auto deadline = clock::now() + std::chrono::seconds(30);
-        while (clock::now() < deadline) {
-            if (wallpaper->sceneReady()) break;
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        }
-        if (! wallpaper->sceneReady()) {
-            std::cerr << "Scene load timed out\n";
-            wallpaper.reset();
-            state.wallpaper = nullptr;
-            SceneRendererMacDesktopDestroy(state.desktop);
-            return 1;
-        }
+    EmitLifecycleEvent(&state, "renderer-ready");
+    if (!wallpaper->waitSceneReady(30000)) {
+        std::cerr << "Scene preparation failed or timed out\n";
+        wallpaper.reset();
+        state.wallpaper = nullptr;
+        SceneRendererMacDesktopDestroy(state.desktop);
+        return 1;
     }
     EmitLifecycleEvent(&state, "scene-ready");
     std::optional<mirage::SceneControlChannel> control;
@@ -774,8 +726,8 @@ extern "C" __attribute__((visibility("default"))) int MirageSceneWallpaperMain(i
                 SceneRendererMacDesktopDeactivate(desktop, keep_visible);
             },
             [renderer = wallpaper.get()](const std::string& path, const std::string& token) {
-                const bool ok = ! path.empty() && mirage::WriteSceneSnapshot(path, 4.0, [renderer] {
-                    renderer->requestFrame();
+                const bool ok = ! path.empty() && mirage::WriteSceneSnapshot(path, 4.0, [renderer](auto callback) {
+                    renderer->requestFrame(std::move(callback));
                 });
                 EmitSnapshotDone(token, ok);
             },

@@ -1,4 +1,4 @@
-module sr.vulkan_render;
+module sr.render;
 import sr.core;
 import rstd.cppstd;
 import sr.vulkan;

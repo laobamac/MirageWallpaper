@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
+#include <memory>
 
 extern "C" {
 
@@ -21,6 +23,8 @@ struct SceneRendererMacDesktopCallbacks {
     void (*mouse_enter)(int entered, void* userdata);
     void (*closed)(void* userdata);
     void (*redraw_requested)(void* userdata);
+    void (*resized)(uint32_t width, uint32_t height, void* userdata);
+    void (*prepared)(void* userdata);
     // Fired once, from Metal's drawable-presented callback, after the first
     // real scene frame has reached the presentation path.
     void (*first_frame_presented)(std::uint32_t window_id, void* userdata);
@@ -39,18 +43,10 @@ void* SceneRendererMacDesktopCreate(const SceneRendererMacDesktopConfig* config,
 void  SceneRendererMacDesktopDestroy(void* handle);
 int   SceneRendererMacDesktopRun(void* handle);
 void  SceneRendererMacDesktopStop(void* handle);
-void  SceneRendererMacDesktopWake(void* handle);
 void  SceneRendererMacDesktopActivate(void* handle, bool defer_playback);
 void  SceneRendererMacDesktopCommitActivation(void* handle);
 void  SceneRendererMacDesktopDeactivate(void* handle, bool keep_visible);
 void  SceneRendererMacDesktopSetPaused(void* handle, bool paused);
-bool  SceneRendererMacDesktopPrepareMetalFX(void* handle);
-void  SceneRendererMacDesktopPresentMetalFrame(void* handle, void* texture,
-                                               void* command_queue,
-                                               std::uint32_t source_width,
-                                               std::uint32_t source_height);
-// Borrowed CAMetalLayer pointer used to create VK_EXT_metal_surface.
-void* SceneRendererMacDesktopMetalLayer(void* handle);
 std::uint32_t SceneRendererMacDesktopPixelWidth(void* handle);
 std::uint32_t SceneRendererMacDesktopPixelHeight(void* handle);
 
@@ -60,3 +56,6 @@ std::uint32_t SceneRendererMacDesktopPixelHeight(void* handle);
 // now-playing observer.
 
 } // extern "C"
+
+std::shared_ptr<void> SceneRendererMacDesktopLayer(void* handle);
+std::function<void()> SceneRendererMacDesktopNotification(void* handle, bool presented);

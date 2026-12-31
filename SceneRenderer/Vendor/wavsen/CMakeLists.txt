@@ -41,14 +41,6 @@ else()
         "WAVSEN_AUDIO_BACKEND='${WAVSEN_AUDIO_BACKEND}' is not one of: pulse pipewire coreaudio stub")
 endif()
 
-find_package(Vulkan REQUIRED)
-
-
-# ---------------------------------------------------------------------------
-# wavsen::ffi::ffmpeg / wavsen::ffi::vulkan — C++20 module wrappers around
-# the libav* + swscale (+ optional swresample) and Vulkan headers. Each
-# is its own STATIC library so external consumers can pick & link them.
-# ---------------------------------------------------------------------------
 add_subdirectory(src/ffi/ffmpeg)
 add_subdirectory(src/ffi/vulkan)
 if(WAVSEN_AUDIO_BACKEND STREQUAL "pulse")
@@ -83,77 +75,13 @@ target_link_libraries(wavsen_decode
 set_target_properties(wavsen_decode PROPERTIES CXX_SCAN_FOR_MODULES ON)
 
 
-find_program(GLSLANG_VALIDATOR
-    NAMES glslangValidator
-    DOC   "GLSL → SPIR-V compiler used to bake wavsen::video shaders")
-if(NOT GLSLANG_VALIDATOR)
-    message(FATAL_ERROR
-        "wavsen: glslangValidator not found in PATH — required to build "
-        "wavsen::video's NV12→RGBA shader. Install Vulkan SDK or the "
-        "`glslang` distro package, or set GLSLANG_VALIDATOR.")
-endif()
-
-set(_wavsen_shader_src ${CMAKE_CURRENT_SOURCE_DIR}/shaders/nv12_to_rgba.comp)
-set(_wavsen_shader_hdr ${CMAKE_CURRENT_BINARY_DIR}/generated/nv12_to_rgba.spv.h)
-add_custom_command(
-    OUTPUT  ${_wavsen_shader_hdr}
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/generated
-    COMMAND ${GLSLANG_VALIDATOR} -V --vn nv12_to_rgba_spv
-            -o ${_wavsen_shader_hdr} ${_wavsen_shader_src}
-    DEPENDS ${_wavsen_shader_src}
-    COMMENT "wavsen: compiling NV12→RGBA compute shader"
-    VERBATIM
-)
-
-add_library(wavsen_video STATIC
-    ${_wavsen_shader_hdr}
-)
+add_library(wavsen_video STATIC src/video/video_decoder.cpp)
 add_library(wavsen::video ALIAS wavsen_video)
-
+target_sources(wavsen_video PUBLIC FILE_SET CXX_MODULES FILES src/video/video_decoder.cppm)
 target_compile_features(wavsen_video PUBLIC cxx_std_20)
-target_compile_options(wavsen_video PRIVATE
-    -Wall -Wextra -Wpedantic -Wno-missing-field-initializers
-)
-target_include_directories(wavsen_video
-    PRIVATE
-        ${CMAKE_CURRENT_BINARY_DIR}/generated
-)
-target_sources(wavsen_video
-    PUBLIC FILE_SET CXX_MODULES FILES
-        src/video/wavsen_video.cppm
-        src/video/vk_device.cppm
-        src/video/video_decoder.cppm
-        src/video/yuv_to_rgba.cppm
-        src/video/presenter.cppm
-)
-target_sources(wavsen_video PRIVATE
-    src/video/vk_device.cpp
-    src/video/video_decoder.cpp
-    src/video/yuv_to_rgba.cpp
-)
-if(APPLE)
-    enable_language(OBJCXX)
-    target_sources(wavsen_video PRIVATE src/video/metal_import.mm)
-    set_source_files_properties(src/video/metal_import.mm
-        PROPERTIES COMPILE_OPTIONS "-Wno-everything")
-    find_library(WAVSEN_COREVIDEO_FRAMEWORK CoreVideo REQUIRED)
-    find_library(WAVSEN_METAL_FRAMEWORK Metal REQUIRED)
-    find_library(WAVSEN_IOSURFACE_FRAMEWORK IOSurface REQUIRED)
-endif()
-target_link_libraries(wavsen_video
-    PUBLIC
-        rstd::rstd
-        rstd.cppstd
-        wavsen::ffi::ffmpeg
-        wavsen::ffi::vulkan
-    PRIVATE
-        rstd.log
-        $<$<BOOL:${APPLE}>:${WAVSEN_COREVIDEO_FRAMEWORK}>
-        $<$<BOOL:${APPLE}>:${WAVSEN_METAL_FRAMEWORK}>
-        $<$<BOOL:${APPLE}>:${WAVSEN_IOSURFACE_FRAMEWORK}>
-)
-set_property(TARGET wavsen_video PROPERTY POSITION_INDEPENDENT_CODE ON)
-set_target_properties(wavsen_video PROPERTIES CXX_SCAN_FOR_MODULES ON)
+target_link_libraries(wavsen_video PUBLIC rstd::rstd rstd.cppstd wavsen::ffi::ffmpeg
+    PRIVATE rstd.log "-framework CoreVideo")
+set_target_properties(wavsen_video PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_SCAN_FOR_MODULES ON)
 
 if(NOT WAVSEN_SWRESAMPLE_FOUND)
     message(FATAL_ERROR

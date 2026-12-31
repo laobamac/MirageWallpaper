@@ -86,7 +86,7 @@ struct FontMetrics {
 
 // Pixel-coord AABB inside the atlas — emitted by Populate() for each glyph
 // it rasterised this call. The renderer coalesces these into per-frame
-// vkCmdCopyBufferToImage regions.
+// texture upload regions.
 struct AtlasDirtyRect {
     std::uint32_t x { 0 };
     std::uint32_t y { 0 };
@@ -114,6 +114,7 @@ public:
 
     FontMetrics                   Metrics() const;
     std::span<const std::uint8_t> AtlasPixels() const;
+    std::uint32_t                 AtlasUsedRows() const noexcept;
 
     std::span<const AtlasDirtyRect> DirtyRects() const noexcept;
     void                            ClearDirtyRects() noexcept;
@@ -183,13 +184,6 @@ FontCache* SceneFontCache(sr::Scene& scene) noexcept;
 // outlive the Image; TrimUnusedFaces removes the Image before retiring it.
 std::shared_ptr<sr::Image> BuildAtlasImage(const FontFace& face, const std::string& key);
 
-// Lazily compiles the embedded text HLSL shader (one-time, process-wide
-// cached) and returns a ready-to-bind SceneShader. The shader expects:
-//   - vertex inputs: a_Position (float3), a_TexCoord (float2),
-//                    a_Color (float4)
-//   - uniform block ww_Uniforms with member g_ModelViewProjectionMatrix
-//   - combined image sampler g_Texture0 (R8 atlas; .r = coverage)
-// Returns nullptr if the SPIR-V compile fails.
 std::shared_ptr<sr::SceneShader> GetTextSceneShader();
 
 // Mirrors WE's text-effect background seed draw: sample the current scene into

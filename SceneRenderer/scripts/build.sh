@@ -6,7 +6,6 @@
 # prerequisite checks and a default configure → build → report flow.
 #
 # macOS-only by design:
-#   * MoltenVK is the Vulkan ICD, wavsen uses Core Audio.
 #   * Mach-O @loader_path rpath (no ELF $ORIGIN), system ld (no LLD).
 #   * No conda / Mesa / Wayland / X11 tooling — those are the
 #     upstream Linux build's concerns, not ours.
@@ -104,13 +103,9 @@ LLVM_FORMULA="${LLVM_FORMULA:-llvm}"
 # Each entry: "formula|description"
 REQUIRED_FORMULAS=(
     "$LLVM_FORMULA|Clang 22 compiler (C++20 modules)"
-    "vulkan-loader|libvulkan loader"
     "vulkan-headers|Vulkan headers"
-    "glslang|glslangValidator shader compiler"
-    "glfw|GLFW (SceneViewer window)"
     "freetype|FreeType (text rasterization)"
     "fontconfig|Fontconfig (font discovery)"
-    "lz4|liblz4 (.pkg decompression)"
     "dav1d|libdav1d (AV1 decode for the bundled FFmpeg)"
 )
 
@@ -128,7 +123,6 @@ if [[ ${#missing[@]} -gt 0 ]]; then
     printf '\nInstall missing dependencies:\n  brew install %s\n\n' "${missing[*]}"
     die "missing Homebrew dependencies (see above)."
 fi
-command -v glslangValidator >/dev/null || die "glslangValidator not found. Run: brew install glslang"
 
 
 
@@ -136,10 +130,6 @@ LLVM_PREFIX="$(brew --prefix "$LLVM_FORMULA")"
 CLANG_BIN="$LLVM_PREFIX/bin/clang"
 CLANGXX_BIN="$LLVM_PREFIX/bin/clang++"
 [[ -x "$CLANG_BIN" && -x "$CLANGXX_BIN" ]] || die "Homebrew clang not at $LLVM_PREFIX/bin (brew install $LLVM_FORMULA)"
-
-# --- MoltenVK ICD (runtime Vulkan device discovery) ---
-ICD_JSON="$BREW_PREFIX/etc/vulkan/icd.d/MoltenVK_icd.json"
-[[ -f "$ICD_JSON" ]] || warn "MoltenVK ICD json not found at $ICD_JSON; runtime Vulkan may fail to pick MoltenVK."
 
 # --- parallel jobs ---
 JOBS="${JOBS:-$(sysctl -n hw.logicalcpu 2>/dev/null || echo 8)}"
@@ -160,11 +150,14 @@ do_configure() {
     "$PROJECT_DIR/../scripts/build_ffmpeg.sh" "$FFMPEG_ARCH"
     [[ -f "$FFMPEG_PREFIX/lib/pkgconfig/libavcodec.pc" ]] || die "bundled FFmpeg missing at $FFMPEG_PREFIX (run scripts/build_ffmpeg.sh)"
     export PKG_CONFIG_PATH="$FFMPEG_PREFIX/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+    local moltenvk_dir="${MIRAGE_MOLTENVK_DIR:-$ROOT_DIR/Mirage/build/MoltenVK-1.4.2-color-transfer-v1}"
+    python3 "$ROOT_DIR/Mirage/scripts/build_moltenvk.py" --mode production --output "$moltenvk_dir"
     info "configuring preset: $PRESET"
     info "  project:  $PROJECT_DIR"
     info "  build dir:$BUILD_DIR"
     info "  compiler: $CLANG_BIN"
     cmake -U '*WAVSEN_AV*' -U '*WAVSEN_SW*' --preset "$PRESET" \
+        -DMIRAGE_MOLTENVK_DIR="$moltenvk_dir" \
         -DCMAKE_C_COMPILER="$CLANG_BIN" \
         -DCMAKE_CXX_COMPILER="$CLANGXX_BIN"
 }
@@ -184,7 +177,10 @@ report() {
     local bin found=0
     for bin in \
         "$BUILD_DIR/Tools/SceneViewer/SceneViewer" \
-        "$BUILD_DIR/Tools/SceneWallpaper/SceneWallpaper"; do
+        "$BUILD_DIR/Tools/SceneWallpaper/SceneWallpaper" \
+        "$BUILD_DIR/Tools/SceneWallpaper/SceneWallpaperMetal" \
+        "$BUILD_DIR/Tools/SceneBaker/SceneBaker" \
+        "$BUILD_DIR/Tools/SceneBaker/SceneBakerMetal"; do
         if [[ -x "$bin" ]]; then
             printf '  %s\n' "$bin"
             found=1

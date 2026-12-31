@@ -2,6 +2,7 @@ module;
 #include <rstd/macro.hpp>
 
 #include "vvk/macros.hpp"
+#include "MetalDevice.hpp"
 
 #include <atomic>
 #include <cmath>
@@ -13,7 +14,7 @@ module;
 #include <unistd.h>
 #include <vulkan/vulkan.h>
 
-module sr.vulkan_render;
+module sr.render;
 import sr.core;
 import sr.types;
 import rstd.log;
@@ -29,47 +30,7 @@ import sr.rgraph;
 
 using namespace sr::vulkan;
 
-std::array<sr::i32, 2> sr::vulkan::ProjectedLayerPhysicalExtent(
-    sr::Scene& scene, sr::SceneNode& node, unsigned width, unsigned height) {
-    if (width == 0 || height == 0 || scene.activeCamera == nullptr) return { 1, 1 };
-
-    node.UpdateTrans();
-    const Eigen::Matrix4d transform =
-        scene.activeCamera->GetViewProjectionMatrix() * node.ModelTrans() *
-        node.GeometryTransform();
-    const Eigen::Vector2f size = node.Size();
-    const double          half_width = std::abs(static_cast<double>(size.x())) * 0.5;
-    const double          half_height = std::abs(static_cast<double>(size.y())) * 0.5;
-    const std::array<Eigen::Vector4d, 4> corners {
-        Eigen::Vector4d { -half_width, -half_height, 0.0, 1.0 },
-        Eigen::Vector4d { half_width, -half_height, 0.0, 1.0 },
-        Eigen::Vector4d { half_width, half_height, 0.0, 1.0 },
-        Eigen::Vector4d { -half_width, half_height, 0.0, 1.0 },
-    };
-
-    double min_x = std::numeric_limits<double>::infinity();
-    double min_y = std::numeric_limits<double>::infinity();
-    double max_x = -std::numeric_limits<double>::infinity();
-    double max_y = -std::numeric_limits<double>::infinity();
-    for (const auto& corner : corners) {
-        const Eigen::Vector4d projected = transform * corner;
-        if (! projected.allFinite() || std::abs(projected.w()) < 1e-12) continue;
-        const double x = (projected.x() / projected.w() * 0.5 + 0.5) * width;
-        const double y = (projected.y() / projected.w() * 0.5 + 0.5) * height;
-        min_x          = std::min(min_x, x);
-        min_y          = std::min(min_y, y);
-        max_x          = std::max(max_x, x);
-        max_y          = std::max(max_y, y);
-    }
-
-    const auto extent = [](double min_value, double max_value) {
-        if (! std::isfinite(min_value) || ! std::isfinite(max_value)) return sr::i32 { 1 };
-        const double value = std::ceil(max_value) - std::floor(min_value);
-        return static_cast<sr::i32>(std::clamp(
-            value, 1.0, static_cast<double>(std::numeric_limits<sr::i32>::max())));
-    };
-    return { extent(min_x, max_x), extent(min_y, max_y) };
-}
+namespace gpu = mirage::metal;
 
 constexpr uint64_t             vk_wait_time { 10u * 1000u * 1000000u };
 constexpr uint32_t             vk_upload_command_num { 3 };
@@ -112,30 +73,10 @@ constexpr std::array base_device_exts {
     Extension { false, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME },
     Extension { true, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME },
     Extension { true, "VK_KHR_portability_subset" },
-    Extension { false, "VK_EXT_metal_objects" },
+    Extension { true, "VK_EXT_metal_objects" },
     Extension { true, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME },
     Extension { false, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME },
 };
-
-void AppendVideoDeviceExtensions(std::vector<Extension>& device_exts) {
-    device_exts.push_back({ false, VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME });
-    device_exts.push_back({ false, VK_KHR_VIDEO_QUEUE_EXTENSION_NAME });
-    device_exts.push_back({ false, VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME });
-    device_exts.push_back({ false, VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME });
-    device_exts.push_back({ false, VK_KHR_VIDEO_DECODE_H265_EXTENSION_NAME });
-    device_exts.push_back({ false, VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME });
-    device_exts.push_back({ false, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME });
-    device_exts.push_back({ false, VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME });
-    device_exts.push_back({ false, VK_EXT_SHADER_OBJECT_EXTENSION_NAME });
-}
-
-bool RequiresVulkanVideoDeviceExtensions(std::string_view hwdec) {
-#if defined(__APPLE__)
-    return hwdec == "vulkan";
-#else
-    return hwdec != "none";
-#endif
-}
 
 struct RenderProgram {
     enum class PreparedPassKind
@@ -173,7 +114,7 @@ struct RenderProgram {
 
         void invalidatePipeline() { invalidate(PassInvalidation::Pipeline); }
 
-        void invalidateFramebuffer() { invalidate(PassInvalidation::Framebuffer); }
+        void invalidateFramebuffer() { invalidate(PassInvalidation::Attachments); }
 
         void invalidateAll() { invalidate(PassInvalidationAll); }
 
@@ -445,7 +386,7 @@ struct RenderProgram {
             if (frame_prepass->setResultRequest(std::nullopt)) {
                 invalidatePass(frame_prepass,
                                ToPassInvalidationFlags(PassInvalidation::Resources) |
-                                   ToPassInvalidationFlags(PassInvalidation::Framebuffer));
+                                   ToPassInvalidationFlags(PassInvalidation::Attachments));
             }
             if (frame_finpass->setResultRequest(std::nullopt)) {
                 invalidatePass(frame_finpass, ToPassInvalidationFlags(PassInvalidation::Resources));
@@ -465,7 +406,7 @@ struct RenderProgram {
                                             std::move(msaa_request))) {
             invalidatePass(frame_prepass,
                            ToPassInvalidationFlags(PassInvalidation::Resources) |
-                               ToPassInvalidationFlags(PassInvalidation::Framebuffer));
+                               ToPassInvalidationFlags(PassInvalidation::Attachments));
         }
         if (frame_finpass->setResultRequest(MakeRenderTargetTextureRequest(key, rt))) {
             invalidatePass(frame_finpass, ToPassInvalidationFlags(PassInvalidation::Resources));
@@ -524,7 +465,7 @@ struct RenderProgram {
         for (auto& record : pass_records) {
             record.prepareIfNeeded(scene, device, rr);
         }
-        std::vector<std::string> imported_keys;
+        std::vector<std::string> imported_keys { std::string(MissingTextureKey) };
         for (const auto& record : pass_records) {
             if (record.pass == nullptr) continue;
             for (const auto& texture : record.pass->textureRequestDiagnostics()) {
@@ -609,7 +550,6 @@ struct RenderProgram {
     std::size_t diagnostic_bytes { 0 };
     uint64_t diagnostic_frame { 0 };
     uint64_t diagnostic_capture_frame { 0 };
-    bool diagnostic_ready { false };
     bool diagnostic_finished { false };
 
     void captureDiagnostic(const Device& device, RenderingResources& rr, VulkanPass* pass, bool input) {
@@ -679,11 +619,6 @@ struct RenderProgram {
     void finishDiagnostics(const Device& device) {
         const char* directory = std::getenv("SCENERENDERER_DIAGNOSTICS_DIR");
         if (directory == nullptr) return;
-        if (diagnostic_frame >= 606 && !diagnostic_ready) {
-            std::ofstream ready(std::string(directory) + "/ready");
-            ready << "live-frame-ready";
-            diagnostic_ready = true;
-        }
         if (diagnostic_capture_frame == 0 || diagnostic_finished) return;
         for (std::size_t index = 0; index < diagnostic_readbacks.size(); ++index) {
             auto& dump = diagnostic_readbacks[index];
@@ -729,12 +664,7 @@ struct RenderProgram {
             metadata << "]}\n";
         }
         diagnostic_readbacks.clear();
-        std::error_code error;
-        if (std::filesystem::exists(std::string(directory) + "/frame.ppm", error)) {
-            std::ofstream completed(std::string(directory) + "/captured");
-            completed << "capture-complete";
-            diagnostic_finished = true;
-        }
+        diagnostic_finished = true;
     }
 
     void execute(const Device& device, RenderingResources& rr) {
@@ -802,7 +732,7 @@ struct VulkanRender::Impl {
     bool init(RenderInitInfo);
     void destroy();
 
-    bool drawFrame(Scene&);
+    bool submit(gpu::Frame&, bool present);
     void flushPendingFrame();
 
     bool CreateRenderingResource(RenderingResources&);
@@ -830,14 +760,8 @@ struct VulkanRender::Impl {
     bool                       initRes();
     bool                       acquireUploadCommandSlot(RenderingResources&, std::size_t&);
     bool                       commitPreparedUploads();
-    bool                       drawFrameSwapchain();
     bool                       drawFrameOffscreen();
-    bool                       onSwapchainReady(unsigned width, unsigned height);
-    bool                       createSwapchainSemaphores();
-    // Rebuild the swapchain and everything derived from it. False means the
-    // surface is not presentable right now (0x0 while a display is being
-    // reconfigured) — the caller skips the frame and retries next tick.
-    bool                       recreateSwapchain();
+    bool                       resize(unsigned width, unsigned height);
     bool                       retireInFlightFrame();
     bool                       waitForPendingUploads();
     bool                       prepareForResourceMutation();
@@ -851,10 +775,16 @@ struct VulkanRender::Impl {
     std::unique_ptr<PrePass> m_prepass { nullptr };
     std::unique_ptr<FinPass> m_finpass { nullptr };
 
-    std::unique_ptr<FinPass> m_testpass { nullptr };
-    ReDrawCB                 m_redraw_cb;
-    MetalFrameCB m_metal_frame_cb;
-    RenderFailureCB m_failure_cb;
+    gpu::Device output;
+    gpu::Image result;
+    void* result_texture {};
+    RenderInitInfo config;
+    FramePixels pending_readback;
+    std::vector<RenderOutput> outputs;
+    std::vector<gpu::Output> destinations;
+    bool waiting {};
+    bool tracked {};
+    bool diagnostics {};
 
     std::unique_ptr<StagingBuffer> m_dyn_buf { nullptr };
     ShaderReflectionCache          m_shader_reflection_cache;
@@ -865,29 +795,18 @@ struct VulkanRender::Impl {
     std::size_t                     m_next_upload_cmd { 0 };
     vvk::CommandBuffer              m_render_cmd;
 
-    bool              m_with_surface { false };
     std::atomic<bool> m_inited { false };
-    // Set when acquire/present reported the swapchain no longer matches the
-    // surface. Consumed at the top / tail of drawFrameSwapchain.
-    bool              m_swapchain_out_of_date { false };
 
     // MSAA sample count for the screen RT only. 1bit = disabled.
     // Resolved against device's framebufferColorSampleCounts in init().
     VkSampleCountFlagBits m_msaa_samples { VK_SAMPLE_COUNT_1_BIT };
 
-    std::unique_ptr<ExSwapchain> m_ex_swapchain;
     RenderingResources           m_rendering_resources;
-    // A swapchain frame has been submitted and its fence not yet awaited. The
-    // wait happens at the head of the next frame instead of right after
-    // present, so the GPU works while the host sleeps on the frame timer.
     bool                         m_frame_in_flight { false };
     bool                         m_mesh_upload_pending { false };
     std::atomic<bool>            m_failed { false };
     bool                         m_skip_wait_idle { false };
     VkResult                     m_failure_result { VK_SUCCESS };
-
-    // for VUID-vkQueueSubmit-pSignalSemaphores-00067
-    std::vector<vvk::Semaphore> m_sem_swap_finish_per_image;
 
     RenderProgram m_program;
 };
@@ -896,54 +815,14 @@ VulkanRender::VulkanRender(): pImpl(std::make_unique<Impl>()) {}
 VulkanRender::~VulkanRender() {};
 
 bool VulkanRender::inited() const { return pImpl->m_inited; }
-bool VulkanRender::failed() const { return pImpl->m_failed; }
+bool VulkanRender::failed() const { return pImpl->m_failed || pImpl->output.failed(); }
 bool VulkanRender::readyToDraw() const {
-    return pImpl->m_inited && ! pImpl->m_failed && pImpl->m_program.loaded;
-}
-
-VkInstance VulkanRender::vkInstance() const {
-    if (! pImpl->m_inited) return VK_NULL_HANDLE;
-    return *pImpl->m_instance.inst();
-}
-
-VkPhysicalDevice VulkanRender::vkPhysicalDevice() const {
-    if (! pImpl->m_inited || ! pImpl->m_device) return VK_NULL_HANDLE;
-    return *pImpl->m_device->gpu();
-}
-
-VkDevice VulkanRender::vkDevice() const {
-    if (! pImpl->m_inited || ! pImpl->m_device) return VK_NULL_HANDLE;
-    return *pImpl->m_device->handle();
-}
-
-VkQueue VulkanRender::vkGraphicsQueue() const {
-    if (! pImpl->m_inited || ! pImpl->m_device) return VK_NULL_HANDLE;
-    return *pImpl->m_device->graphics_queue().handle;
-}
-
-uint32_t VulkanRender::vkGraphicsQueueFamily() const {
-    if (! pImpl->m_inited || ! pImpl->m_device) return 0;
-    return pImpl->m_device->graphics_queue().family_index;
-}
-
-void VulkanRender::deviceUuid(uint8_t out[16]) const {
-    std::memset(out, 0, 16);
-    if (! pImpl->m_inited || ! pImpl->m_device) return;
-    VkPhysicalDeviceIDPropertiesKHR id {};
-    id.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES_KHR;
-    VkPhysicalDeviceProperties2KHR props {};
-    props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2_KHR;
-    props.pNext = &id;
-    pImpl->m_device->gpu().GetProperties2KHR(props);
-    std::memcpy(out, id.deviceUUID, 16);
+    return pImpl->m_inited && !failed() && pImpl->m_program.loaded && pImpl->m_finpass->prepared();
 }
 
 void VulkanRender::pumpVideoTextures(double dt_seconds) {
     if (! pImpl->m_inited || ! pImpl->m_device) return;
-    // CPU fallback staging belongs to the previous submitted frame as well.
-    // Retire it before the decoder can overwrite that staging allocation.
-    if (! pImpl->retireInFlightFrame()) return;
-    pImpl->m_device->tex_cache().PumpVideoTextures(dt_seconds);
+    if (!pImpl->m_device->tex_cache().PumpVideoTextures(dt_seconds)) pImpl->fail(VK_ERROR_UNKNOWN);
 }
 
 void VulkanRender::pumpFontAtlases(Scene& scene) {
@@ -987,21 +866,35 @@ void VulkanRender::pumpFontAtlases(Scene& scene) {
     }
 }
 
-void VulkanRender::driverUuid(uint8_t out[16]) const {
-    std::memset(out, 0, 16);
-    if (! pImpl->m_inited || ! pImpl->m_device) return;
-    VkPhysicalDeviceIDPropertiesKHR id {};
-    id.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES_KHR;
-    VkPhysicalDeviceProperties2KHR props {};
-    props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2_KHR;
-    props.pNext = &id;
-    pImpl->m_device->gpu().GetProperties2KHR(props);
-    std::memcpy(out, id.driverUUID, 16);
-}
-
 bool VulkanRender::init(RenderInitInfo info) { return pImpl->init(std::move(info)); }
 void VulkanRender::destroy() { pImpl->destroy(); }
-bool VulkanRender::drawFrame(Scene& scene) { return pImpl->drawFrame(scene); };
+bool VulkanRender::drawFrame(Scene& scene, double dt, std::shared_ptr<void> target,
+                             std::function<void(bool)> completed) {
+    if (!readyToDraw() || !pImpl->retireInFlightFrame()) return false;
+    pumpVideoTextures(dt);
+    pumpFontAtlases(scene);
+    auto& p = *pImpl;
+    if (!p.drawFrameOffscreen()) return false;
+    gpu::Frame frame;
+    frame.pixel_buffer = std::move(target);
+    frame.completed = std::move(completed);
+    frame.readback = std::exchange(p.pending_readback, {});
+    return p.submit(frame, true);
+}
+bool VulkanRender::waitingForDrawable() const { return pImpl->waiting && !failed(); }
+bool VulkanRender::replayFrame(FramePixels readback) {
+    if (!readyToDraw()) return false;
+    gpu::Frame frame;
+    const bool present = !readback;
+    frame.readback = std::move(readback);
+    return pImpl->submit(frame, present);
+}
+void VulkanRender::requestReadback(FramePixels callback) {
+    pImpl->pending_readback = std::move(callback);
+}
+bool VulkanRender::acceptsShader(Scene&, const SceneMaterial&, const SceneShader& shader) {
+    return pImpl->m_shader_reflection_cache.Query(shader) != nullptr;
+}
 void VulkanRender::flushPendingFrame() { pImpl->flushPendingFrame(); }
 void VulkanRender::clearLastRenderGraph(RenderGraphResourceRetention retention) {
     pImpl->clearLastRenderGraph(retention);
@@ -1028,10 +921,11 @@ void VulkanRender::refreshPreparedRenderItems(Scene& scene, const RenderSceneSna
                                               PassInvalidationFlags              flags) {
     pImpl->refreshPreparedRenderItems(scene, render_scene, render_items, flags);
 }
-void VulkanRender::refreshPreparedMaterial(Scene& scene, const RenderSceneSnapshot& render_scene,
+bool VulkanRender::refreshPreparedMaterial(Scene& scene, const RenderSceneSnapshot& render_scene,
                                            sr::SceneMaterialId  material,
                                            PassInvalidationFlags flags) {
     pImpl->refreshPreparedMaterial(scene, render_scene, material, flags);
+    return readyToDraw();
 }
 bool VulkanRender::refreshPreparedMaterialTextures(Scene&                     scene,
                                                    const RenderSceneSnapshot& render_scene,
@@ -1062,88 +956,37 @@ std::array<bool, 2> VulkanRender::UpdateCameraPosition(Scene& scene, sr::FillMod
     return pImpl->UpdateCameraPosition(scene, fill, position);
 }
 
-bool VulkanRender::onSwapchainReady(unsigned width, unsigned height) {
-    return pImpl->onSwapchainReady(width, height);
+bool VulkanRender::resize(uint32_t width, uint32_t height) {
+    return width && height && width <= 16384 && height <= 16384 && pImpl->resize(width, height);
 }
-
-sr::ExSwapchain* VulkanRender::exSwapchain() const { return pImpl->m_ex_swapchain.get(); };
 
 bool VulkanRender::Impl::init(RenderInitInfo info) {
     if (m_inited) return true;
 
-    m_redraw_cb = info.redraw_callback;
-    m_metal_frame_cb = std::move(info.metal_frame_callback);
-    m_failure_cb = std::move(info.failure_callback);
+    if (!info.width || !info.height || info.width > 16384 || info.height > 16384) return false;
     VkExtent2D extent { info.width, info.height };
-    if (extent.width * extent.height < 500 * 500) {
-        rstd_error("too small swapchain image size: {}x{}", extent.width, extent.height);
-    } else {
-        rstd_info("set swapchain image size: {}x{}", extent.width, extent.height);
-    }
+    rstd_info("Vulkan scene target {}x{}", extent.width, extent.height);
 
     std::vector<Extension> inst_exts { base_inst_exts.begin(), base_inst_exts.end() };
     std::vector<Extension> device_exts { base_device_exts.begin(), base_device_exts.end() };
-    if (m_metal_frame_cb) {
-        for (auto& extension : device_exts) {
-            if (extension.name == "VK_EXT_metal_objects") extension.required = true;
-        }
-    }
-    const bool needs_vulkan_video = RequiresVulkanVideoDeviceExtensions(info.video_hwdec);
-    if (needs_vulkan_video) {
-        AppendVideoDeviceExtensions(device_exts);
-    }
-
-    if (! info.offscreen) {
-        std::transform(info.surface_info.instanceExts.begin(),
-                       info.surface_info.instanceExts.end(),
-                       std::back_inserter(inst_exts),
-                       [](const auto& s) {
-                           return Extension { true, s.c_str() };
-                       });
-        device_exts.push_back({ true, VK_KHR_SWAPCHAIN_EXTENSION_NAME });
-    }
-
-    std::vector<InstanceLayer> inst_layers;
-    // valid layer
-    if (info.enable_valid_layer) {
-        inst_layers.push_back({ true, VALIDATION_LAYER_NAME });
-        rstd_info("vulkan valid layer \"{}\" enabled", VALIDATION_LAYER_NAME);
-    }
-
-    const auto instance_api_version =
-        needs_vulkan_video ? VK_API_VERSION_1_3 : SCENERENDERER_VULKAN_VERSION;
-    if (! Instance::Create(m_instance, inst_exts, inst_layers, instance_api_version)) {
+    if (!Instance::Create(m_instance, inst_exts, {}, SCENERENDERER_VULKAN_VERSION)) {
         rstd_error("init vulkan failed");
         return false;
-    }
-    if (! info.offscreen) {
-        VkSurfaceKHR surface;
-        VVK_CHECK_ACT(
-            {
-                rstd_error("create vulkan surface failed");
-                return false;
-            },
-            info.surface_info.createSurfaceOp(*m_instance.inst(), &surface));
-        m_instance.setSurface(VkSurfaceKHR(surface));
-        m_with_surface = true;
     }
     {
         auto surface   = *m_instance.surface();
         auto check_gpu = [&device_exts, surface](const vvk::PhysicalDevice& gpu) {
             return Device::CheckGPU(gpu, device_exts, surface);
         };
-        if (! m_instance.ChoosePhysicalDevice(check_gpu, info.uuid)) return false;
+        if (! m_instance.ChoosePhysicalDevice(check_gpu, gpu::Device::defaultRegistryID())) return false;
     }
 
     {
         m_device = std::make_unique<Device>();
-        if (! Device::Create(m_instance, device_exts, extent, *m_device)) {
+        if (! Device::Create(m_instance, device_exts, extent, *m_device, info.cache_dir, info.scene_key)) {
             rstd_error("init vulkan device failed");
             return false;
         }
-        m_device->tex_cache().SetVideoDecodeOptions(TextureCache::VideoDecodeOptions {
-            .hwdec = info.video_hwdec,
-        });
     }
 
     {
@@ -1170,20 +1013,11 @@ bool VulkanRender::Impl::init(RenderInitInfo info) {
         rstd_info("msaa requested={} actual={}", requested, (uint32_t)m_msaa_samples);
     }
 
-    if (info.offscreen && ! m_metal_frame_cb) {
-        m_ex_swapchain = CreateLocalExSwapchain(*m_device,
-                                                extent.width,
-                                                extent.height,
-                                                (info.offscreen_tiling == TexTiling::OPTIMAL
-                                                     ? VK_IMAGE_TILING_OPTIMAL
-                                                     : VK_IMAGE_TILING_LINEAR));
-        if (! m_ex_swapchain) return false;
-        m_with_surface = false;
-    }
-
-    if (! initRes()) return false;
-    ;
-
+    config = std::move(info);
+    diagnostics = std::getenv("SCENERENDERER_DIAGNOSTICS_DIR") != nullptr;
+    void* queue = ExportCommandQueue(*m_device);
+    if (!queue || !output.start({}, config.failure_callback, queue) || !initRes()) return false;
+    m_device->tex_cache().SetVideoOutput(output, config.video_hwdec != "none", config.manual_frames);
     m_inited = true;
     return m_inited;
 }
@@ -1191,30 +1025,6 @@ bool VulkanRender::Impl::init(RenderInitInfo info) {
 bool VulkanRender::Impl::initRes() {
     m_prepass = std::make_unique<PrePass>(PrePass::Desc {});
     m_finpass = std::make_unique<FinPass>(FinPass::Desc {});
-    m_finpass->setMetalFrameCallback(m_metal_frame_cb);
-    if (m_with_surface) {
-        // Surface mode: FinPass blits into the swapchain image, ending
-        // it in PRESENT_SRC_KHR. Queue-family transfer to the present
-        // queue is needed only when graphics != present family.
-        m_finpass->setPresentLayout(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
-        m_finpass->setPresentQueueIndex(m_device->graphics_queue().family_index);
-        m_finpass->setPresentFormat(m_device->swapchain().format());
-        m_finpass->setPresentCanTransferSrc(
-            (m_device->swapchain().usage() & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0);
-    } else if (m_ex_swapchain) {
-        // Offscreen: ExSwapchain implementation chooses both. Local offscreen
-        // returns (GENERAL,
-        // IGNORED). Translate IGNORED to graphics_family so FinPass's
-        // release-barrier branch (`!= graphics_family`) skips cleanly.
-        m_finpass->setPresentLayout(m_ex_swapchain->producerOutputLayout());
-        uint32_t qf = m_ex_swapchain->releaseTargetQueueFamily();
-        if (qf == VK_QUEUE_FAMILY_IGNORED) {
-            qf = m_device->graphics_queue().family_index;
-        }
-        m_finpass->setPresentQueueIndex(qf);
-        m_finpass->setPresentFormat(m_ex_swapchain->format());
-    }
-
     m_dyn_buf = std::make_unique<StagingBuffer>(*m_device,
                                                 2 * 1024 * 1024,
                                                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
@@ -1242,6 +1052,8 @@ bool VulkanRender::Impl::initRes() {
 void VulkanRender::Impl::destroy() {
     if (! m_inited) return;
     if (m_device && m_device->handle()) {
+        output.wait();
+        result.reset();
         if (! m_skip_wait_idle) VVK_CHECK(m_device->handle().WaitIdle());
 
         m_program.destroyPasses(*m_device, m_rendering_resources);
@@ -1253,56 +1065,6 @@ void VulkanRender::Impl::destroy() {
         m_device->Destroy(! m_skip_wait_idle);
     }
     m_instance.Destroy();
-}
-
-// (Re)create the two swapchain-scoped semaphore sets. The "render finished"
-// set is per swapchain image (VUID-vkQueueSubmit-pSignalSemaphores-00067) so
-// its size follows the image count, which the driver may change across a
-// rebuild. The acquire semaphore is recreated as well: a VK_SUBOPTIMAL_KHR
-// acquire leaves it signalled, and re-using a signalled semaphore for the next
-// vkAcquireNextImageKHR is invalid.
-bool VulkanRender::Impl::createSwapchainSemaphores() {
-    if (! m_device) return false;
-    VkSemaphoreCreateInfo ci { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
-                               .pNext = nullptr };
-
-    m_rendering_resources.sem_swap_wait_image.reset();
-    VVK_CHECK_BOOL_RE(
-        m_device->handle().CreateSemaphore(ci, m_rendering_resources.sem_swap_wait_image));
-
-    const usize n_images = m_device->swapchain().images().size();
-    m_sem_swap_finish_per_image.clear();
-    m_sem_swap_finish_per_image.resize(n_images);
-    for (auto& s : m_sem_swap_finish_per_image) {
-        VVK_CHECK_BOOL_RE(m_device->handle().CreateSemaphore(ci, s));
-    }
-    return true;
-}
-
-// Full rebuild of the surface swapchain plus everything derived from it.
-// Deliberately narrow: render targets are sized from out_extent (unchanged
-// here) and FinPass blits into the present image without caching a
-// framebuffer for it, so no render pass / pipeline has to be rebuilt.
-bool VulkanRender::Impl::recreateSwapchain() {
-    if (! m_with_surface || ! m_device) return false;
-    const VkSurfaceKHR surface = *m_instance.surface();
-    if (surface == VK_NULL_HANDLE) return false;
-
-    // Waits for device idle, then destroys the old image views and retires
-    // the old VkSwapchainKHR through `oldSwapchain`.
-    if (! m_device->recreateSwapchain(surface)) return false;
-
-    if (! createSwapchainSemaphores()) return false;
-
-    // Format / usage of the present image can differ after renegotiation.
-    if (m_finpass) {
-        m_finpass->setPresentFormat(m_device->swapchain().format());
-        m_finpass->setPresentCanTransferSrc(
-            (m_device->swapchain().usage() & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0);
-    }
-
-    m_swapchain_out_of_date = false;
-    return true;
 }
 
 bool VulkanRender::Impl::CreateRenderingResource(RenderingResources& rr) {
@@ -1330,10 +1092,6 @@ bool VulkanRender::Impl::CreateRenderingResource(RenderingResources& rr) {
             .flags = 0,
         };
         VVK_CHECK_BOOL_RE(m_device->handle().CreateSemaphore(ci, rr.sem_upload));
-    }
-
-    if (m_with_surface) {
-        if (! createSwapchainSemaphores()) return false;
     }
 
     rr.dyn_buf                 = m_dyn_buf.get();
@@ -1377,7 +1135,8 @@ bool VulkanRender::Impl::commitPreparedUploads() {
         fail(VK_ERROR_INITIALIZATION_FAILED);
         return false;
     }
-    if (! cache.hasPendingUploadChunk()) {
+    auto& textures = m_device->tex_cache();
+    if (!cache.hasPendingUploadChunk() && !textures.HasVideoInitializations()) {
         cache.finishPendingUploads();
         cache.completePendingUploads();
         m_program.loaded = true;
@@ -1385,7 +1144,7 @@ bool VulkanRender::Impl::commitPreparedUploads() {
     }
 
     uint64_t final_value = 0;
-    while (cache.hasPendingUploadChunk()) {
+    while (cache.hasPendingUploadChunk() || textures.HasVideoInitializations()) {
         std::size_t slot = 0;
         if (! acquireUploadCommandSlot(rr, slot)) {
             cache.cancelPendingUploads();
@@ -1402,7 +1161,8 @@ bool VulkanRender::Impl::commitPreparedUploads() {
             fail(res);
             return false;
         }
-        if (! cache.recordPendingUploadChunk(cmd, vk_mesh_upload_chunk_size)) {
+        if (textures.HasVideoInitializations()) textures.RecordVideoInitializations(cmd);
+        if (cache.hasPendingUploadChunk() && !cache.recordPendingUploadChunk(cmd, vk_mesh_upload_chunk_size)) {
             cache.cancelPendingUploads();
             fail(VK_ERROR_INITIALIZATION_FAILED);
             return false;
@@ -1454,7 +1214,7 @@ void VulkanRender::Impl::fail(VkResult result) {
     m_skip_wait_idle = result == VK_TIMEOUT || result == VK_ERROR_DEVICE_LOST;
     m_program.loaded = false;
     rstd_error("renderer failed: {}", vvk::ToString(result));
-    if (m_failure_cb) m_failure_cb(result);
+    if (config.failure_callback) config.failure_callback(std::string(vvk::ToString(result)));
 }
 
 void VulkanRender::Impl::finishMeshUpload() {
@@ -1480,7 +1240,8 @@ bool VulkanRender::Impl::waitForPendingUploads() {
 }
 
 bool VulkanRender::Impl::prepareForResourceMutation() {
-    if (! retireInFlightFrame()) return false;
+    if (!retireInFlightFrame()) return false;
+    if (result) output.wait();
     return waitForPendingUploads();
 }
 
@@ -1489,31 +1250,34 @@ void VulkanRender::Impl::evictUnusedMeshes() {
     m_device->mesh_cache().evictUnused();
 }
 
-bool VulkanRender::Impl::drawFrame(Scene& scene) {
-    if (! (m_inited && ! m_failed && m_program.loaded)) return false;
-
-    if (m_instance.offscreen()) {
-        if (! retireInFlightFrame()) return false;
-        if (! drawFrameOffscreen()) return false;
-        if (m_redraw_cb && ! m_failed) m_redraw_cb();
-        return ! m_failed;
-    } else {
-        return drawFrameSwapchain();
+bool VulkanRender::Impl::submit(gpu::Frame& frame, bool present) {
+    if (!result || result_texture != m_finpass->texture()) {
+        result_texture = m_finpass->texture();
+        result = output.importTexture(result_texture, tracked);
+        if (!result) {
+            fail(VK_ERROR_INITIALIZATION_FAILED);
+            return false;
+        }
     }
+    if ((!tracked || diagnostics) && !retireInFlightFrame()) return false;
+    frame.result = result;
+    if (!frame.readback && config.readback) frame.readback = config.readback();
+    if (present) {
+        outputs.clear();
+        destinations.clear();
+        if (config.outputs) config.outputs(outputs);
+        for (auto& item : outputs)
+            destinations.push_back({ std::move(item.layer), item.metalfx,
+                                     std::move(item.prepared), std::move(item.presented) });
+        frame.outputs = destinations;
+        waiting = false;
+        frame.waiting_for_drawable = &waiting;
+    }
+    if (!output.submit(frame)) return false;
+    if (!tracked) output.wait();
+    return true;
 }
 
-// Wait out a previously submitted swapchain frame, run its deferred per-frame
-// cleanup and reset the fence for reuse. Called at the head of the next frame
-// rather than right after present, so the GPU executes frame N while the host
-// is still in the frame timer's sleep and the event pump for frame N+1 instead
-// of spinning on a fence the instant present returns.
-//
-// Every GPU-visible write in the frame that follows — prepareFrameData into
-// m_dyn_buf, the command buffer re-record, the texture upload staging —
-// happens after this wait, so nothing is ever rewritten while the GPU still
-// reads it. Overlapping more than one frame would additionally require
-// per-frame copies of m_dyn_buf's device buffer and of every descriptor set
-// pointing at it; both are shared today, which is why the depth stops at one.
 bool VulkanRender::Impl::retireInFlightFrame() {
     if (m_failed) return false;
     if (! m_frame_in_flight) return true;
@@ -1525,8 +1289,7 @@ bool VulkanRender::Impl::retireInFlightFrame() {
     }
     m_frame_in_flight = false;
     ReleaseCompletedRetiredResources(rr);
-    m_finpass->finishFrameDump(*m_device);
-    m_program.finishDiagnostics(*m_device);
+    if (diagnostics) m_program.finishDiagnostics(*m_device);
     m_device->tex_cache().ReleaseRecordedUploads();
     finishMeshUpload();
     rr.pending_upload_value = 0;
@@ -1535,182 +1298,17 @@ bool VulkanRender::Impl::retireInFlightFrame() {
         fail(res);
         return false;
     }
-    if (m_redraw_cb) m_redraw_cb();
     return true;
 }
 
 void VulkanRender::Impl::flushPendingFrame() {
     if (retireInFlightFrame()) (void)waitForPendingUploads();
+    output.wait();
 }
 
-bool VulkanRender::Impl::drawFrameSwapchain() {
-    RenderingResources& rr = m_rendering_resources;
-
-    if (! retireInFlightFrame()) return false;
-
-    // A pending rebuild (or a swapchain we failed to rebuild earlier) has to
-    // be resolved before anything touches the images. While the surface stays
-    // unpresentable — display asleep, 0x0 drawable mid-reconfiguration — we
-    // just skip frames instead of creating an invalid swapchain.
-    if (m_swapchain_out_of_date || ! m_device->swapchain().handle()) {
-        if (! recreateSwapchain()) return false;
-    }
-
-    uint32_t image_index = 0;
-    {
-        const VkResult res =
-            m_device->handle().AcquireNextImageKHR(*m_device->swapchain().handle(),
-                                                   vk_wait_time,
-                                                   *rr.sem_swap_wait_image,
-                                                   {},
-                                                   &image_index);
-        if (res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_ERROR_SURFACE_LOST_KHR) {
-            // No image was acquired and the semaphore was not signalled:
-            // rebuild now and drop this frame.
-            rstd_info("swapchain out of date on acquire: {}", vvk::ToString(res));
-            m_swapchain_out_of_date = true;
-            (void)recreateSwapchain();
-            return false;
-        }
-        if (res == VK_SUBOPTIMAL_KHR) {
-            // The image is valid and the acquire semaphore *is* signalled, so
-            // render and present this frame normally, then rebuild at the tail
-            // rather than leaving a dangling signalled semaphore behind.
-            m_swapchain_out_of_date = true;
-        } else if (res != VK_SUCCESS) {
-            fail(res);
-            return false;
-        }
-    }
-    auto swap_images = m_device->swapchain().images();
-    if (image_index >= swap_images.size() || image_index >= m_sem_swap_finish_per_image.size()) {
-        rstd_error("acquired swapchain image {} out of range", image_index);
-        m_swapchain_out_of_date = true;
-        return false;
-    }
-    const auto& image = swap_images[image_index];
-
-    m_finpass->setPresent(image);
-    // Dynamic vertices, instance counts and uniforms must reach the staging
-    // buffer before recordUpload emits the GPU copy commands for this frame.
-    m_program.prepareFrameData(rr);
-
-    VkResult command_res = rr.command.Begin(VkCommandBufferBeginInfo {
-        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-        .pNext = nullptr,
-        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-    });
-    if (command_res != VK_SUCCESS) {
-        fail(command_res);
-        return false;
-    }
-    m_device->tex_cache().RecordPendingUploads(rr.command);
-    if (! m_dyn_buf->recordUpload(rr.command)) {
-        fail(VK_ERROR_INITIALIZATION_FAILED);
-        return false;
-    }
-    m_program.execute(*m_device, rr);
-    command_res = rr.command.End();
-    if (command_res != VK_SUCCESS) {
-        fail(command_res);
-        return false;
-    }
-
-    auto& sem_present_done = m_sem_swap_finish_per_image[image_index];
-
-    // Swapchain image is only written via FinPass blit/copy (TRANSFER).
-    // Waiting at COLOR_ATTACHMENT_OUTPUT lets the layout transition + transfer
-    // race the presentation engine's read → sync-validation WRITE_AFTER_READ.
-    const bool                 wait_upload = rr.pending_upload_value != 0;
-    std::array<VkSemaphore, 2> wait_semaphores {
-        *rr.sem_swap_wait_image,
-        *rr.sem_upload,
-    };
-    std::array<VkPipelineStageFlags, 2> wait_stages {
-        VK_PIPELINE_STAGE_TRANSFER_BIT,
-        vk_upload_wait_stages,
-    };
-    std::array<uint64_t, 2> wait_values {
-        0,
-        rr.pending_upload_value,
-    };
-    std::array<uint64_t, 1>       signal_values { 0 };
-    VkTimelineSemaphoreSubmitInfo timeline_info {
-        .sType                     = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
-        .pNext                     = nullptr,
-        .waitSemaphoreValueCount   = wait_upload ? 2u : 0u,
-        .pWaitSemaphoreValues      = wait_upload ? wait_values.data() : nullptr,
-        .signalSemaphoreValueCount = wait_upload ? 1u : 0u,
-        .pSignalSemaphoreValues    = wait_upload ? signal_values.data() : nullptr,
-    };
-    VkSubmitInfo sub_info {
-        .sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-        .pNext                = wait_upload ? &timeline_info : nullptr,
-        .waitSemaphoreCount   = wait_upload ? 2u : 1u,
-        .pWaitSemaphores      = wait_semaphores.data(),
-        .pWaitDstStageMask    = wait_stages.data(),
-        .commandBufferCount   = 1,
-        .pCommandBuffers      = rr.command.address(),
-        .signalSemaphoreCount = 1,
-        .pSignalSemaphores    = sem_present_done.address(),
-    };
-
-    VkResult submit_res = m_device->graphics_queue().handle.Submit(sub_info, *rr.fence_frame);
-    if (submit_res != VK_SUCCESS) {
-        m_swapchain_out_of_date = true;
-        fail(submit_res);
-        return false;
-    }
-    VkPresentInfoKHR present_info {
-        .sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
-        .pNext              = nullptr,
-        .waitSemaphoreCount = 1,
-        .pWaitSemaphores    = sem_present_done.address(),
-        .swapchainCount     = 1,
-        .pSwapchains        = m_device->swapchain().handle().address(),
-        .pImageIndices      = &image_index,
-    };
-    {
-        const VkResult res = m_device->present_queue().handle.Present(present_info);
-        if (res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR ||
-            res == VK_ERROR_SURFACE_LOST_KHR) {
-            rstd_info("swapchain needs rebuild after present: {}", vvk::ToString(res));
-            m_swapchain_out_of_date = true;
-        } else if (res != VK_SUCCESS) {
-            fail(res);
-            return false;
-        }
-    }
-    // Submitted successfully: the fence is now owned by the GPU and is awaited
-    // at the head of the next frame, which is also where a pending swapchain
-    // rebuild is handled — rebuilding here would tear down images this frame's
-    // work may still be reading.
-    m_frame_in_flight = true;
-    return true;
-}
 bool VulkanRender::Impl::drawFrameOffscreen() {
-    if ((! m_ex_swapchain && ! m_metal_frame_cb) || m_failed) return false;
-
-    // Poll the offscreen swapchain before committing to a slot.
-    // Previous frame's GPU work has fenced at the tail of the last
-    // drawFrameOffscreen, so the cmd pool is idle.
-    if (m_ex_swapchain) m_ex_swapchain->poll();
-
-    // Skip until both the swapchain has slots and the scene has loaded
-    // (FinPass.prepare runs from compileRenderGraph). FinPass itself is
-    // format-agnostic now — vkCmdBlitImage handles cross-format channel
-    // mapping, no rebuild needed on renegotiation.
-    if ((m_ex_swapchain && ! m_ex_swapchain->ready()) || ! m_finpass->prepared()) {
-        return false;
-    }
-
+    if (m_failed || !m_finpass->prepared()) return false;
     RenderingResources& rr = m_rendering_resources;
-    ImageParameters     image {};
-    if (m_ex_swapchain && ! m_ex_swapchain->acquireRenderTarget(image)) {
-        return false;
-    }
-
-    m_finpass->setPresent(image);
     m_program.prepareFrameData(rr);
 
     VkResult command_res = rr.command.Begin(VkCommandBufferBeginInfo {
@@ -1771,36 +1369,17 @@ bool VulkanRender::Impl::drawFrameOffscreen() {
         return false;
     }
 
-    res = rr.fence_frame.Wait(vk_wait_time);
-    if (res != VK_SUCCESS) {
-        fail(res);
-        return false;
-    }
-    ReleaseCompletedRetiredResources(rr);
-    m_finpass->finishFrameDump(*m_device);
-    m_program.finishDiagnostics(*m_device);
-    m_device->tex_cache().ReleaseRecordedUploads();
-    finishMeshUpload();
-    rr.pending_upload_value = 0;
-    res = rr.fence_frame.Reset();
-    if (res != VK_SUCCESS) {
-        fail(res);
-        return false;
-    }
-
-    if (m_ex_swapchain) m_ex_swapchain->submitRendered(-1);
+    m_frame_in_flight = true;
     return true;
 }
 
-bool VulkanRender::Impl::onSwapchainReady(unsigned width, unsigned height) {
+bool VulkanRender::Impl::resize(unsigned width, unsigned height) {
     if (! m_inited || ! m_device || m_failed) return false;
     auto& cur            = m_device->out_extent();
     bool  extent_changed = (width != cur.width) || (height != cur.height);
-    if (! extent_changed) {
-        // Format-only changes flow through ExSwapchain::format() and
-        // are handled by drawFrameOffscreen's head check.
-        return false;
-    }
+    if (!extent_changed) return false;
+    flushPendingFrame();
+    if (m_failed) return false;
     // Drain GPU work for the previous extent's resources before tearing
     // down the texture cache + render passes inside compileRenderGraph
     // (which the caller will run next).
@@ -1814,85 +1393,6 @@ bool VulkanRender::Impl::onSwapchainReady(unsigned width, unsigned height) {
     std::fill(m_upload_cmd_values.begin(), m_upload_cmd_values.end(), 0);
     m_device->set_out_extent(VkExtent2D { width, height });
     return true;
-}
-
-void sr::vulkan::UpdateCameraFillModeForExtent(sr::Scene& scene, sr::FillMode fillmode,
-                                               unsigned width, unsigned height) {
-    using namespace sr;
-    if (width == 0 || height == 0) return;
-    const auto projection_extent = scene.OrthographicProjectionExtent();
-    double     sw = projection_extent[0], sh = projection_extent[1];
-    double fboAspect = width / (double)height, sAspect = sw / sh;
-    auto&  gCam    = *scene.cameras.at("global");
-    auto&  gPerCam = *scene.cameras.at("global_perspective");
-    // assum cam
-    switch (fillmode) {
-    case FillMode::STRETCH:
-        gCam.SetWidth(sw);
-        gCam.SetHeight(sh);
-        gPerCam.SetAspect(sAspect);
-        if (scene.UsesSyntheticPerspectiveCamera() && ! gPerCam.IsLookAt())
-            gPerCam.SetFov(algorism::CalculatePersperctiveFov(1000.0f, gCam.Height()));
-        break;
-    case FillMode::ASPECTFIT:
-        if (fboAspect < sAspect) {
-            // scale height
-            gCam.SetWidth(sw);
-            gCam.SetHeight(sw / fboAspect);
-        } else {
-            gCam.SetWidth(sh * fboAspect);
-            gCam.SetHeight(sh);
-        }
-        gPerCam.SetAspect(fboAspect);
-        if (scene.UsesSyntheticPerspectiveCamera() && ! gPerCam.IsLookAt())
-            gPerCam.SetFov(algorism::CalculatePersperctiveFov(1000.0f, gCam.Height()));
-        break;
-    case FillMode::ASPECTCROP:
-    default:
-        if (fboAspect > sAspect) {
-            // scale height
-            gCam.SetWidth(sw);
-            gCam.SetHeight(sw / fboAspect);
-        } else {
-            gCam.SetWidth(sh * fboAspect);
-            gCam.SetHeight(sh);
-        }
-        gPerCam.SetAspect(fboAspect);
-        if (scene.UsesSyntheticPerspectiveCamera() && ! gPerCam.IsLookAt())
-            gPerCam.SetFov(algorism::CalculatePersperctiveFov(1000.0f, gCam.Height()));
-        break;
-    }
-    gCam.Update();
-    gPerCam.Update();
-    scene.UpdateLinkedCamera("global");
-    scene.CaptureCameraPathViewports();
-    scene.TickCameraPaths();
-}
-
-std::array<bool, 2> sr::vulkan::UpdateCameraPositionForExtent(
-    sr::Scene& scene, sr::FillMode fillmode, WallpaperPosition position,
-    unsigned width, unsigned height) {
-    position = position.Normalized();
-    const auto extent = scene.OrthographicProjectionExtent();
-    double overflow_x = 0.0, overflow_y = 0.0;
-    if (fillmode == FillMode::ASPECTCROP && width > 0 && height > 0 &&
-        std::isfinite(extent[0]) && std::isfinite(extent[1]) && extent[0] > 0 && extent[1] > 0) {
-        const double source_aspect = extent[0] / extent[1];
-        const double target_aspect = static_cast<double>(width) / height;
-        overflow_x = std::max(0.0, source_aspect / target_aspect - 1.0);
-        if (scene.UsesSyntheticPerspectiveCamera())
-            overflow_y = std::max(0.0, target_aspect / source_aspect - 1.0);
-    }
-    const double x = (1.0 - 2.0 * position.x) * overflow_x;
-    const double y = (2.0 * position.y - 1.0) * overflow_y;
-    for (const auto* name : { "global", "global_perspective" }) {
-        auto it = scene.cameras.find(name);
-        if (it == scene.cameras.end() || !it->second) continue;
-        it->second->SetProjectionOffset(x, y);
-        it->second->Update();
-        scene.UpdateLinkedCamera(name);
-    }
-    return { overflow_x > 0.000001, overflow_y > 0.000001 };
 }
 
 std::array<bool, 2> VulkanRender::Impl::UpdateCameraPosition(
@@ -1909,6 +1409,7 @@ void VulkanRender::Impl::UpdateCameraFillMode(sr::Scene& scene, sr::FillMode fil
 void VulkanRender::Impl::clearLastRenderGraph(RenderGraphResourceRetention retention) {
     flushPendingFrame();
     if (m_failed) return;
+    result.reset();
     m_program.destroyPasses(*m_device, m_rendering_resources);
     ReleaseCompletedRetiredResources(m_rendering_resources);
     m_program.clear();
