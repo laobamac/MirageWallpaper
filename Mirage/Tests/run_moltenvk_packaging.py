@@ -35,7 +35,7 @@ def manifest(mode="production"):
 
 
 class ProductionMoltenVKTests(unittest.TestCase):
-    def renderer_preflight(self, architecture, missing_loader=False):
+    def renderer_preflight(self, architecture, missing_headers=False):
         with tempfile.TemporaryDirectory(prefix="mirage-build-preflight-") as temporary:
             root = Path(temporary)
             script = root / "SceneRenderer/scripts/build.sh"
@@ -50,6 +50,9 @@ class ProductionMoltenVKTests(unittest.TestCase):
             pc = root / "Mirage/build/ffmpeg" / architecture / "lib/pkgconfig/libavcodec.pc"
             pc.parent.mkdir(parents=True)
             pc.touch()
+            builder = root / "Mirage/scripts/build_moltenvk.py"
+            builder.parent.mkdir()
+            builder.write_text("import os, sys\nassert sys.argv[1:] == ['--mode', 'production', '--output', os.environ['MIRAGE_MOLTENVK_DIR']]\n")
             tools = root / "bin"
             tools.mkdir()
             prefix = root / "brew prefix"
@@ -62,14 +65,13 @@ class ProductionMoltenVKTests(unittest.TestCase):
         if [ "$#" -eq 1 ]; then printf '%s\\n' "$TEST_BREW_PREFIX";
         else printf '%s/opt/%s\\n' "$TEST_BREW_PREFIX" "$2"; fi ;;
     list)
-        printf '%s\\n' llvm@22 vulkan-headers glslang glfw freetype fontconfig lz4 dav1d
-        if [ "$TEST_MISSING_LOADER" = 0 ]; then printf 'vulkan-loader\\n'; fi ;;
+        printf '%s\\n' llvm@22 freetype fontconfig dav1d
+        if [ "$TEST_MISSING_HEADERS" = 0 ]; then printf 'vulkan-headers\\n'; fi ;;
     *) exit 2 ;;
 esac''',
                 "cmake": 'printf "%s\\n" "$@" > "$TEST_CMAKE_LOG"',
                 "ninja": "exit 0",
                 "pkg-config": "exit 0",
-                "glslangValidator": "exit 0",
             }
             for name, body in commands.items():
                 executable = tools / name
@@ -85,7 +87,9 @@ esac''',
             env.update(PATH=str(tools) + os.pathsep + env.get("PATH", ""),
                        LLVM_FORMULA="llvm@22", JOBS="1", TEST_ARCH=architecture,
                        TEST_BREW_PREFIX=str(prefix), TEST_CMAKE_LOG=str(log),
-                       TEST_MISSING_LOADER="1" if missing_loader else "0")
+                       MIRAGE_MOLTENVK_DIR=str(root / "protected build"),
+                       TEST_MISSING_HEADERS="1" if missing_headers else "0")
+            env.pop("MIRAGE_FFMPEG_DIR", None)
             result = subprocess.run(["/bin/bash", str(script), "configure"], env=env,
                                     text=True, capture_output=True, timeout=20)
             return result, log.read_text() if log.exists() else ""
@@ -97,12 +101,13 @@ esac''',
                 result, arguments = self.renderer_preflight(architecture)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn(preset, arguments)
+                self.assertIn("/protected build", arguments)
                 self.assertNotIn("missing Homebrew formula: molten-vk", result.stderr)
 
-    def test_renderer_preflight_requires_vulkan_loader(self):
-        result, arguments = self.renderer_preflight("arm64", missing_loader=True)
+    def test_renderer_preflight_requires_vulkan_headers(self):
+        result, arguments = self.renderer_preflight("arm64", missing_headers=True)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("missing Homebrew formula: vulkan-loader", result.stderr)
+        self.assertIn("missing Homebrew formula: vulkan-headers", result.stderr)
         self.assertEqual(arguments, "")
 
     def test_exact_patch_and_scope(self):
@@ -178,7 +183,7 @@ esac''',
         with tempfile.TemporaryDirectory() as temporary, self.assertRaises(ValueError):
             build.extract_archive(data.getvalue(), Path(temporary))
 
-    def test_all_scene_hosts_and_icds_are_verified(self):
+    def test_all_scene_hosts_and_direct_link_are_verified(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             app = root / "Mirage.app"
@@ -202,16 +207,12 @@ esac''',
             link = app / "Contents/Frameworks/libMoltenVK.dylib"
             link.parent.mkdir(parents=True)
             link.symlink_to("../Extensions/MirageWallpaperExtension.appex/Contents/Frameworks/libMoltenVK.dylib")
-            shared_icd = app / components[-1] / "Contents/Resources/vulkan/icd.d/MoltenVK_icd.json"
-            shared_icd.parent.mkdir(parents=True)
-            shared_icd.write_text(json.dumps(dict(ICD=dict(library_path="../../../Frameworks/libMoltenVK.dylib"))))
-            icd = app / "Contents/Resources/Renderers/vulkan/icd.d/MoltenVK_icd.json"
-            icd.parent.mkdir(parents=True)
-            icd.write_text(json.dumps(dict(ICD=dict(library_path="../../../../Frameworks/libMoltenVK.dylib"))))
             for component in components:
                 (app / component / "Contents/MacOS").mkdir(parents=True)
-            with patch.object(build, "library_uuids", return_value=UUIDS):
+            with patch.object(build, "library_uuids", return_value=UUIDS), \
+                    patch.object(build.subprocess, "check_output", return_value="@loader_path/libMoltenVK.dylib (compatibility version 1.0.0)") as otool:
                 build.verify_bundle(app, payload)
+                otool.assert_called_once_with(["otool", "-L", str(library.resolve().with_name("libMirageSceneSaver.dylib"))], text=True)
                 build.verify_bundle(app)
                 document = json.loads((app / "Contents/Resources/MoltenVK/manifest.json").read_text())
                 self.assertEqual(len(document["bundled_libraries"]), 1)
@@ -229,7 +230,7 @@ esac''',
                 with patch.object(build, "library_uuids", side_effect=lambda path: {"arm64": "wrong", "x86_64": "wrong"} if path.resolve() == bad.resolve() else UUIDS):
                     with self.assertRaises(ValueError):
                         build.verify_bundle(app)
-                icd.write_text(json.dumps(dict(ICD=dict(library_path="/opt/homebrew/lib/libMoltenVK.dylib"))))
+                otool.return_value = "/opt/homebrew/lib/libMoltenVK.dylib (compatibility version 1.0.0)"
                 with self.assertRaises(ValueError):
                     build.verify_bundle(app)
 

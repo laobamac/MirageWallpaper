@@ -162,13 +162,9 @@ def verify_bundle(app, build=None):
     discovered = {path.resolve() for path in app.rglob("libMoltenVK.dylib") if not path.is_relative_to(diagnostic_root)}
     if discovered != paths:
         raise ValueError("Unexpected or missing production MoltenVK library locations")
-    icds = [app / "Contents/Resources/Renderers/vulkan/icd.d/MoltenVK_icd.json",
-            shared / "Resources/vulkan/icd.d/MoltenVK_icd.json"]
-    for icd in icds:
-        config = json.loads(icd.read_text())
-        library = Path(config["ICD"]["library_path"])
-        if library.is_absolute() or (icd.parent / library).resolve() not in paths:
-            raise ValueError(f"ICD does not use a bundled production library: {icd}")
+    linked = subprocess.check_output(["otool", "-L", str(shared / "Frameworks/libMirageSceneSaver.dylib")], text=True)
+    if "@loader_path/libMoltenVK.dylib " not in linked:
+        raise ValueError("Vulkan backend does not directly link the protected runtime")
     records = {}
     for path in paths:
         if not path.is_relative_to(app):
@@ -283,8 +279,11 @@ def main(default_mode="production"):
             parser.error("--record-bundle requires --output pointing to the protected build")
         verify_bundle(args.record_bundle, args.output.resolve())
     elif args.output:
-        work = args.work.resolve() if args.work else Path(tempfile.mkdtemp(prefix="mirage-moltenvk-"))
-        build_libraries(args.output.resolve(), work, args.mode)
+        if args.work:
+            build_libraries(args.output.resolve(), args.work.resolve(), args.mode)
+        else:
+            with tempfile.TemporaryDirectory(prefix="mirage-moltenvk-") as temporary:
+                build_libraries(args.output.resolve(), Path(temporary), args.mode)
     else:
         parser.error("Specify --output, --verify, or --verify-bundle")
 

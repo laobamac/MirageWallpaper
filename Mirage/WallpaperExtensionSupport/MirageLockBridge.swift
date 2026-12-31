@@ -54,12 +54,17 @@ enum MirageLockBridge {
     static let fingerprintFilePaths = [
         "Contents/Info.plist", "Contents/MacOS/MirageWallpaperExtension",
         "Contents/Frameworks/libMirageSceneSaver.dylib",
-        "Contents/Resources/vulkan/icd.d/MoltenVK_icd.json",
-        "Contents/Resources/MoltenVK/manifest.json", "Contents/Resources/scene-runtime.json"
+        "Contents/Frameworks/libMirageSceneMetal.dylib",
+        "Contents/Frameworks/libMoltenVK.dylib",
+        "Contents/Resources/scene-runtime.json"
     ]
 
     static func fingerprint(at extensionURL: URL) throws -> String {
         let fm = FileManager.default
+        guard let bundle = Bundle(url: extensionURL),
+              SceneBackend.supportsBoth(in: bundle) else {
+            throw failure("Wallpaper extension runtime is incompatible")
+        }
         var hasher = SHA256()
         for path in fingerprintFilePaths.prefix(2) {
             hasher.update(data: Data(path.utf8))

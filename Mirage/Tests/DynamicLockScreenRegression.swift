@@ -172,8 +172,6 @@ private final class RegistrySimulation {
 
 private final class NativeFrameProbe {
     private let lock = NSLock()
-    private var color: [UInt8] = []
-    private var count = 0
     private var readyFrames = 0
 
     var readyCount: Int {
@@ -188,32 +186,7 @@ private final class NativeFrameProbe {
         lock.unlock()
     }
 
-    var description: String {
-        lock.lock()
-        defer { lock.unlock() }
-        return "\(count) frames, RGB \(color)"
-    }
 
-    func receive(_ pixels: UnsafePointer<UInt8>, width: UInt32, height: UInt32) {
-        let offset = (Int(height / 2) * Int(width) + Int(width / 2)) * 4
-        lock.lock()
-        color = [pixels[offset], pixels[offset + 1], pixels[offset + 2]]
-        count += 1
-        lock.unlock()
-    }
-
-    func reset() {
-        lock.lock()
-        color = []
-        lock.unlock()
-    }
-
-    func matches(_ channel: Int) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return color.count == 3 && color[channel] > 200 &&
-            color[(channel + 1) % 3] < 40 && color[(channel + 2) % 3] < 40
-    }
 }
 
 @main
@@ -253,8 +226,6 @@ private struct DynamicLockScreenRegression {
     }
 
     static func testNativeRuntime(libraryPath: String, assetsPath: String) throws {
-        typealias FrameCallback = @convention(c) (UnsafePointer<UInt8>?, UInt32, UInt32, UnsafeMutableRawPointer?) -> Void
-        typealias SetFrameCallback = @convention(c) (FrameCallback?, UnsafeMutableRawPointer?) -> Void
         typealias CreateSaver = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafePointer<CChar>?,
             UnsafePointer<CChar>?, UInt32, UInt32, UInt32, UInt32, UInt32, UnsafePointer<CChar>?, Double, Double,
             UnsafePointer<CChar>?) -> UnsafeMutableRawPointer?
@@ -273,8 +244,7 @@ private struct DynamicLockScreenRegression {
               let desktopSymbol = dlsym(library, "MirageSceneDesktopCreateWithRuntime"),
               let pauseSymbol = dlsym(library, "MirageSceneSaverSetPaused"),
               let destroySymbol = dlsym(library, "MirageSceneSaverDestroy"),
-              let readySymbol = dlsym(library, "MirageSceneDesktopSetFirstFrameCallback"),
-              let frameSymbol = dlsym(library, "SceneRendererSetLiveFrameCallback") else {
+              let readySymbol = dlsym(library, "MirageSceneDesktopSetFirstFrameCallback") else {
             throw RegressionFailure(description:"Native runtime ABI is incomplete")
         }
         let createSaver = unsafeBitCast(saverSymbol, to: CreateSaver.self)
@@ -282,7 +252,6 @@ private struct DynamicLockScreenRegression {
         let pause = unsafeBitCast(pauseSymbol, to: Pause.self)
         let destroy = unsafeBitCast(destroySymbol, to: Destroy.self)
         let setReady = unsafeBitCast(readySymbol, to: SetReady.self)
-        let setFrame = unsafeBitCast(frameSymbol, to: SetFrameCallback.self)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("mirage-native-runtime-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -296,22 +265,27 @@ private struct DynamicLockScreenRegression {
         try JSONSerialization.data(withJSONObject: scene).write(to: scenePath)
         try JSONSerialization.data(withJSONObject: ["general": ["properties": ["enabled": ["type": "bool", "value": false]]]])
             .write(to: root.appendingPathComponent("project.json"))
-        let probe = NativeFrameProbe()
-        let callback: FrameCallback = { pixels, width, height, pointer in
-            guard let pixels, let pointer, width > 0, height > 0 else { return }
-            Unmanaged<NativeFrameProbe>.fromOpaque(pointer).takeUnretainedValue().receive(pixels, width: width, height: height)
-        }
-        setFrame(callback, Unmanaged.passUnretained(probe).toOpaque())
-        defer { setFrame(nil, nil) }
         _ = NSApplication.shared
-        func wait(_ channel: Int) throws {
+        defer { unsetenv("SCENERENDERER_DUMP_FRAME") }
+        func wait(_ ready: NativeFrameProbe, _ image: URL, _ channel: Int) throws {
             let deadline = Date().addingTimeInterval(15)
-            while !probe.matches(channel), Date() < deadline {
+            let size = 500 * 500 * 3
+            while Date() < deadline {
+                if ready.readyCount > 0, let pixels = try? Data(contentsOf: image),
+                   pixels.count >= size, pixels.starts(with: Data("P6\n500 500\n255\n".utf8)) {
+                    let offset = pixels.count - size + (250 * 500 + 250) * 3
+                    let color = Array(pixels[offset..<(offset + 3)])
+                    try require(color[channel] > 200 && color[(channel + 1) % 3] < 40 &&
+                                color[(channel + 2) % 3] < 40, "Unexpected native color \(color)")
+                    return
+                }
                 RunLoop.current.run(until: Date().addingTimeInterval(0.01))
             }
-            try require(probe.matches(channel), "Native runtime did not render expected channel \(channel): \(probe.description)")
+            throw RegressionFailure(description: "Missing native frame for channel \(channel), ready \(ready.readyCount)")
         }
         for saver in [true, false] {
+            let green = root.appendingPathComponent("green-\(saver).ppm")
+            let blue = root.appendingPathComponent("blue-\(saver).ppm")
             let views = (0..<3).map { _ in NSView(frame: NSRect(x: 0, y: 0, width: 500, height: 500)) }
             views.forEach { $0.wantsLayer = true }
             var readyProbes: [NativeFrameProbe] = []
@@ -322,6 +296,8 @@ private struct DynamicLockScreenRegression {
                 }
             }
             for (index, color) in ["[0,1,0]", "[0,0,1]", "[0,1,0]"].enumerated() {
+                let image = index == 1 ? blue : green
+                setenv("SCENERENDERER_DUMP_FRAME", image.path, 1)
                 let runtime = "{\"speed\":1.5,\"scriptStorage\":{\"tint\":\"\(color)\"}}"
                 let target = saver ? Unmanaged.passUnretained(views[index]).toOpaque()
                     : Unmanaged.passUnretained(views[index].layer!).toOpaque()
@@ -346,15 +322,14 @@ private struct DynamicLockScreenRegression {
                     Unmanaged<NativeFrameProbe>.fromOpaque(pointer).takeUnretainedValue().markReady()
                 }, Unmanaged.passUnretained(ready).toOpaque())
                 if saver { try require(ready.readyCount == 0, "A new paused view inherited another view's readiness") }
-                probe.reset()
                 pause(handle, 0)
-                try wait(index == 1 ? 2 : 1)
+                try wait(ready, image, index == 1 ? 2 : 1)
                 try require(ready.readyCount == 1, "First-frame readiness was not delivered exactly once per view")
                 pause(handle, 1)
             }
-            probe.reset()
             pause(handles[0], 0)
-            try wait(1)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+            try require(readyProbes.allSatisfy { $0.readyCount == 1 }, "Resuming repeated first-frame notification")
             pause(handles[0], 1)
             withExtendedLifetime(views) {}
         }
@@ -388,10 +363,15 @@ private struct DynamicLockScreenRegression {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("mirage-lock-fixture-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
+        let preview = root.appendingPathComponent("rendered.png")
+        let context = CGContext(data: nil, width: 8, height: 4, bitsPerComponent: 8, bytesPerRow: 32,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        try NSBitmapImageRep(cgImage: context.makeImage()!).representation(using: .png, properties: [:])!.write(to: preview)
         let display = MirageLockDisplayConfiguration(displayID: 7, wallpaperID: "preserved-wallpaper",
             title: "Preserved wallpaper", kind: "scene", renderDirectory: root.path,
             entryPath: root.appendingPathComponent("scene.pkg").path, previewPath: nil,
-            desktopFallbackPath: nil, rawProperties: [:], fps: 30, fillMode: "cover", loadFromMemory: true)
+            desktopFallbackPath: nil, rawProperties: [:], fps: 30, fillMode: "cover", loadFromMemory: true,
+            renderedPreviewPath: preview.path)
         let configuration = MirageLockConfiguration(version: 2, enabled: false, displays: ["display-7": display])
         let data = try JSONEncoder().encode(configuration)
         let url = root.appendingPathComponent(MirageLockBridge.configurationName)
@@ -519,6 +499,7 @@ private struct DynamicLockScreenRegression {
         let identifier = "cn.laobamac.Mirage.RegressionExtension"
         let info = try PropertyListSerialization.data(fromPropertyList: [
             "CFBundleIdentifier": identifier, "CFBundleVersion": "2", "CFBundlePackageType": "XPC!",
+            "MirageSceneRuntimeABI": 2, "MirageSceneBackend": "vulkan", "MirageSceneBackends": ["vulkan", "metal"],
             "CFBundleExecutable": "MirageWallpaperExtension"
         ], format: .xml, options: 0)
         let files: [String: Data] = [
@@ -531,8 +512,7 @@ private struct DynamicLockScreenRegression {
             try data.write(to: url)
         }
         try FileManager.default.createDirectory(at: extensionURL.appendingPathComponent("Contents/Resources/assets"), withIntermediateDirectories: true)
-        for path in ["Contents/Frameworks/libMirageSceneSaver.dylib", "Contents/Resources/vulkan/icd.d/MoltenVK_icd.json",
-                     "Contents/Resources/MoltenVK/manifest.json", "Contents/Resources/scene-runtime.json"] {
+        for path in MirageLockBridge.fingerprintFilePaths.dropFirst(2) {
             let url = extensionURL.appendingPathComponent(path)
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data("fixture".utf8).write(to: url)
@@ -911,14 +891,16 @@ private struct DynamicLockScreenRegression {
         }
         let corrupt = root.appendingPathComponent("corrupt.png")
         try Data("invalid image".utf8).write(to: corrupt)
-        previewPaths += ["", root.appendingPathComponent("missing.png").path, corrupt.path, root.path]
+        for invalid in ["", root.appendingPathComponent("missing.png").path, corrupt.path, root.path] {
+            try testSettingsAcrossProcesses(enabled: true, previewPaths: previewPaths + [invalid], invalid: true)
+        }
         try testSettingsAcrossProcesses(enabled: true, previewPaths: previewPaths)
         try testSettingsAcrossProcesses(enabled: false, previewPaths: previewPaths)
         previewPaths.swapAt(0, 1)
         try testSettingsAcrossProcesses(enabled: true, previewPaths: previewPaths)
     }
 
-    static func testSettingsAcrossProcesses(enabled: Bool, previewPaths: [String]) throws {
+    static func testSettingsAcrossProcesses(enabled: Bool, previewPaths: [String], invalid: Bool = false) throws {
         let result = SnapshotResult()
         let connection = NSXPCConnection(serviceName: Bundle.main.bundleIdentifier! + ".Service")
         connection.remoteObjectInterface = snapshotInterface()
@@ -927,8 +909,13 @@ private struct DynamicLockScreenRegression {
         let proxy = connection.remoteObjectProxyWithErrorHandler { result.finish(.failure($0)) } as! SnapshotRegressionProtocol
         proxy.settings(enabled: enabled, previewPaths: previewPaths) { models, processID, error in
             result.finish(Result {
-                if let error { throw error }
                 try require(processID != getpid(), "Settings did not cross a process boundary")
+                if invalid {
+                    try require(models == nil && error?.domain == "MirageWallpaperExtension" && error?.code == 10,
+                                "An invalid scene preview was accepted or replaced with an unrelated project cover")
+                    return
+                }
+                if let error { throw error }
                 guard let models else { throw RegressionFailure(description: "Settings were not decoded") }
                 let groups = Mirror(reflecting: models).descendant("box", "rawValue", "desktop", "some", "groups") as? [Any]
                 if !enabled {
@@ -947,12 +934,7 @@ private struct DynamicLockScreenRegression {
                     }
                     try require(thumbnail == choiceThumbnail, "The item and selected choice use different previews")
                     try require(NSImage(contentsOf: thumbnail)?.isValid == true, "The receiving process cannot decode the preview")
-                    if index < 2 {
-                        try require(thumbnail == URL(fileURLWithPath: previewPaths[index]), "The preview belongs to another display or deployment")
-                    } else {
-                        try require(thumbnail.path != previewPaths[index], "An invalid preview did not fall back")
-                        try require(thumbnail.path != previewPaths[0], "A legacy project preview was used instead of a rendered frame")
-                    }
+                    try require(thumbnail == URL(fileURLWithPath: previewPaths[index]), "The preview belongs to another display or deployment")
                 }
             })
         }

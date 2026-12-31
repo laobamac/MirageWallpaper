@@ -26,6 +26,7 @@ private struct MirageSaverConfiguration {
     let positionsByDisplay: [String: WallpaperPosition]
     let enableHDRVideo: Bool
     let loadFromMemory: Bool
+    let sceneBackend: SceneBackend
     let language: String
     let colorAdjustment: WallpaperColorAdjustment
     let speed: Float
@@ -124,6 +125,7 @@ private struct MirageSaverConfiguration {
                 .mapValues { WallpaperPosition(dictionary: $0) },
             enableHDRVideo: object["enableHDRVideo"] as? Bool ?? false,
             loadFromMemory: object["loadFromMemory"] as? Bool ?? false,
+            sceneBackend: SceneBackend(storedValue: object["sceneBackend"] as? String),
             language: object["language"] as? String ?? Locale.preferredLanguages.first ?? "en",
             colorAdjustment: WallpaperColorAdjustment(dictionary: object["colorAdjustment"] as? [String: Any]),
             speed: speed,
@@ -203,7 +205,7 @@ private final class MirageSceneLibrary {
     let destroy: Destroy
 
     init?(libraryURL: URL) {
-        guard let handle = dlopen(libraryURL.path, RTLD_NOW | RTLD_LOCAL) else { return nil }
+        guard let handle = dlopen(libraryURL.path, RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE) else { return nil }
         guard let createSymbol = dlsym(handle, "MirageSceneSaverCreateWithRuntime"),
               let pauseSymbol = dlsym(handle, "MirageSceneSaverSetPaused"),
               let firstFrameSymbol = dlsym(handle, "MirageSceneDesktopSetFirstFrameCallback"),
@@ -305,15 +307,12 @@ private final class MirageSaverSceneSession {
                 guard let host = MirageHostApplication.locate(configuredPath: configuration.hostApplicationPath, component: bundle) else {
                     return "场景屏保资源不完整"
                 }
-                guard let library = MirageSceneLibrary(libraryURL: host.sceneLibraryURL) else {
+                guard let library = MirageSceneLibrary(libraryURL: configuration.sceneBackend.libraryURL(in: host.contentsURL)) else {
                     return "场景屏保组件不可用"
                 }
                 resources.library = library
                 let assets = host.assetsURL
-                let icd = host.vulkanICDURL
                 guard !request.isCancelled else { return nil }
-                setenv("VK_ICD_FILENAMES", icd.path, 1)
-                setenv("VK_DRIVER_FILES", icd.path, 1)
                 resources.engine = assets.path.withCString { assetsPath in
                     configuration.entryURL.path.withCString { packagePath in
                         properties.withCString { properties in

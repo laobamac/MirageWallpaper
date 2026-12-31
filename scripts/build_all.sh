@@ -3,7 +3,7 @@
 # MirageWallpaper — one-shot build script for macOS.
 #
 # Builds all components in dependency order:
-#   1. SceneRenderer  → SceneWallpaper   (Homebrew Clang + MoltenVK)
+#   1. SceneRenderer  → SceneWallpaper and SceneWallpaperMetal (Vulkan via MoltenVK and native Metal)
 #   2. WebRenderer    → WebWallpaper     (system frameworks)
 #   3. VideoRenderer  → VideoWallpaper   (system frameworks)
 #   4. Mirage         → Mirage.app       (xcodebuild), embedding the three renderers

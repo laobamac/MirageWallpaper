@@ -39,6 +39,8 @@ def main():
         (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
     executable = app / "Contents/MacOS/LockRegression"
     sources = [
+        "WallpaperLayout/SceneBackend.swift",
+        "WallpaperLayout/WallpaperColorAdjustment.swift",
         "WallpaperExtensionSupport/MirageLockBridge.swift",
         "WallpaperLayout/WallpaperPosition.swift",
         "Mirage Wallpaper/Services/WallpaperExtensionRegistry.swift",
@@ -65,12 +67,13 @@ def main():
         if args.app:
             contents = args.app.resolve() / "Contents"
             command += ["--native-runtime", str(contents / "Frameworks/libMirageSceneSaver.dylib"), str(contents / "Resources/assets")]
-            icd = str(contents / "Resources/Renderers/vulkan/icd.d/MoltenVK_icd.json")
-            environment.update(VK_ICD_FILENAMES=icd, VK_DRIVER_FILES=icd)
         else:
             preset = "macos-arm64-clang-release" if platform.machine() == "arm64" else "macos-clang-release"
             command += ["--native-runtime", str(root / "SceneRenderer/build" / preset / "Tools/SceneScreenSaver/libMirageSceneSaver.dylib"), str(root / "assets")]
     subprocess.run(command, check=True, env=environment, timeout=90 if args.native_runtime else 30)
+    if args.native_runtime:
+        command[-2] = str(Path(command[-2]).with_name("libMirageSceneMetal.dylib"))
+        subprocess.run(command, check=True, env=environment, timeout=90)
 
 
 if __name__ == "__main__":

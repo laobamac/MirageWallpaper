@@ -6,10 +6,8 @@ private let runtimeCopyright = "Copyright © 2026 王孝慈. All rights reserved
 struct MirageHostApplication {
     let contentsURL: URL
 
-    var sceneLibraryURL: URL { contentsURL.appendingPathComponent("Frameworks/libMirageSceneSaver.dylib") }
     var webLibraryURL: URL { contentsURL.appendingPathComponent("Frameworks/libMirageWebSaver.dylib") }
     var assetsURL: URL { contentsURL.appendingPathComponent("Resources/assets", isDirectory: true) }
-    var vulkanICDURL: URL { contentsURL.appendingPathComponent("Resources/Renderers/vulkan/icd.d/MoltenVK_icd.json") }
 
     static var savedHostURL: URL {
         let home = getpwuid(getuid()).flatMap { record in
@@ -41,15 +39,18 @@ struct MirageHostApplication {
         for candidate in candidates {
             guard candidate.pathExtension == "app", let bundle = Bundle(url: candidate),
                   bundle.bundleIdentifier == identifier,
-                  bundle.object(forInfoDictionaryKey: forWeb ? "MirageWebRuntimeABI" : "MirageSceneRuntimeABI") as? Int == 1 else { continue }
+                  bundle.object(forInfoDictionaryKey: forWeb ? "MirageWebRuntimeABI" : "MirageSceneRuntimeABI") as? Int == (forWeb ? 1 : 2) else { continue }
             let host = MirageHostApplication(contentsURL: candidate.appendingPathComponent("Contents", isDirectory: true))
             if forWeb {
                 if FileManager.default.isReadableFile(atPath: host.webLibraryURL.path) { return host }
                 continue
             }
-            if FileManager.default.isReadableFile(atPath: host.sceneLibraryURL.path),
+            if SceneBackend.supportsBoth(in: bundle),
+               SceneBackend.allCases.allSatisfy({ FileManager.default.isReadableFile(atPath: $0.libraryURL(in: host.contentsURL).path) }),
                FileManager.default.isReadableFile(atPath: host.assetsURL.path),
-               FileManager.default.isReadableFile(atPath: host.vulkanICDURL.path) { return host }
+               FileManager.default.isReadableFile(atPath: host.contentsURL.appendingPathComponent("Frameworks/libMoltenVK.dylib").path) {
+                return host
+            }
         }
         return nil
     }

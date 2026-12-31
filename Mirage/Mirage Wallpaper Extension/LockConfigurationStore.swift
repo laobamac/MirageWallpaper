@@ -63,6 +63,7 @@ struct MirageLockDisplayConfiguration: Codable, Equatable {
     var blurPortraitImages: Bool? = nil
     var position: WallpaperPosition? = nil
     let loadFromMemory: Bool?
+    var sceneBackend: SceneBackend? = nil
     var renderedPreviewPath: String? = nil
     var displayKey: String? = nil
     var speed: Float? = nil

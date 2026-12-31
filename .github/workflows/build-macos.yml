@@ -248,8 +248,7 @@ jobs:
           if [[ '${{ matrix.arch }}' == x86_64 ]]; then
             bash scripts/install_intel_ci_dependencies.sh
           else
-            brew install cmake ninja pkg-config llvm@22 vulkan-loader \
-              vulkan-headers glslang glfw freetype fontconfig lz4 ffmpeg dav1d nasm
+            brew install cmake ninja pkg-config llvm@22 freetype fontconfig ffmpeg dav1d nasm vulkan-headers
           fi
 
       - name: Compute codec cache fingerprint
@@ -297,6 +296,7 @@ jobs:
         shell: bash
         env:
           LLVM_FORMULA: llvm@22
+          MIRAGE_MOLTENVK_DIR: ${{ runner.temp }}/MoltenVKProduction
         run: |
           ./SceneRenderer/scripts/build.sh release
           ./WebRenderer/scripts/build.sh release
@@ -310,7 +310,7 @@ jobs:
         shell: bash
         run: python3 Mirage/Tests/run_scene_mobile_converter.py
 
-      - name: Build controlled diagnostic libraries
+      - name: Prepare scene diagnostics manifest
         if: github.event_name == 'workflow_dispatch' && inputs.scene_diagnostics
         shell: bash
         run: python3 Mirage/scripts/build_scene_diagnostics.py --output "$RUNNER_TEMP/SceneDiagnostics"
@@ -333,6 +333,9 @@ jobs:
           expected_build="$(git rev-list --count "$GITHUB_SHA")"
           test -d "$app"
           test -x "$app/Contents/Resources/Renderers/SceneWallpaper"
+          test -x "$app/Contents/Resources/Renderers/SceneWallpaperMetal"
+          test -x "$app/Contents/Resources/Renderers/SceneBaker"
+          test -x "$app/Contents/Resources/Renderers/SceneBakerMetal"
           test -x "$app/Contents/Resources/Renderers/WebWallpaper"
           test -x "$app/Contents/Resources/Renderers/VideoWallpaper"
           test -d "$app/Contents/Frameworks/Sparkle.framework"

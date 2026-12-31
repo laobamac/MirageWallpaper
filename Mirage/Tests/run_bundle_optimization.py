@@ -91,17 +91,11 @@ class PackagingTests(unittest.TestCase):
         frameworks.mkdir(parents=True)
         (shared / 'Resources/assets').mkdir(parents=True)
         (shared / 'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier='cn.laobamac.Mirage.Extension')))
-        shared_icd = shared / 'Resources/vulkan/icd.d/MoltenVK_icd.json'
-        shared_icd.parent.mkdir(parents=True)
-        shared_icd.write_text('{}')
         texture = shared / 'Resources/assets/test.tex'
         texture.write_bytes(b'old')
-        for name in ['libMirageSceneSaver.dylib', 'libMirageWebSaver.dylib', 'libMoltenVK.dylib']:
+        for name in ['libMirageSceneSaver.dylib', 'libMirageSceneMetal.dylib', 'libMoltenVK.dylib', 'libMirageWebSaver.dylib']:
             (frameworks / name).write_bytes(name.encode())
         self.put('materials/texture.tex')
-        icd = self.app / 'Contents/Resources/Renderers/vulkan/icd.d/MoltenVK_icd.json'
-        icd.parent.mkdir(parents=True)
-        icd.write_text('{}')
         RUNTIME.record(self.app)
         RUNTIME.record(self.app, True)
         texture.write_bytes(b'updated')
@@ -222,7 +216,8 @@ class PackagingTests(unittest.TestCase):
 
     def test_component_lookup(self):
         binary = self.root / 'lookup'
-        subprocess.run(['xcrun', 'swiftc', ROOT / 'Mirage/Mirage Screen Saver/MirageHostApplication.swift',
+        subprocess.run(['xcrun', 'swiftc', ROOT / 'Mirage/WallpaperLayout/SceneBackend.swift',
+                        ROOT / 'Mirage/Mirage Screen Saver/MirageHostApplication.swift',
                         ROOT / 'Mirage/Tests/SharedRuntimeRegression.swift', '-o', binary], check=True, timeout=90)
         subprocess.run([binary, self.root / 'lookup-fixtures'], check=True, timeout=20)
 

@@ -52,7 +52,7 @@ if [[ -e "$CORE" || -L "$CORE" ]]; then
 fi
 ln -s "$WORK/core" "$CORE"
 
-FORMULAE=(cmake ninja pkg-config llvm@22 vulkan-loader vulkan-headers glslang glfw freetype fontconfig lz4 ffmpeg dav1d nasm)
+FORMULAE=(cmake ninja pkg-config llvm@22 freetype fontconfig ffmpeg dav1d nasm vulkan-headers)
 RUNTIME_DEPENDENCIES="$(brew deps --union "${FORMULAE[@]}")"
 ALL_FORMULAE=("${FORMULAE[@]}")
 while IFS= read -r dependency; do

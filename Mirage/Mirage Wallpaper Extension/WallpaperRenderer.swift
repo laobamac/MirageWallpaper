@@ -27,10 +27,6 @@ private enum MirageHostApplication {
         Bundle.main.bundleURL.appendingPathComponent("Contents", isDirectory: true)
     }
 
-    static var sceneLibraryURL: URL {
-        contentsURL.appendingPathComponent("Frameworks/libMirageSceneSaver.dylib")
-    }
-
     static var webLibraryURL: URL {
         contentsURL.appendingPathComponent("Frameworks/libMirageWebSaver.dylib")
     }
@@ -39,9 +35,6 @@ private enum MirageHostApplication {
         contentsURL.appendingPathComponent("Resources/assets", isDirectory: true)
     }
 
-    static var vulkanICDURL: URL {
-        contentsURL.appendingPathComponent("Resources/vulkan/icd.d/MoltenVK_icd.json")
-    }
 }
 
 private final class MirageSceneLibrary {
@@ -57,22 +50,21 @@ private final class MirageSceneLibrary {
     let setFirstFrame: SetFirstFrame
     let destroy: Destroy
 
-    init?() {
-        let candidates = [MirageHostApplication.sceneLibraryURL]
-        for url in candidates where FileManager.default.fileExists(atPath: url.path) {
-            guard let handle = dlopen(url.path, RTLD_NOW | RTLD_LOCAL),
-                  let create = dlsym(handle, "MirageSceneDesktopCreateWithRuntime"),
-                  let pause = dlsym(handle, "MirageSceneDesktopSetPaused"),
-                  let firstFrame = dlsym(handle, "MirageSceneDesktopSetFirstFrameCallback"),
-                  let destroy = dlsym(handle, "MirageSceneDesktopDestroy") else { continue }
-            self.handle = handle
-            self.create = unsafeBitCast(create, to: Create.self)
-            self.setPaused = unsafeBitCast(pause, to: SetPaused.self)
-            self.setFirstFrame = unsafeBitCast(firstFrame, to: SetFirstFrame.self)
-            self.destroy = unsafeBitCast(destroy, to: Destroy.self)
-            return
+    init?(backend: SceneBackend) {
+        let url = backend.libraryURL(in: MirageHostApplication.contentsURL)
+        guard let handle = dlopen(url.path, RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE) else { return nil }
+        guard let create = dlsym(handle, "MirageSceneDesktopCreateWithRuntime"),
+              let pause = dlsym(handle, "MirageSceneDesktopSetPaused"),
+              let firstFrame = dlsym(handle, "MirageSceneDesktopSetFirstFrameCallback"),
+              let destroy = dlsym(handle, "MirageSceneDesktopDestroy") else {
+            dlclose(handle)
+            return nil
         }
-        return nil
+        self.handle = handle
+        self.create = unsafeBitCast(create, to: Create.self)
+        self.setPaused = unsafeBitCast(pause, to: SetPaused.self)
+        self.setFirstFrame = unsafeBitCast(firstFrame, to: SetFirstFrame.self)
+        self.destroy = unsafeBitCast(destroy, to: Destroy.self)
     }
 
     deinit { dlclose(handle) }
@@ -404,20 +396,13 @@ final class MirageLockRenderer {
 
     private func loadScene(_ configuration: MirageLockDisplayConfiguration, size: CGSize) {
         let assetsURL = MirageHostApplication.assetsURL
-        guard FileManager.default.fileExists(atPath: assetsURL.path),
-              let library = MirageSceneLibrary() else {
+        guard SceneBackend.supportsBoth(in: .main),
+              FileManager.default.fileExists(atPath: assetsURL.path),
+              let library = MirageSceneLibrary(backend: configuration.sceneBackend ?? .vulkan) else {
             NSLog("[MirageLock] scene runtime unavailable")
             renderFailed("Scene runtime is unavailable")
             return
         }
-        let icdURL = MirageHostApplication.vulkanICDURL
-        guard FileManager.default.fileExists(atPath: icdURL.path) else {
-            NSLog("[MirageLock] scene Vulkan ICD unavailable")
-            renderFailed("Scene Vulkan ICD is unavailable")
-            return
-        }
-        setenv("VK_ICD_FILENAMES", icdURL.path, 1)
-        setenv("VK_DRIVER_FILES", icdURL.path, 1)
         let properties = configuration.rawProperties.mapValues { $0.foundationValue }
         let runtimeData = try? JSONSerialization.data(withJSONObject: [
             "speed": configuration.playbackSpeed, "scriptStorage": configuration.scriptStorage ?? [:],
