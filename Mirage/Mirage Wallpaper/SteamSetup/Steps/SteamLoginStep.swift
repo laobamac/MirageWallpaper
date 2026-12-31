@@ -54,8 +54,10 @@ struct SteamLoginStep: View {
                     loggingInView
                 case .waitingForQR(let challenge):
                     qrView(challenge)
+                case .waitingForGuard(.mobileConfirm(let canUseCode)):
+                    mobileConfirmView(canUseCode: canUseCode)
                 case .waitingForGuard(let guardType):
-                    guardType == .mobileConfirm ? AnyView(mobileConfirmView) : AnyView(guardCodeView(guardType))
+                    guardCodeView(guardType)
                 case .success:
                     successView
                 }
@@ -198,10 +200,8 @@ struct SteamLoginStep: View {
 
     private func guardCodeView(_ type: SteamGuardType) -> some View {
         VStack(spacing: 12) {
-            Image(systemName: type == .email ? "envelope.badge.shield.half.filled.fill" : "iphone")
-                .font(.system(size: 36))
-                .foregroundStyle(.blue)
-            Text(LocalizedStringKey(type == .email ? "请输入邮箱验证码" : "请输入手机验证码"))
+            Label(LocalizedStringKey(type == .email ? "请输入邮箱验证码" : "请输入手机验证码"),
+                  systemImage: type == .email ? "envelope.badge.shield.half.filled.fill" : "iphone")
                 .font(.callout)
                 .bold()
             TextField("验证码", text: $viewModel.guardCode)
@@ -215,22 +215,25 @@ struct SteamLoginStep: View {
         }
     }
 
-    private var mobileConfirmView: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "iphone.radiowaves.left.and.right")
-                .font(.system(size: 44))
-                .foregroundStyle(.blue)
-            Text("请在手机上确认登录")
+    private func mobileConfirmView(canUseCode: Bool) -> some View {
+        VStack(spacing: 8) {
+            Label("请在手机上确认登录", systemImage: "iphone.radiowaves.left.and.right")
                 .font(.title3)
                 .bold()
             Text("打开 Steam 手机应用，在通知中确认此次登录请求")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-            ProgressView()
+            ProgressView().controlSize(.small)
             Text("等待确认中… \(viewModel.guardWaitElapsed) 秒")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            if canUseCode {
+                Button("使用验证器登录") { viewModel.useGuardCode() }
+                    .buttonStyle(.link)
+            } else {
+                Text("Steam 本次仅支持手机确认").font(.caption)
+            }
             Button("取消登录") { viewModel.cancelLogin() }
                 .buttonStyle(.bordered)
         }

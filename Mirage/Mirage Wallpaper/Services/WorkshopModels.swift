@@ -713,7 +713,7 @@ enum SteamLoginState: Equatable {
 enum SteamGuardType: Equatable {
     case email
     case mobile
-    case mobileConfirm
+    case mobileConfirm(canUseCode: Bool)
 }
 
 // MARK: - Steam API Response Models

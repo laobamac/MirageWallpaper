@@ -117,6 +117,9 @@ while (running)
                 writer,
                 qrCancellation.Token);
             break;
+        case "useGuardCode":
+            writer.Response(command.RequestId, session.UseGuardCode());
+            break;
         case "submitChallenge":
             writer.Response(command.RequestId, !string.IsNullOrWhiteSpace(command.Code) && session.SubmitChallenge(command.Code), "No authentication challenge is waiting for a code.", "NO_AUTH_CHALLENGE");
             break;

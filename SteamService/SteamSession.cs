@@ -41,7 +41,7 @@ internal sealed partial class SteamSession : IAsyncDisposable
     private TaskCompletionSource<bool>? connectedSource;
     private TaskCompletionSource<bool>? resetConnectionSource;
     private TaskCompletionSource<SteamUser.LoggedOnCallback>? loggedOnSource;
-    private InteractiveAuthenticator? authenticator;
+    private volatile InteractiveAuthenticator? authenticator;
     private CancellationTokenSource? authCancellation;
     private SteamApps.PICSProductInfoCallback.PICSProductInfo? appInfo;
     private string refreshToken = "";
@@ -133,7 +133,8 @@ internal sealed partial class SteamSession : IAsyncDisposable
         {
             CancelAuthentication();
             authCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime.Token);
-            var loginAuthenticator = new InteractiveAuthenticator(writer);
+            using var mobileWait = CancellationTokenSource.CreateLinkedTokenSource(authCancellation.Token);
+            var loginAuthenticator = new InteractiveAuthenticator(writer, mobileWait);
             authenticator = loginAuthenticator;
             writer.AuthState("connecting", username);
             await EnsureConnectedAsync(authCancellation.Token).ConfigureAwait(false);
@@ -207,6 +208,8 @@ internal sealed partial class SteamSession : IAsyncDisposable
         }
     }
 
+    public bool UseGuardCode() => authenticator?.UseGuardCode() == true;
+
     public bool SubmitChallenge(string code)
     {
         return authenticator?.Submit(code) == true;
@@ -216,7 +219,30 @@ internal sealed partial class SteamSession : IAsyncDisposable
     {
         try
         {
-            return await session.PollingWaitForResultAsync(cancellationToken).ConfigureAwait(false);
+            return await PollWithRetryAsync(session, loginAuthenticator, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (loginAuthenticator.MobileWaitToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            // Reuse the same session so SteamKit can select another method offered by Steam.
+            try
+            {
+                return await session.PollingWaitForResultAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception error) when (loginAuthenticator.IsWaitingForDeviceConfirmation &&
+                                          error is InvalidOperationException or NotImplementedException)
+            {
+                loginAuthenticator.CodeUnavailable = true;
+                return await PollWithRetryAsync(session, loginAuthenticator, cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static async Task<AuthPollResult> PollWithRetryAsync(CredentialsAuthSession session, InteractiveAuthenticator loginAuthenticator, CancellationToken cancellationToken)
+    {
+        var waitToken = loginAuthenticator.CodeUnavailable ? cancellationToken : loginAuthenticator.MobileWaitToken;
+        try
+        {
+            return await session.PollingWaitForResultAsync(waitToken).ConfigureAwait(false);
         }
         catch (AsyncJobFailedException) when (loginAuthenticator.IsWaitingForDeviceConfirmation)
         {
@@ -224,7 +250,8 @@ internal sealed partial class SteamSession : IAsyncDisposable
             var interval = session.PollingInterval < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : session.PollingInterval;
             while (true)
             {
-                await Task.Delay(interval, cancellationToken).ConfigureAwait(false);
+                // Let an in-flight poll deliver a confirmation even when switching to a code.
+                await Task.Delay(interval, waitToken).ConfigureAwait(false);
                 try
                 {
                     var result = await session.PollAuthSessionStatusAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
