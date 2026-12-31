@@ -11,42 +11,48 @@ struct SceneDiagnosticRequest {
     var package: URL
     var assets: URL
     var renderer: URL
+    var backend: SceneBackend
     var frameworks: URL
     var payload: URL
     var properties: Data
     var runtime: Data
     var arguments: [String]
     var metadata: [String: String]
-    var fastMath: String
     var metalFX: Bool
 }
 
 struct SceneDiagnosticCase: Identifiable, Codable, Equatable {
     var id: String
     var title: String
-    var library: String
-    var fastMath: String
+    var backend: SceneBackend = .metal
+    var optimizeCopies = false
+    var preciseMath = false
     var metalFX: Bool
     var status = "pending"
     var observation: String?
     var exitStatus: Int32?
     var reason: String?
 
-    static func plan(fastMath: String, metalFX: Bool) -> [Self] {
-        var result = [
-            Self(id: "A", title: "诊断：当前依赖", library: "installed", fastMath: fastMath, metalFX: metalFX),
-            Self(id: "R", title: "诊断：受控基线", library: "baseline", fastMath: fastMath, metalFX: metalFX),
-            Self(id: "B", title: "诊断：官方保护修复", library: "patched", fastMath: fastMath, metalFX: metalFX),
-            Self(id: "C", title: "诊断：关闭快速数学", library: "installed", fastMath: "0", metalFX: metalFX),
-            Self(id: "D", title: "诊断：关闭 MetalFX", library: "installed", fastMath: fastMath, metalFX: false),
-        ]
-        if fastMath == "0" {
-            result[3].status = "skipped"
-            result[3].reason = "fast_math_already_disabled"
+    static func plan(metalFX: Bool, backend: SceneBackend = .metal) -> [Self] {
+        if backend == .vulkan {
+            var result = [
+                Self(id: "A", title: "诊断：Vulkan", backend: .vulkan, metalFX: metalFX),
+                Self(id: "E", title: "诊断：原生 Metal", metalFX: metalFX)
+            ]
+            if metalFX {
+                result.append(Self(id: "D", title: "诊断：关闭 MetalFX", backend: .vulkan, metalFX: false))
+            }
+            return result
         }
+        var result = [
+            Self(id: "A", title: "诊断：原生 Metal", metalFX: metalFX),
+            Self(id: "B", title: "诊断：启用复制纹理优化", optimizeCopies: true, metalFX: metalFX),
+            Self(id: "C", title: "诊断：启用精确运算", preciseMath: true, metalFX: metalFX),
+            Self(id: "D", title: "诊断：关闭 MetalFX", metalFX: false)
+        ]
         if !metalFX {
-            result[4].status = "skipped"
-            result[4].reason = "metalfx_already_disabled"
+            result[3].status = "skipped"
+            result[3].reason = "metalfx_already_disabled"
         }
         return result
     }
@@ -56,8 +62,8 @@ struct SceneDiagnosticCase: Identifiable, Codable, Equatable {
             cases.contains { $0.id == id && $0.status == "completed" && $0.observation == value }
         }
         guard observed("A", "green") else { return "baseline_not_reproduced_or_unconfirmed" }
-        if observed("R", "green") && observed("B", "normal") { return "controlled_patch_supported_not_yet_release_verified" }
-        if observed("R", "normal") { return "dependency_change_requires_further_analysis" }
+        if observed("E", "normal") { return "vulkan_path_requires_analysis" }
+        if observed("B", "normal") { return "copy_texture_optimization_requires_analysis" }
         if observed("C", "normal") { return "fast_math_path_requires_analysis" }
         if observed("D", "normal") { return "metalfx_path_requires_analysis" }
         return "stage_data_requires_analysis"
@@ -114,7 +120,7 @@ final class SceneColorDiagnostics: ObservableObject {
         guard !running, !finished else { return }
         running = true
         cancelled = false
-        cases = SceneDiagnosticCase.plan(fastMath: request.fastMath, metalFX: request.metalFX)
+        cases = SceneDiagnosticCase.plan(metalFX: request.metalFX, backend: request.backend)
         task = Task {
             do {
                 try await prepare()
@@ -152,11 +158,22 @@ final class SceneColorDiagnostics: ObservableObject {
         }
     }
 
+    private func renderer(for backend: SceneBackend) -> URL {
+        backend == request.backend ? request.renderer :
+            request.renderer.deletingLastPathComponent().appending(path: backend.wallpaperExecutable)
+    }
+
     private func prepare() async throws {
         let fm = FileManager.default
-        for file in [request.package, request.renderer, request.frameworks.appending(path: "libMoltenVK.dylib"),
-                     request.payload.appending(path: "baseline/libMoltenVK.dylib"),
-                     request.payload.appending(path: "patched/libMoltenVK.dylib"), request.payload.appending(path: "manifest.json")] {
+        var files = ["package": request.package, "renderer": request.renderer,
+                     "runtime": request.frameworks.appending(path: request.backend.libraryName),
+                     "configuration": request.payload.appending(path: "manifest.json")]
+        if request.backend == .vulkan {
+            files["driver"] = request.frameworks.appending(path: "libMoltenVK.dylib")
+            files["metal_renderer"] = renderer(for: .metal)
+            files["metal_runtime"] = request.frameworks.appending(path: SceneBackend.metal.libraryName)
+        }
+        for file in files.values {
             guard fm.fileExists(atPath: file.path) else {
                 throw NSError(domain: "SceneDiagnostics", code: 1, userInfo: [NSLocalizedDescriptionKey: L("诊断资源不完整，请使用专用诊断构建。")])
             }
@@ -170,11 +187,15 @@ final class SceneColorDiagnostics: ObservableObject {
         try request.properties.write(to: directory.appending(path: "properties.json"), options: .atomic)
         try request.runtime.write(to: directory.appending(path: "runtime.json"), options: .atomic)
         let payloadData = try Data(contentsOf: request.payload.appending(path: "manifest.json"))
-        let payloadManifest = try JSONSerialization.jsonObject(with: payloadData)
-        manifest = ["schema": 1, "copyright": sceneColorDiagnosticsCopyright,
+        guard let payloadManifest = try JSONSerialization.jsonObject(with: payloadData) as? [String: Any],
+              payloadManifest["schema"] as? Int == 3,
+              payloadManifest["backends"] as? [String] == SceneBackend.allCases.map(\.rawValue) else {
+            throw NSError(domain: "SceneDiagnostics", code: 2, userInfo: [NSLocalizedDescriptionKey: L("诊断资源不完整，请使用专用诊断构建。")])
+        }
+        manifest = ["schema": 3, "backend": request.backend.rawValue, "copyright": sceneColorDiagnosticsCopyright,
                     "created_at": ISO8601DateFormatter().string(from: Date()),
                     "application": request.metadata, "os": ProcessInfo.processInfo.operatingSystemVersionString,
-                    "controlled_dependency": payloadManifest,
+                    "renderer_configuration": payloadManifest,
                     "controls": ["animation_step": "1/30", "freeze_after_scene_seconds": 20,
                                  "cursor": "center", "audio": "silence", "cache": "isolated",
                                  "wall_clock_date": "not_frozen", "observation": "live_window_not_readback"],
@@ -187,11 +208,7 @@ final class SceneColorDiagnostics: ObservableObject {
         manifest["runtime"] = ["speed": runtime["speed"] ?? 1,
                                "script_storage_entries": (runtime["scriptStorage"] as? [String: Any])?.count ?? 0,
                                "script_storage_included": false]
-        let files = ["package": request.package, "renderer": request.renderer,
-                     "installed": request.frameworks.appending(path: "libMoltenVK.dylib"),
-                     "baseline": request.payload.appending(path: "baseline/libMoltenVK.dylib"),
-                     "patched": request.payload.appending(path: "patched/libMoltenVK.dylib")]
-        let hashes = try await Task.detached(priority: .utility) {
+        let hashes = try await Task.detached(priority: .utility) { [files] in
             try files.mapValues { try Self.sha256($0) }
         }.value
         manifest["sha256"] = hashes
@@ -224,34 +241,23 @@ final class SceneColorDiagnostics: ObservableObject {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         let cache = root.appending(path: "cache-\(test.id)")
         try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: false)
-        let library = test.library == "installed"
-            ? request.frameworks.appending(path: "libMoltenVK.dylib")
-            : request.payload.appending(path: "\(test.library)/libMoltenVK.dylib")
-        let icd = cache.appending(path: "icd.json")
-        try Self.writeJSON(["file_format_version": "1.0.0", "ICD": ["library_path": library.path,
-                            "api_version": "1.4.0", "is_portability_driver": true]], to: icd)
         let process = Process()
         var args = [request.assets.path, request.package.path] + request.arguments
         args += ["--control-stdin", "--muted", "--external-spectrum", "--mouse-position", "0.5,0.5",
                  "--cache-path", cache.path, "--user-properties", root.appending(path: "properties.json").path,
                  "--runtime", root.appending(path: "runtime.json").path]
         if test.metalFX { args.append("--metalfx") }
-        process.executableURL = request.renderer
+        process.executableURL = renderer(for: test.backend)
         process.arguments = args
         process.currentDirectoryURL = cache
         var env = ProcessInfo.processInfo.environment.filter {
-            !$0.key.hasPrefix("SCENERENDERER_") && !$0.key.hasPrefix("MVK_") && !$0.key.hasPrefix("VK_") && !$0.key.hasPrefix("DYLD_")
+            !$0.key.hasPrefix("SCENERENDERER_") && !$0.key.hasPrefix("DYLD_")
         }
-        if test.fastMath != "default" { env["MVK_CONFIG_FAST_MATH_ENABLED"] = test.fastMath }
-        env["MVK_CONFIG_LOG_LEVEL"] = "3"
-        env["VK_ICD_FILENAMES"] = icd.path
-        env["VK_DRIVER_FILES"] = icd.path
+        if test.preciseMath { env["SCENERENDERER_PRECISE_MATH"] = "1" }
+        if test.optimizeCopies { env["SCENERENDERER_OPTIMIZE_COPIES"] = "1" }
         env["DYLD_FALLBACK_LIBRARY_PATH"] = request.frameworks.path
-        env["SCENERENDERER_DIAGNOSTIC_CACHE"] = cache.appending(path: "pipeline").path
         env["SCENERENDERER_DIAGNOSTICS_DIR"] = directory.path
-        env["SCENERENDERER_DUMP_FRAME"] = directory.appending(path: "frame.ppm").path
-        env["SCENERENDERER_DUMP_FRAME_AT"] = "0"
-        env["SCENERENDERER_DUMP_PRESENT"] = directory.appending(path: "present.ppm").path
+        env["SCENERENDERER_DIAGNOSTIC_CACHE"] = cache.path
         env["RSTD_LOG"] = "info"
         process.environment = env
         let input = Pipe()
@@ -288,12 +294,10 @@ final class SceneColorDiagnostics: ObservableObject {
             ready = false
             capturing = true
             try Data().write(to: directory.appending(path: "capture"), options: .atomic)
-            let mode = (try? Data(contentsOf: directory.appending(path: "presentation.json")))
-                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            let metalPresentation = mode?["metalfx_presenter"] as? Bool == true
             func captureComplete() -> Bool {
-                FileManager.default.fileExists(atPath: directory.appending(path: "captured").path)
-                    && (!metalPresentation || FileManager.default.fileExists(atPath: directory.appending(path: "metalfx-present.ppm").path))
+                ["captured", "frame.ppm", "present.ppm", "presentation.json"].allSatisfy {
+                    FileManager.default.fileExists(atPath: directory.appending(path: $0).path)
+                }
             }
             let captureDeadline = ProcessInfo.processInfo.systemUptime + 15
             while process.isRunning && !captureComplete()
@@ -309,7 +313,7 @@ final class SceneColorDiagnostics: ObservableObject {
         await stopProcess()
         cases[index].exitStatus = process.terminationStatus
         cases[index].observation = observation
-        cases[index].status = didObserve ? "completed" : "failed"
+        cases[index].status = didObserve && cases[index].reason == nil ? "completed" : "failed"
         if !didObserve && cases[index].reason == nil { cases[index].reason = "renderer_exited_before_observation" }
         let logInput = try FileHandle(forReadingFrom: rawLog)
         let logs = try logInput.read(upToCount: Self.maximumLogBytes) ?? Data()

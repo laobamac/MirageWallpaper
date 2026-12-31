@@ -13,22 +13,19 @@ struct SceneDiagnosticRegression {
             precondition(value(), name)
             checks += 1
         }
-        let defaults = SceneDiagnosticCase.plan(fastMath: "0", metalFX: false)
-        check(defaults.map(\.id) == ["A", "R", "B", "C", "D"], "case order")
-        check(defaults[3].status == "skipped", "skip redundant fast math")
-        check(defaults[4].status == "skipped", "skip redundant MetalFX")
-        let automatic = SceneDiagnosticCase.plan(fastMath: "default", metalFX: false)
-        check(automatic[0].fastMath == "default" && automatic[3].status == "pending", "preserve runtime defaults and test fast math independently")
-        let enabled = SceneDiagnosticCase.plan(fastMath: "2", metalFX: true)
+        let defaults = SceneDiagnosticCase.plan(metalFX: false)
+        check(defaults.map(\.id) == ["A", "B", "C", "D"], "case order")
+        check(defaults[3].status == "skipped", "skip redundant MetalFX")
+        let enabled = SceneDiagnosticCase.plan(metalFX: true)
         check(enabled.allSatisfy { $0.status == "pending" }, "enabled comparisons")
-        check(enabled[2].fastMath == enabled[1].fastMath && enabled[2].metalFX == enabled[1].metalFX, "matched patch controls")
-        check(enabled[3].library == enabled[0].library && enabled[3].metalFX == enabled[0].metalFX, "isolated fast math")
-        check(enabled[4].library == enabled[0].library && enabled[4].fastMath == enabled[0].fastMath, "isolated MetalFX")
+        check(enabled[1].optimizeCopies && !enabled[1].preciseMath && enabled[1].metalFX, "isolated copy optimization")
+        check(!enabled[2].optimizeCopies && enabled[2].preciseMath && enabled[2].metalFX, "isolated precise math")
+        check(!enabled[3].optimizeCopies && !enabled[3].preciseMath && !enabled[3].metalFX, "isolated MetalFX")
         var results = defaults
-        for index in 0...2 { results[index].status = "completed"; results[index].observation = index == 2 ? "normal" : "green" }
-        check(SceneDiagnosticCase.conclusion(results) == "controlled_patch_supported_not_yet_release_verified", "patch attribution")
-        results[1].observation = "normal"
-        check(SceneDiagnosticCase.conclusion(results) == "dependency_change_requires_further_analysis", "do not attribute unrelated dependency changes")
+        for index in 0...2 { results[index].status = "completed"; results[index].observation = index == 1 ? "normal" : "green" }
+        check(SceneDiagnosticCase.conclusion(results) == "copy_texture_optimization_requires_analysis", "texture optimization")
+        results[1].status = "failed"
+        check(SceneDiagnosticCase.conclusion(results) == "stage_data_requires_analysis", "failed captures are excluded")
         results[0].observation = "normal"
         check(SceneDiagnosticCase.conclusion(results) == "baseline_not_reproduced_or_unconfirmed", "require baseline reproduction")
         results[0].observation = "green"
@@ -43,19 +40,19 @@ struct SceneDiagnosticRegression {
         let root = FileManager.default.temporaryDirectory.appending(path: "scene-diagnostic-tests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
-        for directory in ["frameworks", "payload/baseline", "payload/patched", "assets"] {
+        for directory in ["frameworks", "payload", "assets"] {
             try FileManager.default.createDirectory(at: root.appending(path: directory), withIntermediateDirectories: true)
         }
-        for file in ["frameworks/libMoltenVK.dylib", "payload/baseline/libMoltenVK.dylib", "payload/patched/libMoltenVK.dylib", "scene.pkg"] {
+        for file in ["frameworks/libMirageSceneMetal.dylib", "scene.pkg"] {
             try Data("fixture".utf8).write(to: root.appending(path: file))
         }
-        try Data("{\"schema\":1}".utf8).write(to: root.appending(path: "payload/manifest.json"))
+        try Data("{\"schema\":3,\"backends\":[\"vulkan\",\"metal\"]}".utf8).write(to: root.appending(path: "payload/manifest.json"))
         let executable = root.appending(path: "renderer")
-        try "#!/bin/sh\nprintf 'token=secret\\n'\nprintf ready > \"$SCENERENDERER_DIAGNOSTICS_DIR/ready\"\nprintf captured > \"$SCENERENDERER_DIAGNOSTICS_DIR/captured\"\nexec /bin/sleep 30\n".write(to: executable, atomically: true, encoding: .utf8)
+        try "#!/bin/sh\nprintf 'token=secret\\n'\nprintf ready > \"$SCENERENDERER_DIAGNOSTICS_DIR/ready\"\nfor file in frame.ppm present.ppm presentation.json; do printf data > \"$SCENERENDERER_DIAGNOSTICS_DIR/$file\"; done\nprintf captured > \"$SCENERENDERER_DIAGNOSTICS_DIR/captured\"\nexec /bin/sleep 30\n".write(to: executable, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
-        let request = SceneDiagnosticRequest(package: root.appending(path: "scene.pkg"), assets: root.appending(path: "assets"), renderer: executable,
+        let request = SceneDiagnosticRequest(package: root.appending(path: "scene.pkg"), assets: root.appending(path: "assets"), renderer: executable, backend: .metal,
             frameworks: root.appending(path: "frameworks"), payload: root.appending(path: "payload"), properties: Data("{\"rgb\":false}".utf8),
-            runtime: Data("{\"speed\":1,\"scriptStorage\":{\"private\":\"secret\"}}".utf8), arguments: [], metadata: [:], fastMath: "0", metalFX: false)
+            runtime: Data("{\"speed\":1,\"scriptStorage\":{\"private\":\"secret\"}}".utf8), arguments: [], metadata: [:], metalFX: false)
         let runner = SceneColorDiagnostics(request: request)
         runner.start()
         for _ in 0..<300 {
@@ -67,7 +64,7 @@ struct SceneDiagnosticRegression {
         }
         check(runner.finished && !runner.running, "process orchestration finishes")
         check(runner.cases.filter { $0.status == "completed" }.count == 3, "run nonredundant cases")
-        check(SceneDiagnosticCase.conclusion(runner.cases) == "controlled_patch_supported_not_yet_release_verified", "orchestration attribution")
+        check(SceneDiagnosticCase.conclusion(runner.cases) == "copy_texture_optimization_requires_analysis", "orchestration attribution")
         let report = runner.reportURL!
         let reportText = try String(contentsOf: report.appending(path: "report.json"), encoding: .utf8)
         check(!reportText.contains("secret"), "exclude script storage")

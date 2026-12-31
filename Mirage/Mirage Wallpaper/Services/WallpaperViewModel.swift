@@ -1096,7 +1096,8 @@ class WallpaperViewModel: PlaylistPlayback {
                 if options.loadFromMemory { arguments.append("--load-from-memory") }
                 SceneColorDiagnosticWindow.show(SceneDiagnosticRequest(
                     package: wallpaper.resolvedEntryURL, assets: resources.appending(path: "assets"),
-                    renderer: resources.appending(path: "Renderers/SceneWallpaper"),
+                    renderer: resources.appending(path: "Renderers/\(options.sceneBackend.wallpaperExecutable)"),
+                    backend: options.sceneBackend,
                     frameworks: bundle.bundleURL.appending(path: "Contents/Frameworks"),
                     payload: resources.appending(path: "SceneDiagnostics"), properties: properties, runtime: snapshot,
                     arguments: arguments, metadata: ["version": bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
@@ -1104,7 +1105,6 @@ class WallpaperViewModel: PlaylistPlayback {
                         "commit": bundle.object(forInfoDictionaryKey: "MirageGitCommit") as? String ?? "",
                         "wallpaper_id": wallpaper.id, "original_fps": String(options.fps),
                         "original_spectrum": String(options.enableSpectrum)],
-                    fastMath: ProcessInfo.processInfo.environment["MVK_CONFIG_FAST_MATH_ENABLED"] ?? "default",
                     metalFX: options.enableMetalFX))
             } catch {
                 let alert = NSAlert()

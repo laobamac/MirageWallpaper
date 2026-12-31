@@ -7,10 +7,9 @@
 
 "正在收集诊断数据…" = "Collecting diagnostic data…";
 "场景颜色诊断" = "Scene Color Diagnostics";
-"诊断：当前依赖" = "Current runtime";
-"诊断：受控基线" = "Controlled baseline";
-"诊断：官方保护修复" = "Upstream compression safeguard";
-"诊断：关闭快速数学" = "Fast math disabled";
+"诊断：原生 Metal" = "Native Metal";
+"诊断：启用复制纹理优化" = "GPU optimization for copied textures";
+"诊断：启用精确运算" = "Precise math enabled";
 "诊断：关闭 MetalFX" = "MetalFX disabled";
 "诊断资源不完整，请使用专用诊断构建。" = "Diagnostic resources are missing. Please use a diagnostic build.";
 "自动对照不会修改壁纸或保存设置。请观察每组的实际画面并选择结果；导出的图片可能与屏幕显示不同。" = "These comparisons do not modify your wallpaper or saved settings. Observe each live result and select an answer; exported images may differ from what you see.";
@@ -1660,3 +1659,4 @@
 "默认使用 Vulkan。Metal 是 macOS 的原生渲染后端，可提升部分场景的性能。选择继续使用 Vulkan 后将不再提示，随时可在“设置”中的“性能”页面切换。" = "Vulkan is the default. Metal is built into macOS and can improve performance in some scenes. If you keep Vulkan, you won’t be asked again. You can switch anytime in Settings under Performance.";
 "切换到 Metal" = "Switch to Metal";
 "继续使用 Vulkan" = "Keep Vulkan";
+"诊断：Vulkan" = "Diagnostics · Vulkan";
