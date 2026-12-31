@@ -137,6 +137,11 @@ class MainWindowController: NSWindowController, NSWindowDelegate {
     
     func windowDidBecomeKey(_ notification: Notification) {
         synchronizeVisibility(refreshDisplay: true)
+        AppDelegate.shared.scheduleSceneBackendRecommendation()
+    }
+
+    func windowDidEndSheet(_ notification: Notification) {
+        AppDelegate.shared.scheduleSceneBackendRecommendation()
     }
 
     func windowDidChangeOcclusionState(_ notification: Notification) {

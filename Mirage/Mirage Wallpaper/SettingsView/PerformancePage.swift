@@ -80,6 +80,24 @@ struct PerformancePage: SettingsPage {
                 .background(Color.primary.opacity(0.06))
                 .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
 
+                Picker("场景壁纸渲染后端", selection: Binding(
+                    get: { viewModel.settings.effectiveSceneBackend },
+                    set: { viewModel.settings.sceneBackend = $0 }
+                )) {
+                    Text("Vulkan（默认）").tag(SceneBackend.vulkan)
+                    Text(verbatim: "Metal").tag(SceneBackend.metal)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Vulkan 沿用旧版渲染方式，便于兼容已有场景。")
+                    Text("Metal 采用 macOS 原生渲染，可降低 CPU 和内存占用。")
+                    if viewModel.settings.effectiveSceneBackend != viewModel.savedSettings.effectiveSceneBackend {
+                        Text("点按“好”后，将用所选后端重新加载当前场景壁纸。")
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
                 Picker("抗锯齿", selection: $viewModel.settings.antiAliasing) {
                     Text("关闭").tag(GSAntiAliasingQuality.none)
                     Text("MSAA ×2").tag(GSAntiAliasingQuality.msaa_x2)

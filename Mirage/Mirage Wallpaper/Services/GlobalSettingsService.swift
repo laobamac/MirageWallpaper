@@ -109,6 +109,16 @@ struct GlobalSettings: Codable, Equatable {
     }
     
     // MARK: Quality
+    var sceneBackend: SceneBackend?
+    var effectiveSceneBackend: SceneBackend { sceneBackend ?? .vulkan }
+
+    static var savedSceneBackend: SceneBackend {
+        struct Selection: Decodable { var sceneBackend: SceneBackend? }
+        guard let data = UserDefaults.standard.data(forKey: "GlobalSettings"),
+              let selection = try? JSONDecoder().decode(Selection.self, from: data) else { return .vulkan }
+        return selection.sceneBackend ?? .vulkan
+    }
+
     var antiAliasing = GSAntiAliasingQuality.msaa_x2
     var postProcessing = GSPostProcessingQuality.disabled
     var textureResolution = GSTextureResolutionQuality.automatic
@@ -1002,22 +1012,31 @@ class GlobalSettingsViewModel {
         }
     }
 
-    func save() {
+    func save(confirmSceneBackend: Bool = false) {
+        var settings = self.settings
+        if isSettingsPresented && !confirmSceneBackend {
+            settings.sceneBackend = savedSettings.sceneBackend
+        }
         guard let data = try? JSONEncoder().encode(settings) else { return }
         UserDefaults.standard.set(data, forKey: "GlobalSettings")
+        let backend = settings.effectiveSceneBackend
+        let backendChanged = backend != savedSettings.effectiveSceneBackend
         let loadFromMemory = (settings.wallpaperLoadSource ?? .disk) == .memory
         ScreenSaverManager.shared.updateGlobalSettings(settings, languageIdentifier: MirageLocalization.shared.locale.identifier)
         let mode = settings.effectiveDefaultFillMode
         let blur = settings.shouldBlurPortraitImages
         Task { @MainActor in
             DynamicLockScreenManager.shared.updateGlobalSettings(loadFromMemory: loadFromMemory, defaultMode: mode,
-                                                                 blurPortraitImages: blur)
+                                                                 blurPortraitImages: blur, sceneBackend: backend)
             ScreenSaverDynamicLockScreenManager.shared.updateLoadFromMemory(loadFromMemory)
         }
         let layoutChanged = savedSettings.effectiveDefaultFillMode != settings.effectiveDefaultFillMode ||
             savedSettings.shouldBlurPortraitImages != settings.shouldBlurPortraitImages
         if savedSettings != settings {
             savedSettings = settings
+        }
+        if backendChanged {
+            AppDelegate.shared.wallpaperViewModel.reapplySceneBackend()
         }
         if layoutChanged {
             AppDelegate.shared.wallpaperViewModel.updateLayoutSettings(settings)

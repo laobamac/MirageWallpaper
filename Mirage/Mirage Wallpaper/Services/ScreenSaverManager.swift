@@ -428,7 +428,13 @@ final class ScreenSaverManager {
             if let id = prepared.webWallpaperID, !WallpaperViewModel.isWallpaperPersistentlyTrusted(atPath: id) {
                 throw DynamicLockScreenError.untrustedWebWallpaper
             }
-            try commitConfiguration(prepared.data, forDynamicLockScreen: true)
+            var data = prepared.data
+            if var object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               object["kind"] as? String == "scene" {
+                object["sceneBackend"] = GlobalSettings.savedSceneBackend.rawValue
+                data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
+            }
+            try commitConfiguration(data, forDynamicLockScreen: true)
         }
     }
 
@@ -540,6 +546,7 @@ final class ScreenSaverManager {
             "language": context.language,
             "hostApplicationPath": Bundle.main.bundleURL.standardizedFileURL.path
         ]
+        if wallpaper.kind == .scene { object["sceneBackend"] = GlobalSettings.savedSceneBackend.rawValue }
         if wallpaper.kind == .image || wallpaper.project.file == "animation.mp4" {
             object["pictureRevision"] = wallpaper.project.preview
         }
@@ -639,6 +646,9 @@ final class ScreenSaverManager {
                 : configurationURL
             guard var object = supportedConfigurationObject(at: targetURL) else { return }
             object.merge(values) { _, latest in latest }
+            if let layout, object["kind"] as? String == "scene" {
+                object["sceneBackend"] = layout.effectiveSceneBackend.rawValue
+            }
             if let layout, let kind = object["kind"] as? String, kind == "image" || kind == "video" {
                 func update(_ state: inout [String: Any]) {
                     if state["followsDefaultFillMode"] as? Bool == true {

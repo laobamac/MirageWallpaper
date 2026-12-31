@@ -233,7 +233,9 @@ private struct ContentModalsModifier: ViewModifier {
             } message: { prompt in
                 Text(prompt.message)
             }
-            .sheet(isPresented: $globalSettingsViewModel.isFirstLaunch) {
+            .sheet(isPresented: $globalSettingsViewModel.isFirstLaunch, onDismiss: {
+                AppDelegate.shared.scheduleSceneBackendRecommendation()
+            }) {
                 FirstLaunchView()
                     .environment(globalSettingsViewModel)
             }

@@ -77,7 +77,7 @@ final class RendererProcess {
     var desiredUserProperties: [String: WEProjectProperty]
     /// Scene renderers receive their initial properties through the launch-time
     /// JSON file. Runtime snapshots must not replay that same set of values:
-    /// some complex scenes rebuild Vulkan resources on every property update.
+    /// some complex scenes rebuild GPU resources on every property update.
     var usesLaunchUserProperties = false
     let spectrumEnabled: Bool
     var spectrumDemanded: Bool
@@ -96,7 +96,7 @@ final class RendererProcess {
     // MARK: Non-blocking outbound pipe
     //
     // The renderer's stdin has a fixed-size kernel buffer. A renderer that is
-    // slow to drain it (shader compilation, Vulkan init, a wedged scene) used
+    // slow to drain it (shader compilation, GPU init, a wedged scene) used
     // to block whichever thread happened to call write() — including the main
     // thread, which beachballed the whole app. The write end is therefore put
     // into O_NONBLOCK and every command goes through this queue, drained on a
@@ -545,6 +545,7 @@ struct RenderOptions: Equatable {
     var position: WallpaperPosition = .center
     var colorAdjustment = WallpaperColorAdjustment()
     var enableSpectrum: Bool = true
+    var sceneBackend: SceneBackend = .vulkan
     var renderScale: Double = 1.0
     var enableMetalFX: Bool = false
     var msaaSamples: Int = 1
@@ -822,6 +823,7 @@ final class RendererController {
 
     private struct QuerySnapshot {
         var wallpapers: [CGDirectDisplayID: WEWallpaper] = [:]
+        var sceneBackends: [CGDirectDisplayID: SceneBackend] = [:]
         var rendering: Set<CGDirectDisplayID> = []
         var coverage: Set<CGDirectDisplayID> = []
         var processIDs: Set<pid_t> = []
@@ -869,6 +871,9 @@ final class RendererController {
     private func updateQuerySnapshotLocked() {
         var snapshot = QuerySnapshot()
         snapshot.wallpapers = running.mapValues(\.wallpaper)
+        snapshot.sceneBackends = running.compactMapValues {
+            $0.wallpaper.kind == .scene ? $0.launchOptions.sceneBackend : nil
+        }
         snapshot.rendering = Set(running.compactMap { $0.value.isRunning ? $0.key : nil })
         snapshot.coverage = Set(running.keys).union(candidates.keys).union(transitions.keys)
             .union(pendingRequests.keys).union(launchingRequests.keys)
@@ -998,7 +1003,7 @@ final class RendererController {
         previewRequests[token] = displayID
         queryLock.unlock()
         commandQueue.async { [self] in
-            guard isCurrentPreview(token), wallpaper.isValid, let binary = binaryURL(for: wallpaper.kind) else {
+            guard isCurrentPreview(token), wallpaper.isValid, let binary = binaryURL(for: wallpaper.kind, sceneBackend: options.sceneBackend) else {
                 rejectPreview(token, completion: completion)
                 return
             }
@@ -1048,10 +1053,6 @@ final class RendererController {
                     handle.cleanupAfterExit()
                     rejectPreview(token, completion: completion)
                     return
-                }
-                if let icd = moltenVKICD {
-                    environment["VK_ICD_FILENAMES"] = icd.path
-                    environment["VK_DRIVER_FILES"] = icd.path
                 }
                 let frameworks = Bundle.main.bundleURL.appending(path: "Contents/Frameworks")
                 if FileManager.default.fileExists(atPath: frameworks.path) {
@@ -1191,13 +1192,6 @@ final class RendererController {
             : "macos-clang-\(config)"
     }
 
-    /// Homebrew prefix paths, ordered by current architecture preference.
-    private static var brewPrefixes: [URL] {
-        hostArch == "arm64"
-            ? [URL(fileURLWithPath: "/opt/homebrew"), URL(fileURLWithPath: "/usr/local")]
-            : [URL(fileURLWithPath: "/usr/local"), URL(fileURLWithPath: "/opt/homebrew")]
-    }
-
     // Derive the project root from this source file's compile-time path.
     // Used as a dev fallback to locate build artifacts without hardcoding
     // an absolute directory.
@@ -1222,10 +1216,10 @@ final class RendererController {
         ]
     }()
 
-    private func binaryURL(for kind: WallpaperKind) -> URL? {
+    private func binaryURL(for kind: WallpaperKind, sceneBackend: SceneBackend) -> URL? {
         let name: String
         switch kind {
-        case .scene: name = "SceneWallpaper"
+        case .scene: name = sceneBackend.wallpaperExecutable
         case .web: name = "WebWallpaper"
         case .video, .image: name = "VideoWallpaper"
         case .unsupported: return nil
@@ -1234,6 +1228,12 @@ final class RendererController {
         if FileManager.default.fileExists(atPath: bundled.path) {
             return bundled
         }
+        if kind == .scene {
+            guard Bundle.main.object(forInfoDictionaryKey: "MirageSceneRuntimeABI") == nil,
+                  let url = Self.devFallback[.scene]?.deletingLastPathComponent().appending(path: name),
+                  FileManager.default.isExecutableFile(atPath: url.path) else { return nil }
+            return url
+        }
         return Self.devFallback[kind == .image ? .video : kind]
     }
 
@@ -1241,17 +1241,6 @@ final class RendererController {
         let bundled = resourcesDir.appending(path: "assets")
         if FileManager.default.fileExists(atPath: bundled.path) { return bundled }
         return Self.projectRoot.appending(path: "assets")
-    }
-
-    private var moltenVKICD: URL? {
-        let bundled = renderersDir.appending(path: "vulkan/icd.d/MoltenVK_icd.json")
-        if FileManager.default.fileExists(atPath: bundled.path) { return bundled }
-        let icdSuffix = "etc/vulkan/icd.d/MoltenVK_icd.json"
-        for prefix in Self.brewPrefixes {
-            let path = prefix.appending(path: icdSuffix)
-            if FileManager.default.fileExists(atPath: path.path) { return path }
-        }
-        return nil
     }
 
     // MARK: Launch / switch / stop
@@ -1308,7 +1297,7 @@ final class RendererController {
             dispatchTransitionCompletions(completion.map { [$0] } ?? [], success: false)
             return false
         }
-        guard binaryURL(for: wallpaper.kind) != nil else {
+        guard binaryURL(for: wallpaper.kind, sceneBackend: options.sceneBackend) != nil else {
             NSLog("[Mirage] 找不到 \(wallpaper.kind) 渲染器二进制")
             dispatchTransitionCompletions(completion.map { [$0] } ?? [], success: false)
             return false
@@ -1358,7 +1347,7 @@ final class RendererController {
             dispatchTransitionCompletions(completion.map { [$0] } ?? [], success: false)
             return false
         }
-        guard let binary = binaryURL(for: wallpaper.kind) else {
+        guard let binary = binaryURL(for: wallpaper.kind, sceneBackend: options.sceneBackend) else {
             NSLog("[Mirage] 找不到 \(wallpaper.kind) 渲染器二进制")
             dispatchTransitionCompletions(completion.map { [$0] } ?? [], success: false)
             return false
@@ -1427,6 +1416,7 @@ final class RendererController {
             if reuseActive, let active = running[displayID], active.isRunning,
                active.wallpaper.id == wallpaper.id,
                active.wallpaper.project.preview == wallpaper.project.preview,
+               (wallpaper.kind != .scene || active.launchOptions.sceneBackend == options.sceneBackend),
                active.launchOptions.shareVideoPlayback == options.shareVideoPlayback {
                 updateDesiredStateLocked(active, from: options)
                 reusedActive = true
@@ -1521,10 +1511,6 @@ final class RendererController {
                 args += ["--external-spectrum"]
             } else {
                 args += ["--no-spectrum"]
-            }
-            if let icd = moltenVKICD {
-                env["VK_ICD_FILENAMES"] = icd.path
-                env["VK_DRIVER_FILES"] = icd.path
             }
             let fw = Bundle.main.bundleURL.appending(path: "Contents/Frameworks")
             if FileManager.default.fileExists(atPath: fw.path) {
@@ -1755,7 +1741,8 @@ final class RendererController {
     private func canReuseCandidateLocked(_ candidate: RendererProcess,
                                          with options: RenderOptions) -> Bool {
         let launched = candidate.launchOptions
-        return launched.shareVideoPlayback == options.shareVideoPlayback &&
+        return (candidate.wallpaper.kind != .scene || launched.sceneBackend == options.sceneBackend) &&
+            launched.shareVideoPlayback == options.shareVideoPlayback &&
             launched.enableSpectrum == options.enableSpectrum &&
             launched.renderScale == options.renderScale &&
             launched.enableMetalFX == options.enableMetalFX &&
@@ -1934,7 +1921,7 @@ final class RendererController {
 
         if isCandidate, let transition {
             switch event {
-            case "vulkan-ready", "scene-ready":
+            case "renderer-ready", "scene-ready":
                 if let elapsed {
                     NSLog("[Mirage] 场景启动阶段 \(event): \(elapsed)ms 显示器=\(displayID)")
                 }
@@ -3025,6 +3012,10 @@ final class RendererController {
 
     func currentWallpaper(onDisplay displayID: CGDirectDisplayID) -> WEWallpaper? {
         readSnapshot().wallpapers[displayID]
+    }
+
+    func sceneBackend(onDisplay displayID: CGDirectDisplayID) -> SceneBackend? {
+        readSnapshot().sceneBackends[displayID]
     }
 
     var activeScreens: [Int] {

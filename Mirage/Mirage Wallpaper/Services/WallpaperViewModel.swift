@@ -183,6 +183,7 @@ class WallpaperViewModel: PlaylistPlayback {
     var currentByScreen: [Int: WEWallpaper] = [:]
 
     private var pendingScreenAssignments: [CGDirectDisplayID: UUID] = [:]
+    private var pendingSceneBackendChanges = Set<DisplayKey>()
     private var pendingAssignmentProposals: [CGDirectDisplayID: [PendingAssignmentProposal]] = [:]
     private var failedAssignmentRecoveries: [DisplayKey: FailedAssignmentRecovery] = [:]
     private var committedAssignmentIDs: [DisplayKey: UUID] = [:]
@@ -694,6 +695,9 @@ class WallpaperViewModel: PlaylistPlayback {
         syncStatusItems()
         finishPreview(for: proposal.key, id: proposal.id)
         proposal.completion?.finish(success)
+        if proposals.isEmpty, pendingSceneBackendChanges.remove(proposal.key) != nil {
+            reapplySceneBackend(for: proposal.key)
+        }
     }
 
     private func assignmentStateMergingCurrentRuntime(
@@ -740,6 +744,7 @@ class WallpaperViewModel: PlaylistPlayback {
     }
 
     private func discardPendingAssignment(for key: DisplayKey) {
+        pendingSceneBackendChanges.remove(key)
         let displayIDs = Array(pendingAssignmentProposals.keys)
         for displayID in displayIDs {
             guard let proposals = pendingAssignmentProposals[displayID] else { continue }
@@ -787,6 +792,7 @@ class WallpaperViewModel: PlaylistPlayback {
             persistRuntime(state.runtime, for: state.wallpaper, on: key)
         }
         displayStates[key] = nil
+        pendingSceneBackendChanges.remove(key)
         cancelFailedAssignmentRecovery(for: key)
         committedAssignmentIDs[key] = nil
         lastAppliedPlayback[key] = nil
@@ -823,6 +829,7 @@ class WallpaperViewModel: PlaylistPlayback {
         renderer.stopAll()
         pendingScreenAssignments.removeAll()
         pendingAssignmentProposals.removeAll()
+        pendingSceneBackendChanges.removeAll()
         committedAssignmentIDs.removeAll()
         displayStates.removeAll()
         lastAppliedPlayback.removeAll()
@@ -921,6 +928,25 @@ class WallpaperViewModel: PlaylistPlayback {
                              restoreFocus: false)
         }
         applyPlaybackPolicy(currentPlaybackPolicy(for: key), for: key, force: true)
+    }
+
+    func reapplySceneBackend() {
+        for display in DisplayRegistry.shared.connected {
+            reapplySceneBackend(for: display.key)
+        }
+    }
+
+    private func reapplySceneBackend(for key: DisplayKey) {
+        guard let displayID = DisplayRegistry.shared.displayID(for: key),
+              currentPlaybackPolicy(for: key) != .stop else { return }
+        if hasPendingAssignment(on: displayID, for: key) {
+            pendingSceneBackendChanges.insert(key)
+            return
+        }
+        guard let state = displayStates[key], state.wallpaper.kind == .scene else { return }
+        flushInteractiveChanges(for: key)
+        apply(state, to: displayID, key: key, reuseActive: true,
+              assignmentID: ensureCommittedAssignmentID(for: key))
     }
 
     func reapplyCurrent() {
@@ -1117,6 +1143,9 @@ class WallpaperViewModel: PlaylistPlayback {
         opts.loadFromMemory = (settings.wallpaperLoadSource ?? .disk) == .memory
         opts.enableHDRVideo = settings.shouldEnableHDRVideo
         opts.shareVideoPlayback = w.kind == .video && settings.shouldShareVideoPlayback
+        if w.kind == .scene {
+            opts.sceneBackend = AppDelegate.shared.globalSettingsViewModel.savedSettings.effectiveSceneBackend
+        }
         opts.enableMetalFX = settings.shouldEnableMetalFX
         switch settings.textureResolution {
         case .highQuality: opts.renderScale = 1.0
@@ -1159,6 +1188,7 @@ class WallpaperViewModel: PlaylistPlayback {
             connectedIDs.contains($0.key)
         }
         lastAppliedPlayback = lastAppliedPlayback.filter { connectedKeys.contains($0.key) }
+        pendingSceneBackendChanges.formIntersection(connectedKeys)
 
         if !connectedKeys.contains(selectedDisplayKey) {
             selectedDisplayKey = DisplayRegistry.shared.mainKey
@@ -1927,6 +1957,7 @@ class WallpaperViewModel: PlaylistPlayback {
         preparationWorkers.values.forEach { $0.cancel() }
         pendingScreenAssignments.removeAll()
         pendingAssignmentProposals.removeAll()
+        pendingSceneBackendChanges.removeAll()
         cancelAllFailedAssignmentRecoveries()
         lastAppliedPlayback.removeAll()
         UserDefaults.standard.set(true, forKey: "Mirage.DynamicLockScreen.Locked")
@@ -2116,6 +2147,7 @@ class WallpaperViewModel: PlaylistPlayback {
         guard !externalLockScreenSuspended else { return }
         guard let displayID = DisplayRegistry.shared.displayID(for: key) else { return }
         if action == .stop {
+            pendingSceneBackendChanges.remove(key)
             if stoppedByPlaybackPolicy.insert(key).inserted || force {
                 cancelFailedAssignmentRecovery(for: key)
                 commitPendingAssignmentForStoppedPolicy(for: key)

@@ -114,6 +114,7 @@ final class WallpaperBakeService: ObservableObject {
         let volume: Float
         let destination: URL
         let cancellation: WallpaperBakeCancellation
+        var sceneBackend = GlobalSettings.savedSceneBackend
         var renderDuration: Double? = nil
     }
 
@@ -289,7 +290,7 @@ final class WallpaperBakeService: ObservableObject {
         let resources = Bundle.main.resourceURL ?? projectRoot
         let name: String
         switch job.wallpaper.kind {
-        case .scene: name = "SceneBaker"
+        case .scene: name = job.sceneBackend.bakerExecutable
         case .web: name = "WebBaker"
         case .image: name = "PictureMovie"
         case .video: name = "VideoBaker"
@@ -307,7 +308,10 @@ final class WallpaperBakeService: ObservableObject {
             guard let host = Bundle.main.executableURL else { throw WallpaperBakeError.code("helper_missing") }
             binary = host
         } else {
-            binary = fm.isExecutableFile(atPath: bundled.path) ? bundled : projectRoot.appending(path: "\(relative)/Tools/\(name)/\(name)")
+            let folder = job.wallpaper.kind == .scene ? "SceneBaker" : name
+            let packaged = job.wallpaper.kind == .scene && Bundle.main.object(forInfoDictionaryKey: "MirageSceneRuntimeABI") != nil
+            binary = packaged || fm.isExecutableFile(atPath: bundled.path) ? bundled :
+                projectRoot.appending(path: "\(relative)/Tools/\(folder)/\(name)")
         }
         guard fm.isExecutableFile(atPath: binary.path) else { throw WallpaperBakeError.code("helper_missing") }
         let assetBundle = resources.appending(path: "assets")
@@ -341,7 +345,7 @@ final class WallpaperBakeService: ObservableObject {
             }
         } else {
             try runHelper(job, request: request, requestURL: requestURL, binary: binary,
-                          stage: stage, resources: resources, logURL: logURL, update: update)
+                          stage: stage, logURL: logURL, update: update)
         }
         let after = try WallpaperBakeIO.digest(roots, check: job.cancellation.check) { update("rechecking", $0, nil) }
         guard before == after else { throw WallpaperBakeError.code("source_changed") }
@@ -375,9 +379,8 @@ final class WallpaperBakeService: ObservableObject {
     }
 
     nonisolated private static func runHelper(_ job: Request, request: [String: Any], requestURL: URL,
-                                              binary: URL, stage: URL, resources: URL, logURL: URL,
+                                              binary: URL, stage: URL, logURL: URL,
                                               update: @escaping (String, WallpaperBakeProgress?, URL?) -> Void) throws {
-        let fm = FileManager.default
         try JSONSerialization.data(withJSONObject: request, options: [.sortedKeys]).write(to: requestURL, options: .atomic)
         let process = Process(), pipe = Pipe()
         process.executableURL = binary; process.arguments = [requestURL.path]
@@ -388,12 +391,6 @@ final class WallpaperBakeService: ObservableObject {
         process.standardError = log
         var environment = ProcessInfo.processInfo.environment
         for key in environment.keys where key.hasPrefix("SCENERENDERER_") { environment.removeValue(forKey: key) }
-        let icds = [resources.appending(path: "Renderers/vulkan/icd.d/MoltenVK_icd.json"),
-            URL(fileURLWithPath: "/opt/homebrew/etc/vulkan/icd.d/MoltenVK_icd.json"),
-            URL(fileURLWithPath: "/usr/local/etc/vulkan/icd.d/MoltenVK_icd.json")]
-        if let icd = icds.first(where: { fm.fileExists(atPath: $0.path) }) {
-            environment["VK_ICD_FILENAMES"] = icd.path; environment["VK_DRIVER_FILES"] = icd.path
-        }
         environment["DYLD_FALLBACK_LIBRARY_PATH"] = Bundle.main.bundleURL.appending(path: "Contents/Frameworks").path + ":/usr/local/lib:/opt/homebrew/lib"
         process.environment = environment
         let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Mirage wallpaper baking")

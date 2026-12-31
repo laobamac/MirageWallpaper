@@ -294,6 +294,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         mainWindowController?.synchronizeVisibility(refreshDisplay: true)
+        scheduleSceneBackendRecommendation()
         DispatchQueue.main.async { [weak self] in
             self?.globalSettingsViewModel.refreshLoginItemStatus(persist: true)
         }
@@ -360,6 +361,35 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
 
+    func scheduleSceneBackendRecommendation() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.isPreparingToTerminate, NSApp.isActive,
+                  let window = self.mainWindowController?.window, window.isKeyWindow,
+                  window.isVisible, !window.isMiniaturized, window.attachedSheet == nil,
+                  NSApp.modalWindow == nil else { return }
+            let model = self.globalSettingsViewModel
+            let recommendation = SceneBackendRecommendation()
+            guard !model.isFirstLaunch, !model.isSettingsPresented,
+                  recommendation.shouldPresent(selection: model.savedSettings.sceneBackend) else { return }
+            let alert = NSAlert()
+            alert.messageText = L("切换到 Metal 渲染场景壁纸？")
+            alert.informativeText = L("默认使用 Vulkan。Metal 是 macOS 的原生渲染后端，可提升部分场景的性能。选择继续使用 Vulkan 后将不再提示，随时可在“设置”中的“性能”页面切换。")
+            alert.addButton(withTitle: L("切换到 Metal"))
+            alert.addButton(withTitle: L("继续使用 Vulkan")).keyEquivalent = "\u{1b}"
+            alert.beginSheetModal(for: window) { response in
+                switch response {
+                case .alertFirstButtonReturn:
+                    model.settings.sceneBackend = .metal
+                    model.save()
+                case .alertSecondButtonReturn:
+                    recommendation.decline()
+                default: break
+                }
+            }
+            recommendation.didPresent()
+        }
+    }
+
     @objc func openSettingsWindow() {
         NSApp.setActivationPolicy(.regular)
         openMainWindow()
@@ -373,7 +403,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     func closeSettingsWindow(commit: Bool) {
         if commit {
-            globalSettingsViewModel.save()
+            globalSettingsViewModel.save(confirmSceneBackend: true)
         } else {
             globalSettingsViewModel.reset()
         }

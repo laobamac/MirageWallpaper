@@ -51,6 +51,7 @@ struct DynamicLockScreenDisplayConfiguration: Codable {
     var blurPortraitImages: Bool? = nil
     var position: WallpaperPosition? = nil
     var loadFromMemory: Bool?
+    var sceneBackend: SceneBackend? = nil
     var renderedPreviewPath: String? = nil
     var displayKey: String? = nil
     var speed: Float? = nil
@@ -173,12 +174,14 @@ final class DynamicLockScreenManager: ObservableObject {
         var runtime: WallpaperRenderSnapshot? = nil
         var runtimeRevision: UUID? = nil
         var previewIsProvisional: Bool = false
+        var previewSceneBackend: SceneBackend? = nil
     }
 
     struct PreparedConfiguration {
         let stagingRoot: URL
         let root: URL
-        let data: Data
+        let sceneBackend: SceneBackend?
+        var data: Data
     }
 
     struct WallpaperDeployment: Sendable {
@@ -411,7 +414,7 @@ final class DynamicLockScreenManager: ObservableObject {
         let captured = await capturedTask
         guard configurationRequestID == requestID, canUse, !Task.isCancelled else { throw CancellationError() }
         try Self.validateWebTrust(for: wallpaper)
-        let prepared: PreparedConfiguration
+        var prepared: PreparedConfiguration
         do {
             prepared = try await withCheckedThrowingContinuation { continuation in
                 deploymentQueue.async {
@@ -433,7 +436,7 @@ final class DynamicLockScreenManager: ObservableObject {
         }
         defer {
             if !committed {
-                deploymentQueue.async {
+                deploymentQueue.async { [prepared] in
                     try? FileManager.default.removeItem(at: prepared.stagingRoot)
                     try? FileManager.default.removeItem(at: prepared.root)
                 }
@@ -443,6 +446,23 @@ final class DynamicLockScreenManager: ObservableObject {
             throw CancellationError()
         }
         try Self.validateWebTrust(for: wallpaper)
+        var provisionalIDs = Set(captured.filter(\.previewIsProvisional).map(\.displayID))
+        if let preparedBackend = prepared.sceneBackend {
+            let backend = AppDelegate.shared.globalSettingsViewModel.savedSettings.effectiveSceneBackend
+            let stale = Set(captured.lazy.filter {
+                !$0.previewIsProvisional && $0.previewSceneBackend != backend
+            }.map(\.displayID))
+            if preparedBackend != backend || !stale.isEmpty {
+                var configuration = try JSONDecoder().decode(DynamicLockScreenConfiguration.self, from: prepared.data)
+                for (key, var record) in configuration.displays {
+                    record.sceneBackend = backend
+                    if stale.contains(record.displayID) { record.runtimeRevision = UUID() }
+                    configuration.displays[key] = record
+                }
+                provisionalIDs.formUnion(stale)
+                prepared.data = try JSONEncoder().encode(configuration)
+            }
+        }
         try commitConfiguration(prepared, in: container)
         committed = true
         previewFailure = nil
@@ -452,7 +472,6 @@ final class DynamicLockScreenManager: ObservableObject {
         if sourceDisplay == nil || connectionState == .failed || activeProbe == nil {
             registerExtension()
         }
-        let provisionalIDs = Set(captured.filter(\.previewIsProvisional).map(\.displayID))
         if !provisionalIDs.isEmpty, let configurationURL,
            let committedConfig = try? JSONDecoder().decode(DynamicLockScreenConfiguration.self, from: prepared.data) {
             let provisionalRecords = committedConfig.displays.values
@@ -610,6 +629,11 @@ final class DynamicLockScreenManager: ObservableObject {
         guard let key = display.displayKey.map(DisplayKey.init(rawValue:)),
               let active = AppDelegate.shared.wallpaperViewModel.state(for: key),
               active.wallpaper.id == wallpaper.id else { return false }
+        if wallpaper.kind == .scene {
+            guard let displayID = DisplayRegistry.shared.displayID(for: key),
+                  AppDelegate.shared.wallpaperViewModel.renderer.sceneBackend(onDisplay: displayID) ==
+                    AppDelegate.shared.globalSettingsViewModel.savedSettings.effectiveSceneBackend else { return false }
+        }
         let colorAdjustment = display.runtime?.colorAdjustment ?? runtime.colorAdjustment
         guard active.runtime.colorAdjustment == colorAdjustment else { return false }
         if wallpaper.kind != .web {
@@ -645,6 +669,7 @@ final class DynamicLockScreenManager: ObservableObject {
                         DisplayRegistry.shared.displayID(for: DisplayKey(rawValue: $0))
                     } ?? display.displayID
                     if self.canReuseActiveRenderer(for: wallpaper, display: display, runtime: runtime, properties: properties) {
+                        let backend = renderer.sceneBackend(onDisplay: captureDisplayID)
                         let url = directory.appendingPathComponent("display-\(display.displayID).heic")
                         let captured = await withCheckedContinuation { continuation in
                             renderer.snapshot(onDisplay: captureDisplayID, path: url.path, timeout: 0.45) {
@@ -654,6 +679,7 @@ final class DynamicLockScreenManager: ObservableObject {
                         if captured {
                             result.renderedPreviewSource = url
                             result.previewIsProvisional = false
+                            result.previewSceneBackend = backend
                             return result
                         }
                     }
@@ -764,6 +790,7 @@ final class DynamicLockScreenManager: ObservableObject {
                     }
                     let url = directory.appendingPathComponent("display-\(display.displayID).heic")
                     var options = RenderOptions()
+                    options.sceneBackend = AppDelegate.shared.globalSettingsViewModel.savedSettings.effectiveSceneBackend
                     options.fps = min(max(fps, 10), 60)
                     options.muted = true
                     options.fillMode = display.runtime.flatMap { FillMode(rawValue: $0.fillMode) } ?? runtime.fillMode
@@ -872,6 +899,7 @@ final class DynamicLockScreenManager: ObservableObject {
         let fallbackRuntime = WallpaperRenderSnapshot(runtime: runtime, properties: properties,
                                                        scriptStorage: storedStorage)
         let revision = UUID()
+        let sceneBackend = wallpaper.kind == .scene ? GlobalSettings.savedSceneBackend : nil
         let configuration = DynamicLockScreenConfiguration(
             version: 2,
             enabled: true,
@@ -923,6 +951,7 @@ final class DynamicLockScreenManager: ObservableObject {
                     blurPortraitImages: snapshot.blurPortraitImages,
                     position: display.position,
                     loadFromMemory: loadFromMemory,
+                    sceneBackend: sceneBackend,
                     renderedPreviewPath: deployedPath(previewURL.path),
                     displayKey: display.displayKey,
                     speed: snapshot.speed,
@@ -940,7 +969,7 @@ final class DynamicLockScreenManager: ObservableObject {
         )
         let data = try JSONEncoder().encode(configuration)
         keepDeployment = true
-        return PreparedConfiguration(stagingRoot: deployment.root, root: root, data: data)
+        return PreparedConfiguration(stagingRoot: deployment.root, root: root, sceneBackend: sceneBackend, data: data)
     }
 
     func updateRuntime(_ snapshot: WallpaperRenderSnapshot, wallpaper: WEWallpaper,
@@ -1210,7 +1239,8 @@ final class DynamicLockScreenManager: ObservableObject {
         }
     }
 
-    func updateGlobalSettings(loadFromMemory enabled: Bool, defaultMode: FillMode, blurPortraitImages: Bool) {
+    func updateGlobalSettings(loadFromMemory enabled: Bool, defaultMode: FillMode,
+                              blurPortraitImages: Bool, sceneBackend: SceneBackend) {
         guard let configurationURL else { return }
         let lock = configurationLock
         configurationUpdates.submit(key: "loadFromMemory") { [weak self] in
@@ -1222,6 +1252,11 @@ final class DynamicLockScreenManager: ObservableObject {
             var changed = [DynamicLockScreenDisplayConfiguration]()
             for (key, var record) in configuration.displays {
                 record.loadFromMemory = enabled
+                if record.kind == "scene", (record.sceneBackend ?? .vulkan) != sceneBackend {
+                    record.sceneBackend = sceneBackend
+                    record.runtimeRevision = UUID()
+                    changed.append(record)
+                }
                 if record.kind == "image" || record.kind == "video" {
                     let mode = record.followsDefaultFillMode == true ? defaultMode.rawValue : record.fillMode
                     let blur = record.kind == "image" && blurPortraitImages
